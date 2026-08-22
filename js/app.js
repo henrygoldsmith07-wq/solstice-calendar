@@ -204,6 +204,12 @@ const App = (() => {
       UI.renderUpcoming();
     }, 30000);
     checkReminders();
+
+    /* offline shell + installability on HTTPS deploys (Vercel etc.);
+       never registered for local dev or file:// */
+    if ('serviceWorker' in navigator && location.protocol === 'https:') {
+      try { navigator.serviceWorker.register('sw.js'); } catch (e) { /* non-fatal */ }
+    }
   }
 
   document.readyState === 'loading'

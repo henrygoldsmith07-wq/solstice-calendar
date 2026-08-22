@@ -18,6 +18,35 @@ double-click index.html
 node server.js          # → http://localhost:8123
 ```
 
+## Deploy to Vercel
+
+The app is 100% static (no build step, no backend), so it deploys as-is:
+
+1. Go to [vercel.com/new](https://vercel.com/new) and import the
+   **solstice-calendar** repository from your GitHub.
+2. Vercel auto-detects a static project — leave every setting default and
+   click **Deploy**. Done.
+
+Or from a terminal:
+
+```
+npm i -g vercel
+vercel          # preview deploy
+vercel --prod   # production
+```
+
+Included deploy config:
+- `vercel.json` — security + cache headers (`sw.js` / `index.html` stay
+  fresh so updates land immediately)
+- `.vercelignore` — keeps tests and dev files out of the deployment
+- `manifest.webmanifest` + `icon.svg` + `sw.js` — on HTTPS the app becomes an
+  **installable PWA** that keeps working offline (the service worker only
+  registers on HTTPS, so local development is unaffected)
+
+It will likewise run on any static host — GitHub Pages, Netlify, Cloudflare
+Pages — with zero changes. HTTPS unlocks two things the browser only allows
+on secure origins: desktop **notifications** for reminders and PWA install.
+
 ## Features
 
 ### The Google Calendar basics, done properly
