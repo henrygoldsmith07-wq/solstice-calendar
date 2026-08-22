@@ -1,0 +1,274 @@
+'use strict';
+/* Node test runner: node tests/test.js
+   Loads the browser modules (they degrade gracefully without DOM) and
+   asserts the core logic: dates, lane layout, recurrence expansion,
+   overrides, NLP parsing, ICS round-trips. */
+
+require('../js/util.js');
+require('../js/store.js');
+require('../js/nlp.js');
+require('../js/ics.js');
+const U = globalThis.U, Store = globalThis.Store, NLP = globalThis.NLP, ICS = globalThis.ICS;
+
+let pass = 0, fail = 0;
+function deepEqual(a, b) {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  return ka.every(k => deepEqual(a[k], b[k]));
+}
+function eq(actual, expected, label) {
+  if (deepEqual(actual, expected)) { pass++; }
+  else {
+    fail++;
+    console.error(`✗ ${label}\n   expected: ${JSON.stringify(expected)}\n   actual:   ${JSON.stringify(actual)}`);
+  }
+}
+function ok(cond, label) { if (cond) pass++; else { fail++; console.error(`✗ ${label}`); } }
+
+/* fresh calendar for test events */
+const TESTCAL = Store.addCal('Test', '#4263eb');
+function addTestEv(o) {
+  const { title, ...rest } = o;
+  const ev = Object.assign({
+    id: U.uid(), uid: U.uid(), calId: TESTCAL.id,
+    title: 'T:' + (title || 'x'),
+    location: '', notes: '', date: null, enddate: null, start: null, end: null,
+    recur: null, exdates: [], overrides: {}, reminder: null
+  }, rest);
+  Store.events().push(Store.normalize(ev));
+  return ev;
+}
+const occDates = (from, to, title) =>
+  Store.expand(from, to, { all: true })
+    .filter(o => o.title.startsWith('T:' + (title || '')))
+    .map(o => o.date + (o.start != null ? ' ' + o.start : ''));
+
+/* ---------------- date utils ---------------- */
+
+eq(U.addDays('2026-08-31', 1), '2026-09-01', 'addDays across month');
+eq(U.addMonths('2026-01-31', 1), '2026-02-28', 'addMonths clamps short month');
+eq(U.startOfWeek('2026-08-21', 0), '2026-08-16', 'startOfWeek Sunday');
+eq(U.startOfWeek('2026-08-21', 1), '2026-08-17', 'startOfWeek Monday');
+eq(U.diffDays('2026-08-21', '2026-09-01'), 11, 'diffDays');
+eq(U.fmtDur(90), '1h 30m', 'fmtDur');
+eq(U.dowOf('2026-08-21'), 5, '2026-08-21 is a Friday');
+ok(U.readableOn('#f6bf26') === '#1f2328' && U.readableOn('#4263eb') === '#ffffff', 'readableOn contrast');
+
+/* ---------------- lane layout ---------------- */
+
+{
+  const a = { s: 0, e: 60 }, b = { s: 30, e: 90 }, c = { s: 120, e: 180 };
+  U.layoutLanes([c, a, b]);
+  eq([a.col, b.col], [0, 1], 'overlapping items get separate lanes');
+  eq(a.totalCols, 2, 'cluster width');
+  eq(c.totalCols, 1, 'separate cluster');
+  ok(c.col === 0, 'lonely item full width');
+}
+
+/* ---------------- recurrence ---------------- */
+
+// daily every 2 days, 5 times
+addTestEv({ title: 'd2', date: '2026-08-01', start: 600, end: 660, recur: { freq: 'D', interval: 2, count: 5 } });
+eq(occDates('2026-08-01', '2026-08-31', 'd2'),
+  ['2026-08-01 600', '2026-08-03 600', '2026-08-05 600', '2026-08-07 600', '2026-08-09 600'],
+  'daily interval 2 count 5');
+
+// weekly Mon/Wed/Fri from a Wednesday
+addTestEv({ title: 'mwf', date: '2026-08-19', start: 540, end: 570, recur: { freq: 'W', interval: 1, byday: ['MO', 'WE', 'FR'] } });
+eq(occDates('2026-08-19', '2026-08-31', 'mwf'),
+  ['2026-08-19 540', '2026-08-21 540', '2026-08-24 540', '2026-08-26 540', '2026-08-28 540', '2026-08-31 540'],
+  'weekly byday MO/WE/FR');
+
+// biweekly anchored on a Wednesday
+addTestEv({ title: 'biw', date: '2026-08-19', start: 700, end: 730, recur: { freq: 'W', interval: 2, byday: ['WE'] } });
+eq(occDates('2026-08-19', '2026-09-30', 'biw'),
+  ['2026-08-19 700', '2026-09-02 700', '2026-09-16 700', '2026-09-30 700'],
+  'biweekly Wednesday');
+
+// monthly on the 31st skips short months
+addTestEv({ title: 'm31', date: '2026-01-31', start: 300, end: 360, recur: { freq: 'M', interval: 1 } });
+eq(occDates('2026-01-01', '2026-06-30', 'm31'),
+  ['2026-01-31 300', '2026-03-31 300', '2026-05-31 300'],
+  'monthly 31st skips short months');
+
+// yearly Feb 29
+addTestEv({ title: 'leap', date: '2020-02-29', start: null, end: null, recur: { freq: 'Y', interval: 1 } });
+eq(occDates('2020-01-01', '2030-12-31', 'leap'),
+  ['2020-02-29', '2024-02-29', '2028-02-29'],
+  'yearly Feb 29 only in leap years');
+
+// exdate removes one occurrence
+addTestEv({ title: 'ex', date: '2026-08-04', start: 600, end: 660, recur: { freq: 'W', interval: 1, byday: ['TU'] }, exdates: ['2026-08-18'] });
+eq(occDates('2026-08-01', '2026-08-31', 'ex'),
+  ['2026-08-04 600', '2026-08-11 600', '2026-08-25 600'],
+  'exdate removes occurrence');
+
+// until bounds the series (inclusive)
+addTestEv({ title: 'un', date: '2026-08-01', start: 100, end: 130, recur: { freq: 'D', interval: 1, until: '2026-08-05' } });
+eq(occDates('2026-08-01', '2026-08-31', 'un').length, 5, 'until inclusive');
+
+// count with byday
+addTestEv({ title: 'cnt', date: '2026-08-19', start: 800, end: 830, recur: { freq: 'W', interval: 1, byday: ['MO', 'WE', 'FR'], count: 3 } });
+eq(occDates('2026-08-19', '2026-09-30', 'cnt'),
+  ['2026-08-19 800', '2026-08-21 800', '2026-08-24 800'],
+  'count 3 with byday');
+
+// override changes a single occurrence's time
+{
+  const ev = addTestEv({ title: 'ov', date: '2026-08-05', start: 600, end: 660, recur: { freq: 'W', interval: 1, byday: ['WE'] } });
+  ev.overrides['2026-08-19'] = { start: 700, end: 760 };
+  eq(occDates('2026-08-19', '2026-08-19', 'ov'), ['2026-08-19 700'], 'override replaces slot time');
+}
+
+// multi-day event reaches into range from before (occ keeps its original start day)
+addTestEv({ title: 'span', date: '2026-08-01', enddate: '2026-08-05' });
+eq(occDates('2026-08-03', '2026-08-03', 'span'), ['2026-08-01'], 'multi-day span into range');
+
+// spilling past midnight is visible on the next day
+addTestEv({ title: 'spill', date: '2026-08-20', start: 1380, end: 60 });
+eq(occDates('2026-08-21', '2026-08-21', 'spill'), ['2026-08-20 1380'], 'spill into next day');
+
+/* ---------------- undo / redo ---------------- */
+
+{
+  const ev = addTestEv({ title: 'undoable', date: '2026-08-01' });
+  Store.tx('test', () => {});
+  const before = Store.events().length;
+  Store.removeEvent(ev.id);
+  eq(Store.events().length, before - 1, 'remove works');
+  Store.undo();
+  eq(Store.events().length, before, 'undo restores');
+  Store.redo();
+  eq(Store.events().length, before - 1, 'redo re-removes');
+  Store.undo();
+  ok(Store.canUndo(), 'undo stack alive');
+}
+
+/* ---------------- NLP ---------------- */
+
+const NOW = { today: '2026-08-21', nowMin: 600, defaultDur: 60 }; // Friday 10:00
+
+{
+  const p = NLP.parse('Lunch with Sam tomorrow 12:30pm for 1h', NOW);
+  eq([p.title, p.date, p.start, p.end, p.recur], ['Lunch with Sam', '2026-08-22', 750, 810, null], 'nlp: lunch tomorrow');
+}
+{
+  const p = NLP.parse('Team standup every weekday 9:15-9:30', NOW);
+  eq([p.title, p.start, p.end], ['Team standup', 555, 570], 'nlp: weekday standup times');
+  // 9:15 already passed at 10:00 → anchor snaps to the next weekday
+  eq(p.date, '2026-08-24', 'nlp: byday snaps past time to Monday');
+  eq(p.recur, { freq: 'W', interval: 1, byday: ['MO', 'TU', 'WE', 'TH', 'FR'] }, 'nlp: weekday byday');
+}
+{
+  const p = NLP.parse('Dentist aug 28 2-3pm', NOW);
+  eq([p.title, p.date, p.start, p.end], ['Dentist', '2026-08-28', 840, 900], 'nlp: dentist range');
+}
+{
+  const p = NLP.parse('Gym every mon/wed/fri 7am', NOW);
+  eq([p.date, p.start, p.recur.byday], ['2026-08-24', 420, ['MO', 'WE', 'FR']], 'nlp: gym snaps to Monday');
+}
+{
+  const p = NLP.parse('Call mom sunday 5pm for 30m', NOW);
+  eq([p.title, p.date, p.start, p.end], ['Call mom', '2026-08-23', 1020, 1050], 'nlp: sunday call');
+}
+{
+  const p = NLP.parse('Conference 9/12-9/14', NOW);
+  eq([p.date, p.enddate, p.allDay], ['2026-09-12', '2026-09-14', true], 'nlp: numeric date range');
+}
+{
+  const p = NLP.parse('Retreat aug 28 to aug 30', NOW);
+  eq([p.date, p.enddate], ['2026-08-28', '2026-08-30'], 'nlp: named date range');
+}
+{
+  const p = NLP.parse('Retrospective every 2 weeks friday 4pm', NOW);
+  eq([p.recur.freq, p.recur.interval, p.date, p.start], ['W', 2, '2026-08-21', 960], 'nlp: biweekly retro');
+}
+{
+  const p = NLP.parse('Pay rent monthly on the 1st', NOW);
+  eq([p.date, p.recur.freq, p.allDay], ['2026-09-01', 'M', true], 'nlp: on the 1st');
+}
+{
+  const p = NLP.parse('in 3 days 9am review', NOW);
+  eq([p.date, p.start], ['2026-08-24', 540], 'nlp: in 3 days');
+}
+{
+  const p = NLP.parse('Standup 9:30 daily', NOW);
+  eq([p.start, p.recur.freq], [570, 'D'], 'nlp: bare colon time');
+}
+{
+  const p = NLP.parse('Dinner tonight 7pm', NOW);
+  eq([p.date, p.start, p.end], ['2026-08-21', 1140, 1200], 'nlp: tonight');
+}
+{
+  const p = NLP.parse('Flight to NYC 8/25 6:00-9:30am note bring headphones', NOW);
+  eq([p.title, p.date, p.start, p.end, p.notes], ['Flight to NYC', '2026-08-25', 360, 570, 'bring headphones'], 'nlp: flight + note');
+}
+
+/* ---------------- ICS ---------------- */
+
+{
+  const ev = addTestEv({
+    title: 'ics1', date: '2026-08-19', start: 840, end: 900,
+    recur: { freq: 'W', interval: 1, byday: ['MO', 'WE'], count: 10 },
+    location: 'Room 1', notes: 'bring\nnotes', reminder: 15
+  });
+  const str = ICS.exportString('Test');
+  ok(str.includes('RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=10'), 'ics: rrule out');
+  ok(str.includes('SUMMARY:T:ics1'), 'ics: title present');
+  ok(str.split('\r\n').every(l => l.length <= 75), 'ics: folding');
+
+  const back = ICS.parse(str);
+  const mine = back.events.filter(e => e.title.startsWith('T:ics1'));
+  eq(mine.length, 1, 'ics: round-trip count');
+  const r = mine[0];
+  eq([r.date, r.start, r.end], ['2026-08-19', 840, 900], 'ics: round-trip times');
+  eq(r.recur, { freq: 'W', interval: 1, byday: ['MO', 'WE'], count: 10 }, 'ics: round-trip rrule');
+  eq([r.location, r.notes, r.reminder], ['Room 1', 'bring\nnotes', 15], 'ics: round-trip fields');
+}
+{
+  // all-day multi-day round trip
+  addTestEv({ title: 'ics2', date: '2026-08-29', enddate: '2026-08-30', start: null, end: null });
+  const back = ICS.parse(ICS.exportString());
+  const r = back.events.find(e => e.title.startsWith('T:ics2'));
+  eq([r.date, r.enddate, r.start], ['2026-08-29', '2026-08-30', null], 'ics: all-day multi-day round trip');
+}
+{
+  // spill event round trip
+  addTestEv({ title: 'ics3', date: '2026-08-20', start: 1380, end: 60 });
+  const back = ICS.parse(ICS.exportString());
+  const r = back.events.find(e => e.title.startsWith('T:ics3'));
+  eq([r.date, r.start, r.end, r.enddate], ['2026-08-20', 1380, 60, '2026-08-21'], 'ics: spill round trip');
+}
+{
+  // import: external minimal calendar with exdate + utc time
+  const ext = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//t//EN',
+    'BEGIN:VEVENT',
+    'UID:ext1@t',
+    'DTSTART:20260901T090000',
+    'DTEND:20260901T100000',
+    'RRULE:FREQ=DAILY;COUNT=4',
+    'EXDATE;VALUE=DATE:20260902',
+    'SUMMARY:External thing',
+    'END:VEVENT',
+    'END:VCALENDAR'
+  ].join('\r\n');
+  const back = ICS.parse(ext);
+  eq(back.events.length, 1, 'ics: import count');
+  const e = back.events[0];
+  eq([e.date, e.start, e.end], ['2026-09-01', 540, 600], 'ics: import fields');
+  eq(e.recur, { freq: 'D', interval: 1, count: 4 }, 'ics: import rrule');
+  eq(e.exdates, ['2026-09-02'], 'ics: import exdate');
+}
+{
+  // long line folding
+  const ext = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:f1@t\r\nDTSTART;VALUE=DATE:20260901\r\nSUMMARY:' +
+    'A'.repeat(200) + '\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+  const back = ICS.parse(ext);
+  ok(back.events[0].title.length === 200, 'ics: unfolded long summary');
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

@@ -1,0 +1,10 @@
+{
+  "name": "solstice-calendar",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local-first calendar web app — no account, no server, no tracking.",
+  "scripts": {
+    "test": "node tests/test.js && node tests/integration.js",
+    "start": "node server.js"
+  }
+}

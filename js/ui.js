@@ -1,0 +1,926 @@
+'use strict';
+/* ------------------------------------------------------------------ *
+ * UI — popovers, event editor, dialogs, toasts, sidebar (mini-cal,
+ * calendars, up-next), quick-add, search, settings, help.
+ * ------------------------------------------------------------------ */
+const UI = (() => {
+
+  /* ---------------- toasts ---------------- */
+
+  function toast(msg, action) {
+    const root = U.$('#toast-root');
+    if (!root) return;
+    const t = U.el('div', { class: 'toast' }, U.el('span', null, msg));
+    if (action && action.label) {
+      const b = U.el('button', null, action.label);
+      b.addEventListener('click', () => { action.onClick && action.onClick(); t.remove(); });
+      t.append(b);
+    }
+    root.append(t);
+    const kill = () => { t.style.opacity = '0'; t.style.transition = 'opacity .25s'; setTimeout(() => t.remove(), 260); };
+    setTimeout(kill, 4800);
+  }
+
+  /* ---------------- overlay stack (Esc closes top) ---------------- */
+
+  const closeStack = [];
+  function pushClose(fn) { closeStack.push(fn); }
+  function closeTop() { const f = closeStack.pop(); if (f) { f(); return true; } return false; }
+
+  function openModal(content, opts = {}) {
+    const scrim = U.el('div', { class: 'scrim' });
+    const modal = U.el('div', { class: 'modal' + (opts.small ? ' small' : '') });
+    modal.append(content);
+    scrim.append(modal);
+    scrim.addEventListener('pointerdown', e => { if (e.target === scrim) close(); });
+    const close = () => { scrim.remove(); const i = closeStack.indexOf(close); if (i >= 0) closeStack.splice(i, 1); };
+    pushClose(close);
+    document.body.append(scrim);
+    return { scrim, modal, close };
+  }
+
+  function confirmModal({ title, body, confirmLabel = 'OK', danger = false, onConfirm }) {
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' }, U.el('h2', null, title)),
+      U.el('div', { class: 'modal-body' }, typeof body === 'string' ? U.el('p', null, body) : body),
+      U.el('div', { class: 'modal-foot' },
+        U.el('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
+        U.el('button', { class: 'btn ' + (danger ? 'primary' : 'primary') }, confirmLabel)));
+    const btn = content.querySelector('.modal-foot .btn.primary');
+    const m = openModal(content, { small: true });
+    btn.addEventListener('click', () => { m.close(); onConfirm && onConfirm(m.scrim); });
+    btn.focus();
+  }
+
+  function scopeDialog(onPick, opts = {}) {
+    const allowFollowing = opts.allowFollowing !== false;
+    const mk = (scope, label, sub) => U.el('button', { 'data-scope': scope },
+      U.el('b', null, label), U.el('span', null, sub));
+    const box = U.el('div', { class: 'scope-opts' },
+      mk('this', 'This event', 'Apply to this occurrence only'),
+      allowFollowing ? mk('following', 'This and following', 'Split the series here') : null,
+      mk('all', 'All events', 'Apply to every occurrence in the series'));
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' }, U.el('h2', null, opts.title || 'Recurring event')),
+      U.el('div', { class: 'modal-body' },
+        U.el('p', { style: 'margin-bottom:8px' }, 'This is part of a recurring series. Apply the change to:'),
+        box),
+      U.el('div', { class: 'modal-foot' },
+        U.el('button', { class: 'btn', onclick: () => m.close() }, 'Cancel')));
+    const m = openModal(content, { small: true });
+    for (const b of box.querySelectorAll('button')) {
+      b.addEventListener('click', () => { const s = b.dataset.scope; m.close(); onPick(s); });
+    }
+    box.querySelector('button').focus();
+  }
+
+  /* ---------------- text helpers ---------------- */
+
+  function recurText(r) {
+    if (!r) return '';
+    const DOW = { MO: 'Mon', TU: 'Tue', WE: 'Wed', TH: 'Thu', FR: 'Fri', SA: 'Sat', SU: 'Sun' };
+    let s;
+    if (r.freq === 'D') s = r.interval === 1 ? 'Daily' : `Every ${r.interval} days`;
+    else if (r.freq === 'W') {
+      if (r.byday && r.byday.length) {
+        const wd = r.byday.map(d => DOW[d] || d).join(', ');
+        s = (r.interval === 1 ? 'Weekly' : `Every ${r.interval} weeks`) + ` on ${wd}`;
+      } else s = r.interval === 1 ? 'Weekly' : `Every ${r.interval} weeks`;
+    }
+    else if (r.freq === 'M') s = r.interval === 1 ? 'Monthly' : `Every ${r.interval} months`;
+    else if (r.freq === 'Y') s = r.interval === 1 ? 'Yearly' : `Every ${r.interval} years`;
+    else s = 'Repeats';
+    if (r.count) s += `, ${r.count} times`;
+    if (r.until) s += `, until ${U.fmtDayShort(r.until)}`;
+    return s;
+  }
+
+  function occWhenText(occ) {
+    if (occ.start == null) {
+      if (occ.enddate && occ.enddate !== occ.date) return `${U.fmtDayMed(occ.date)} – ${U.fmtDayMed(occ.enddate)}`;
+      return `${U.fmtDayLong(occ.date)}`;
+    }
+    const endTxt = occ.end <= occ.start
+      ? `${U.fmtTime(occ.end)} (next day)`
+      : (occ.enddate && occ.enddate !== occ.date ? `${U.fmtDayShort(occ.enddate)} ${U.fmtTime(occ.end)}` : U.fmtTime(occ.end));
+    return `${U.fmtDayLong(occ.date)} · ${U.fmtTime(occ.start)} – ${endTxt}`;
+  }
+
+  /* ---------------- event popover ---------------- */
+
+  let popEl = null, popAnchor = null, currentOcc = null;
+
+  function closePopover() {
+    if (popEl) popEl.remove();
+    popEl = null;
+    if (popAnchor) popAnchor.classList.remove('sel');
+    popAnchor = null;
+    currentOcc = null;
+  }
+
+  function openEventPopover(occ, anchorEl) {
+    closePopover();
+    const ev = Store.findEvent(occ.id);
+    const cal = Store.calById(occ.calId);
+    const readOnly = !ev; // holidays etc.
+
+    const pop = U.el('div', { class: 'pop' });
+    pop.style.setProperty('--ec', cal.color);
+
+    const meta = U.el('div', { class: 'pop-meta' });
+    meta.append(U.el('div', null,
+      iconSvg('clock'),
+      U.el('span', { class: 'pm' }, occWhenText(occ) + (occ.start == null && !occ.isHoliday ? ' · All day' : ''))));
+    if (occ.recur) meta.append(U.el('div', null, iconSvg('repeat'), U.el('span', { class: 'pm' }, recurText(occ.recur))));
+    if (occ.location) meta.append(U.el('div', null, iconSvg('pin'), U.el('span', { class: 'pm' }, occ.location)));
+    if (occ.notes) meta.append(U.el('div', null, iconSvg('note'), U.el('span', { class: 'pm' }, occ.notes)));
+    meta.append(U.el('div', null, iconSvg('cal'),
+      U.el('span', { class: 'pm' }, `${cal.name}${occ.reminder != null ? ` · reminder ${occ.reminder === 0 ? 'at start' : U.fmtDur(occ.reminder) + ' before'}` : ''}`)));
+
+    const actions = U.el('div', { class: 'pop-actions' });
+    if (!readOnly) {
+      actions.append(
+        U.el('button', { title: 'Edit (E)' }, 'Edit'),
+        U.el('button', { title: 'Duplicate' }, 'Duplicate'),
+        U.el('button', { class: 'danger', title: 'Delete (Del)' }, 'Delete'));
+      const [bEdit, bDup, bDel] = actions.querySelectorAll('button');
+      bEdit.addEventListener('click', () => { closePopover(); openEventModal({ occ }); });
+      bDup.addEventListener('click', () => {
+        closePopover();
+        const copy = JSON.parse(JSON.stringify(ev));
+        copy.id = U.uid(); copy.uid = U.uid();
+        Store.addEvent(copy);
+        toast(`Duplicated “${ev.title}”`, { label: 'Undo', onClick: () => Store.undo() });
+      });
+      bDel.addEventListener('click', () => { closePopover(); Views.deleteOccurrence(occ); });
+    }
+
+    pop.append(
+      U.el('div', { class: 'pop-title', style: `color:${cal.color}` }, occ.title),
+      U.el('button', { class: 'icon-btn pop-close', 'aria-label': 'Close' }, iconSvg('x')),
+      meta, actions);
+
+    pop.querySelector('.pop-close').addEventListener('click', closePopover);
+    document.body.append(pop);
+
+    /* position near anchor, clamped to viewport */
+    const r = anchorEl.getBoundingClientRect();
+    const pw = pop.offsetWidth, ph = pop.offsetHeight;
+    let left = U.clamp(r.left + r.width / 2 - pw / 2, 10, window.innerWidth - pw - 10);
+    let top = r.bottom + 8;
+    if (top + ph > window.innerHeight - 10) top = Math.max(10, r.top - ph - 8);
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+
+    popEl = pop;
+    popAnchor = anchorEl;
+    currentOcc = occ;
+    anchorEl.classList.add('sel');
+
+    const off = e => { if (!pop.contains(e.target) && e.target !== anchorEl && !anchorEl.contains(e.target)) { closePopover(); document.removeEventListener('pointerdown', off, true); } };
+    setTimeout(() => document.addEventListener('pointerdown', off, true), 0);
+  }
+
+  /* ---------------- day list popover (month “+N more”) ---------------- */
+
+  function openDayPopover(ymd, anchorEl) {
+    closePopover();
+    const occs = Store.expand(ymd, ymd);
+    const list = U.el('div', { class: 'pop pop-list' });
+    list.append(U.el('div', { class: 'pl-head' }, U.fmtDayMed(ymd)));
+    for (const o of occs) {
+      const c = Store.calById(o.calId);
+      const row = U.el('button', { class: 'pl-item' },
+        U.el('i', { class: 'pl-dot', style: `background:${c.color}` }),
+        U.el('span', null,
+          o.start == null ? 'All day' : U.fmtTimeShort(o.start),
+          '  ',
+          U.el('b', { style: 'font-weight:500' }, o.title)));
+      row.addEventListener('click', () => { list.remove(); openEventPopover(o, row); });
+      list.append(row);
+    }
+    document.body.append(list);
+    const r = anchorEl.getBoundingClientRect();
+    list.style.left = U.clamp(r.left, 8, window.innerWidth - list.offsetWidth - 8) + 'px';
+    list.style.top = U.clamp(r.bottom + 4, 8, window.innerHeight - list.offsetHeight - 8) + 'px';
+    popEl = list;
+    setTimeout(() => document.addEventListener('pointerdown', function off(e) {
+      if (!list.contains(e.target)) { list.remove(); document.removeEventListener('pointerdown', off, true); }
+    }, true), 0);
+  }
+
+  /* ---------------- event editor modal ---------------- */
+
+  const RECIPES = [
+    ['none', 'Does not repeat'],
+    ['daily', 'Daily'],
+    ['weekly', 'Weekly'],
+    ['weekdays', 'Every weekday (Mon–Fri)'],
+    ['monthly', 'Monthly'],
+    ['yearly', 'Yearly'],
+    ['custom', 'Custom…']
+  ];
+
+  function recipeOf(r, date) {
+    if (!r) return 'none';
+    const dow = U.BYDAY[U.dowOf(date)];
+    if (r.interval === 1 && !r.count && !r.until) {
+      if (r.freq === 'D' && !(r.byday && r.byday.length)) return 'daily';
+      if (r.freq === 'W' && r.byday && r.byday.length === 1 && r.byday[0] === dow) return 'weekly';
+      const WD = ['MO', 'TU', 'WE', 'TH', 'FR'];
+      if (r.freq === 'W' && r.byday && r.byday.length === 5 && WD.every(d => r.byday.includes(d))) return 'weekdays';
+      if (r.freq === 'M') return 'monthly';
+      if (r.freq === 'Y') return 'yearly';
+    }
+    return 'custom';
+  }
+
+  function recipeToRecur(recipe, date) {
+    const dow = U.BYDAY[U.dowOf(date)];
+    switch (recipe) {
+      case 'daily': return { freq: 'D', interval: 1 };
+      case 'weekly': return { freq: 'W', interval: 1, byday: [dow] };
+      case 'weekdays': return { freq: 'W', interval: 1, byday: ['MO', 'TU', 'WE', 'TH', 'FR'] };
+      case 'monthly': return { freq: 'M', interval: 1 };
+      case 'yearly': return { freq: 'Y', interval: 1 };
+      default: return null;
+    }
+  }
+
+  function openEventModal(opts = {}) {
+    const occ = opts.occ || null;
+    const ev = occ ? Store.findEvent(occ.id) : null;
+    const st = Store.settings();
+    const nowH = U.clamp(Math.ceil((U.nowMin() + 5) / 60) * 60, 0, 23 * 60);
+
+    const v = {
+      title: occ ? occ.title : (opts.title || ''),
+      location: occ ? occ.location : (opts.location || ''),
+      notes: occ ? occ.notes : (opts.notes || ''),
+      allDay: occ ? occ.start == null : !!opts.allDay,
+      date: occ ? occ.date : (opts.date || Views.anchor()),
+      enddate: occ ? (occ.enddate && occ.enddate !== occ.date ? occ.enddate : null)
+                   : (opts.enddate && opts.enddate !== opts.date ? opts.enddate : null),
+      start: occ ? (occ.start ?? 0) : (opts.start ?? nowH),
+      end: occ ? (occ.end ?? (occ.start + 60)) : (opts.end ?? (opts.start ?? nowH) + (st.defaultDur || 60)),
+      calId: occ ? occ.calId : (opts.calId || (Store.cals()[0] && Store.cals()[0].id)),
+      reminder: occ ? occ.reminder : (opts.reminder ?? null),
+      recur: (occ && ev && ev.recur) ? JSON.parse(JSON.stringify(ev.recur)) : (opts.recur ? JSON.parse(JSON.stringify(opts.recur)) : null)
+    };
+    let recipe = recipeOf(v.recur, v.date);
+    let custom = v.recur ? JSON.parse(JSON.stringify(v.recur)) : { freq: 'W', interval: 1, byday: [U.BYDAY[U.dowOf(v.date)]] };
+
+    /* --- build form --- */
+    const titleIn = U.el('input', { type: 'text', value: v.title, placeholder: 'Add title', autocomplete: 'off' });
+
+    const alldayIn = U.el('input', { type: 'checkbox' });
+    alldayIn.checked = v.allDay;
+
+    const dateIn = U.el('input', { type: 'date', value: v.date });
+    const enddateIn = U.el('input', { type: 'date', value: v.enddate || v.date });
+    const startIn = U.el('input', { type: 'time', step: 300, value: U.toHHMM(v.start % 1440) });
+    const endIn = U.el('input', { type: 'time', step: 300, value: U.toHHMM(v.end % 1440) });
+
+    const calSel = U.el('select');
+    for (const c of Store.cals()) calSel.append(U.el('option', { value: c.id }, c.name));
+    calSel.value = v.calId;
+    const calDot = U.el('i', { style: `width:12px;height:12px;border-radius:50%;background:${(Store.calById(v.calId) || {}).color || '#888'}` });
+
+    const remSel = U.el('select');
+    [[null, 'No reminder'], [0, 'At start time'], [5, '5 minutes before'], [10, '10 minutes before'],
+     [15, '15 minutes before'], [30, '30 minutes before'], [60, '1 hour before'], [1440, '1 day before']]
+      .forEach(([val, label]) => remSel.append(U.el('option', { value: String(val) }, label)));
+    remSel.value = String(v.reminder);
+
+    const recSel = U.el('select');
+    for (const [val, label] of RECIPES) recSel.append(U.el('option', { value: val }, label));
+    recSel.value = recipe;
+
+    /* custom recurrence panel */
+    const freqSel = U.el('select');
+    [['D', 'Day(s)'], ['W', 'Week(s)'], ['M', 'Month(s)'], ['Y', 'Year(s)']].forEach(([k, l]) => freqSel.append(U.el('option', { value: k }, l)));
+    freqSel.value = custom.freq;
+    const intIn = U.el('input', { type: 'number', min: 1, max: 99, value: custom.interval || 1, style: 'width:70px' });
+    const dowBox = U.el('div', { class: 'dow-chips' });
+    const endsSel = U.el('select');
+    [['never', 'Never'], ['count', 'After'], ['until', 'On date']].forEach(([k, l]) => endsSel.append(U.el('option', { value: k }, l)));
+    const countIn = U.el('input', { type: 'number', min: 1, max: 999, value: custom.count || 10, style: 'width:70px' });
+    const untilIn = U.el('input', { type: 'date', value: custom.until || U.addDays(U.today(), 90) });
+    const customPanel = U.el('div', { class: 'frow c2', style: 'display:none' });
+
+    function renderDowChips() {
+      dowBox.innerHTML = '';
+      const sel = new Set(custom.byday && custom.byday.length ? custom.byday : [U.BYDAY[U.dowOf(dateIn.value || v.date)]]);
+      U.BYDAY.forEach((code, i) => {
+        const b = U.el('button', { type: 'button', class: sel.has(code) ? 'on' : '' }, U.DOWS_S[i]);
+        b.addEventListener('click', () => {
+          if (sel.has(code)) { if (sel.size > 1) sel.delete(code); } else sel.add(code);
+          custom.byday = [...sel];
+          renderDowChips();
+        });
+        dowBox.append(b);
+      });
+      dowBox.style.display = freqSel.value === 'W' ? 'flex' : 'none';
+    }
+
+    function syncCustomPanel() {
+      customPanel.style.display = recipe === 'custom' ? 'grid' : 'none';
+      renderDowChips();
+    }
+    recSel.addEventListener('change', () => {
+      recipe = recSel.value;
+      if (recipe === 'custom' && !custom) custom = { freq: 'W', interval: 1, byday: [U.BYDAY[U.dowOf(dateIn.value)]] };
+      syncCustomPanel();
+    });
+    freqSel.addEventListener('change', () => { custom.freq = freqSel.value; renderDowChips(); });
+
+    endsSel.value = custom.count ? 'count' : custom.until ? 'until' : 'never';
+
+    customPanel.append(
+      U.el('div', { class: 'field' }, U.el('label', null, 'Repeat every'), U.el('div', { style: 'display:flex;gap:6px;align-items:center' }, intIn, freqSel)),
+      U.el('div', { class: 'field' }, U.el('label', null, 'Ends'), U.el('div', null, endsSel)),
+      U.el('div', { class: 'field full', style: 'display:flex;gap:10px;align-items:center' },
+        endsSel.value === 'count' ? countIn : endsSel.value === 'until' ? untilIn : null),
+      U.el('div', { class: 'field full' }, U.el('label', null, 'Repeat on'), dowBox));
+    endsSel.addEventListener('change', () => {
+      countIn.style.display = endsSel.value === 'count' ? '' : 'none';
+      untilIn.style.display = endsSel.value === 'until' ? '' : 'none';
+      customPanel.children[2].replaceChildren(
+        endsSel.value === 'count' ? countIn : endsSel.value === 'until' ? untilIn : null);
+    });
+    countIn.style.display = endsSel.value === 'count' ? '' : 'none';
+    untilIn.style.display = endsSel.value === 'until' ? '' : 'none';
+
+    function syncAllday() {
+      const ad = alldayIn.checked;
+      startIn.disabled = ad; endIn.disabled = ad;
+      startIn.parentElement.style.opacity = ad ? .45 : 1;
+      endIn.parentElement.style.opacity = ad ? .45 : 1;
+    }
+    alldayIn.addEventListener('change', syncAllday);
+    calSel.addEventListener('change', () => {
+      calDot.style.background = (Store.calById(calSel.value) || {}).color || '#888';
+    });
+
+    const locIn = U.el('input', { type: 'text', value: v.location, placeholder: 'Add location', autocomplete: 'off' });
+    const notesIn = U.el('textarea', { placeholder: 'Add notes', rows: 3 }, v.notes || '');
+    notesIn.value = v.notes || '';
+
+    /* scope selector for recurring edits */
+    let scopeRow = null;
+    if (ev && ev.recur) {
+      scopeRow = U.el('div', { class: 'field' });
+      const sel = U.el('select');
+      sel.append(
+        U.el('option', { value: 'this' }, 'This event'),
+        U.el('option', { value: 'following' }, 'This and following events'),
+        U.el('option', { value: 'all' }, 'All events'));
+      sel.value = 'all';
+      scopeRow.append(U.el('label', null, 'Apply changes to'), sel);
+      scopeRow._sel = sel;
+    }
+
+    const body = U.el('div', { class: 'modal-body' },
+      U.el('div', { class: 'frow' },
+        U.el('div', { class: 'field full' }, U.el('label', null, 'Title'), titleIn)),
+      U.el('div', { class: 'frow c2' },
+        U.el('div', { class: 'field' }, U.el('label', null, 'Start'), U.el('div', { style: 'display:flex;gap:6px' }, dateIn, startIn)),
+        U.el('div', { class: 'field' }, U.el('label', null, 'End'), U.el('div', { style: 'display:flex;gap:6px' }, enddateIn, endIn))),
+      U.el('label', { class: 'check-row' }, alldayIn, 'All day'),
+      U.el('div', { class: 'frow c3', style: 'margin-top:10px' },
+        U.el('div', { class: 'field' }, U.el('label', null, 'Calendar'),
+          U.el('div', { style: 'display:flex;gap:8px;align-items:center' }, calSel, calDot)),
+        U.el('div', { class: 'field' }, U.el('label', null, 'Reminder'), remSel),
+        U.el('div', { class: 'field' }, U.el('label', null, 'Repeat'), recSel)),
+      customPanel,
+      scopeRow,
+      U.el('div', { class: 'frow', style: 'margin-top:4px' },
+        U.el('div', { class: 'field full' }, U.el('label', null, 'Location'), locIn),
+        U.el('div', { class: 'field full' }, U.el('label', null, 'Notes'), notesIn)));
+
+    const foot = U.el('div', { class: 'modal-foot' });
+    if (ev) {
+      foot.append(U.el('div', { class: 'left' },
+        U.el('button', { class: 'btn danger-text' }, 'Delete')));
+      foot.querySelector('.danger-text').addEventListener('click', () => { m.close(); Views.deleteOccurrence(occ); });
+    }
+    foot.append(
+      U.el('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
+      U.el('button', { class: 'btn primary' }, ev ? 'Save' : 'Create'));
+    const saveBtn = foot.querySelector('.primary');
+    saveBtn.addEventListener('click', save);
+
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' }, U.el('h2', null, ev ? 'Edit event' : 'New event')),
+      body, foot);
+    const m = openModal(content);
+    syncAllday();
+    syncCustomPanel();
+    titleIn.focus();
+    titleIn.select();
+    titleIn.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+
+    function collect() {
+      const allDay = alldayIn.checked;
+      const date = dateIn.value || v.date;
+      let enddate = enddateIn.value || date;
+      if (enddate < date) enddate = date;
+      const fields = {
+        title: titleIn.value.trim() || '(untitled)',
+        location: locIn.value.trim(),
+        notes: notesIn.value.trim(),
+        calId: calSel.value,
+        reminder: remSel.value === 'null' ? null : +remSel.value,
+        date, enddate: enddate > date ? enddate : null,
+        start: allDay ? null : U.fromHHMM(startIn.value || '09:00'),
+        end: allDay ? null : U.fromHHMM(endIn.value || '10:00')
+      };
+      fields.recur = recipe === 'none' ? null
+        : recipe === 'custom' ? {
+            freq: freqSel.value,
+            interval: Math.max(1, +intIn.value || 1),
+            byday: freqSel.value === 'W' ? (custom.byday && custom.byday.length ? custom.byday : [U.BYDAY[U.dowOf(date)]]) : undefined,
+            count: endsSel.value === 'count' ? Math.max(1, +countIn.value || 1) : null,
+            until: endsSel.value === 'until' ? untilIn.value : null
+          }
+        : recipeToRecur(recipe, date);
+      return fields;
+    }
+
+    function save() {
+      const f = collect();
+      m.close();
+      if (!ev) {
+        Store.addEvent(f);
+        Views.goTo(f.date);
+        toast(`Created “${f.title}”`, { label: 'Undo', onClick: () => Store.undo() });
+        return;
+      }
+      if (!ev.recur) {
+        Store.replaceEvent({ ...ev, ...f });
+        toast('Event updated');
+        return;
+      }
+      const scope = scopeRow ? scopeRow._sel.value : 'all';
+      const recurChanged = JSON.stringify(f.recur || null) !== JSON.stringify(ev.recur || null);
+      if (scope === 'this') {
+        if (recurChanged) {
+          // turn this occurrence into a standalone event
+          Store.tx('Occurrence edited', () => {
+            if (!ev.exdates.includes(occ.baseDate)) ev.exdates.push(occ.baseDate);
+            Store.events().push(Store.normalize({ ...f, id: U.uid(), uid: U.uid(), exdates: [], overrides: {}, created: Date.now() }));
+          });
+        } else {
+          Store.addOverride(ev.id, occ.baseDate, {
+            date: f.date, start: f.start, end: f.end,
+            title: f.title, location: f.location, notes: f.notes, reminder: f.reminder,
+            ...(f.enddate && f.enddate !== f.date ? { enddate: f.enddate } : {})
+          });
+        }
+        toast('Occurrence updated');
+      } else if (scope === 'following') {
+        const tail = Store.splitAt(ev.id, occ.baseDate);
+        if (tail) Store.replaceEvent({ ...tail, ...f, exdates: [], overrides: {} });
+        toast('Series updated from here');
+      } else {
+        // all: apply everything; shift anchor only when pattern stays valid
+        const patch = { ...f };
+        const dowOK = !(ev.recur.freq === 'W' && ev.recur.byday && ev.recur.byday.length) ||
+          !f.recur || f.recur.freq !== 'W' || !(f.recur.byday && f.recur.byday.length) ||
+          f.recur.byday.includes(U.BYDAY[U.dowOf(f.date)]);
+        if (!dowOK) { patch.date = ev.date; patch.enddate = ev.enddate; }
+        Store.replaceEvent({ ...ev, ...patch, exdates: ev.exdates, overrides: ev.overrides });
+        toast('Series updated');
+      }
+    }
+  }
+
+  /* ---------------- calendar editor ---------------- */
+
+  function openCalModal(cal) {
+    const nameIn = U.el('input', { type: 'text', value: cal ? cal.name : '', placeholder: 'Calendar name', autocomplete: 'off' });
+    let color = cal ? cal.color : Store.COLORS[Math.floor(Math.random() * Store.COLORS.length)].h;
+    const swatches = U.el('div', { class: 'swatches' });
+    for (const c of Store.COLORS) {
+      const b = U.el('button', {
+        type: 'button', title: c.n,
+        style: `background:${c.h};${color === c.h ? 'outline:3px solid var(--accent);outline-offset:2px' : ''}`
+      });
+      b.addEventListener('click', () => {
+        color = c.h;
+        swatches.querySelectorAll('button').forEach(x => x.style.outline = 'none');
+        b.style.outline = '3px solid var(--accent)';
+        b.style.outlineOffset = '2px';
+      });
+      swatches.append(b);
+    }
+    const body = U.el('div', { class: 'modal-body' },
+      U.el('div', { class: 'frow' },
+        U.el('div', { class: 'field full' }, U.el('label', null, 'Name'), nameIn),
+        U.el('div', { class: 'field full' }, U.el('label', null, 'Color'), swatches)));
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' }, U.el('h2', null, cal ? 'Edit calendar' : 'New calendar')),
+      body,
+      U.el('div', { class: 'modal-foot' },
+        cal ? U.el('div', { class: 'left' }, U.el('button', { class: 'btn danger-text' }, 'Delete…')) : null,
+        U.el('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
+        U.el('button', { class: 'btn primary' }, 'Save')));
+    const m = openModal(content, { small: true });
+    content.querySelector('.primary').addEventListener('click', () => {
+      const name = nameIn.value.trim() || 'Untitled';
+      if (cal) Store.updateCal(cal.id, { name, color });
+      else Store.addCal(name, color);
+      m.close();
+    });
+    const del = content.querySelector('.danger-text');
+    if (del) del.addEventListener('click', () => {
+      m.close();
+      const n = Store.events().filter(e => e.calId === cal.id).length;
+      confirmModal({
+        title: 'Delete calendar',
+        body: `Delete “${cal.name}”${n ? ` and its ${n} event${n === 1 ? '' : 's'}` : ''}? This can be undone.`,
+        confirmLabel: 'Delete', danger: true,
+        onConfirm: () => { Store.deleteCal(cal.id); toast('Calendar deleted', { label: 'Undo', onClick: () => Store.undo() }); }
+      });
+    });
+    nameIn.focus();
+  }
+
+  /* ---------------- settings ---------------- */
+
+  function openSettings() {
+    const s = Store.settings();
+    const mkSel = (opts, val, onch) => {
+      const sel = U.el('select');
+      for (const [v, l] of opts) sel.append(U.el('option', { value: String(v) }, l));
+      sel.value = String(val);
+      sel.addEventListener('change', () => onch(sel.value));
+      return sel;
+    };
+    const row = (label, ctrl, sub) => U.el('div', { class: 'set-row' },
+      U.el('div', null, U.el('div', { class: 'set-label' }, label), sub ? U.el('div', { class: 'set-sub' }, sub) : null), ctrl);
+
+    const themeSel = mkSel([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], s.theme,
+      v => { Store.setSetting('theme', v); App.applyTheme(); });
+    const weekSel = mkSel([[0, 'Sunday'], [1, 'Monday'], [6, 'Saturday']], s.weekStart,
+      v => Store.setSetting('weekStart', +v));
+    const durSel = mkSel([[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [90, '90 minutes'], [120, '2 hours']], s.defaultDur,
+      v => Store.setSetting('defaultDur', +v));
+
+    const t24 = U.el('input', { type: 'checkbox' });
+    t24.checked = !!s.time24;
+    t24.addEventListener('change', () => { U.set24(t24.checked); Store.setSetting('time24', t24.checked); });
+
+    const hol = U.el('input', { type: 'checkbox' });
+    hol.checked = !!s.holidays;
+    hol.addEventListener('change', () => Store.setSetting('holidays', hol.checked));
+
+    const hourRange = U.el('input', { type: 'range', min: 28, max: 88, step: 4, value: s.hourH || 48 });
+    hourRange.addEventListener('change', () => Store.setSetting('hourH', +hourRange.value));
+
+    const notifBtn = U.el('button', { class: 'btn' }, 'Enable browser notifications');
+    notifBtn.addEventListener('click', async () => {
+      if (!('Notification' in window)) return toast('Notifications not supported here');
+      const p = await Notification.requestPermission();
+      toast(p === 'granted' ? 'Notifications enabled' : 'Notifications blocked');
+    });
+
+    const actions = U.el('div', { class: 'set-actions' },
+      U.el('button', { class: 'btn' }, 'Export .ics'),
+      U.el('button', { class: 'btn' }, 'Export backup (JSON)'),
+      U.el('button', { class: 'btn' }, 'Import backup'),
+      U.el('button', { class: 'btn' }, 'Load sample data'),
+      U.el('button', { class: 'btn danger-text' }, 'Delete all events…'));
+    const [bIcs, bJson, bRestore, bSample, bClear] = actions.querySelectorAll('button');
+    bIcs.addEventListener('click', () => ICS.exportAll());
+    bJson.addEventListener('click', () => {
+      ICS.download(`solstice-backup-${U.today()}.json`, JSON.stringify(Store.getData(), null, 2), 'application/json');
+      toast('Backup downloaded');
+    });
+    bRestore.addEventListener('click', () => {
+      const inp = U.el('input', { type: 'file', accept: '.json,application/json' });
+      inp.addEventListener('change', () => {
+        const f = inp.files[0]; if (!f) return;
+        const r = new FileReader();
+        r.onload = () => {
+          try {
+            const data = JSON.parse(r.result);
+            if (!Array.isArray(data.events)) throw 0;
+            confirmModal({
+              title: 'Restore backup',
+              body: `Replace current data with this backup (${data.events.length} events)?`,
+              confirmLabel: 'Restore', danger: true,
+              onConfirm: () => { Store.replaceData(data); App.applyTheme(); toast('Backup restored', { label: 'Undo', onClick: () => Store.undo() }); }
+            });
+          } catch (e) { toast('That file is not a valid backup'); }
+        };
+        r.readAsText(f);
+      });
+      inp.click();
+    });
+    bSample.addEventListener('click', () => { Store.loadSample(); toast('Sample data loaded', { label: 'Undo', onClick: () => Store.undo() }); });
+    bClear.addEventListener('click', () => {
+      const n = Store.events().length;
+      confirmModal({
+        title: 'Delete all events',
+        body: `Permanently delete all ${n} event${n === 1 ? '' : 's'}? Calendars and settings are kept. You can undo.`,
+        confirmLabel: 'Delete all', danger: true,
+        onConfirm: () => {
+          Store.tx('All events deleted', () => { Store.events().length = 0; });
+          toast('All events deleted', { label: 'Undo', onClick: () => Store.undo() });
+        }
+      });
+    });
+
+    const body = U.el('div', { class: 'modal-body' },
+      row('Theme', themeSel),
+      row('Week starts on', weekSel),
+      row('24-hour time', U.el('label', { class: 'check-row' }, t24, '')),
+      row('Time-grid zoom', hourRange, 'Height of one hour in Day/Week views'),
+      row('Default event duration', durSel),
+      row('US holidays', U.el('label', { class: 'check-row' }, hol, '')),
+      row('Reminders', notifBtn, 'Show a desktop notification'),
+      actions);
+
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' }, U.el('h2', null, 'Settings')),
+      body,
+      U.el('div', { class: 'modal-foot' }, U.el('button', { class: 'btn primary', onclick: () => m.close() }, 'Done')));
+    const m = openModal(content);
+  }
+
+  /* ---------------- help ---------------- */
+
+  const SHORTCUTS = [
+    ['N', 'New event'], ['Q', 'Quick add (focus)'], ['/', 'Search'], ['T', 'Go to today'],
+    ['D / 1', 'Day view'], ['W / 2', 'Week view'], ['M / 3', 'Month view'], ['Y / 4', 'Year view'], ['A / 5', 'Agenda view'],
+    ['← / →', 'Previous / next period'], ['↑ / ↓', 'Back / forward one day'], ['J / K', 'Same as ← / →'],
+    ['Ctrl+Z', 'Undo'], ['Ctrl+Shift+Z', 'Redo'], ['+ / −', 'Zoom time grid'],
+    ['Esc', 'Close / cancel'], ['?', 'This help']
+  ];
+
+  function openHelp() {
+    const grid = U.el('div', { class: 'kbd-grid' });
+    for (const [k, d] of SHORTCUTS) grid.append(U.el('div', { class: 'kbd-row' }, U.el('span', null, d), U.el('kbd', null, k)));
+    const tips = U.el('div', { style: 'margin-top:14px;font-size:12.5px;color:var(--text-dim);line-height:1.6' },
+      U.el('b', null, 'Drag & drop: '), 'drag empty grid to create · drag events to move · drag edges to resize · drag a month chip to another day · drop an event on a sidebar calendar to move it · drop a .ics file anywhere to import.');
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' }, U.el('h2', null, 'Keyboard shortcuts')),
+      U.el('div', { class: 'modal-body' }, grid, tips),
+      U.el('div', { class: 'modal-foot' }, U.el('button', { class: 'btn primary', onclick: () => m.close() }, 'Close')));
+    const m = openModal(content, { small: true });
+  }
+
+  /* ---------------- sidebar ---------------- */
+
+  let miniYm = null, lastAnchorMonth = null;
+
+  function renderSidebar() {
+    renderMinical();
+    renderCalList();
+    renderUpcoming();
+  }
+
+  function renderMinical() {
+    const host = U.$('#minical');
+    if (!host) return;
+    const anchorYm = Views.anchor().slice(0, 7);
+    if (anchorYm !== lastAnchorMonth) { miniYm = null; lastAnchorMonth = anchorYm; }
+    const ym = miniYm || anchorYm;
+    const [y, m] = ym.split('-').map(Number);
+    const first = U.startOfWeek(`${ym}-01`, Store.settings().weekStart);
+    const rows = Math.ceil((U.diffDays(first, `${ym}-01`) + new Date(y, m, 0).getDate()) / 7);
+    const occs = Store.expand(U.addDays(first, -7), U.addDays(first, rows * 7 + 7));
+    const dotMap = new Map();
+    for (const o of occs) {
+      let d = o.date; const end = o.enddate || o.date; let guard = 0;
+      while (d <= end && guard++ < 62) {
+        const c = Store.calById(o.calId);
+        if (!dotMap.has(d)) dotMap.set(d, []);
+        if (dotMap.get(d).length < 3) dotMap.get(d).push(c.color);
+        d = U.addDays(d, 1);
+      }
+    }
+    host.innerHTML = '';
+    host.append(Views.miniMonth(ym, {
+      selected: Views.anchor(), today: U.today(), dotMap,
+      onPick: d => { miniYm = null; Views.goTo(d); },
+      onTitle: dir => { miniYm = U.addMonths(`${ym}-01`, dir).slice(0, 7); renderMinical(); }
+    }));
+  }
+
+  function renderCalList() {
+    const host = U.$('#cal-list');
+    if (!host) return;
+    host.innerHTML = '';
+    for (const c of Store.allCals()) {
+      const isHol = c.id === 'holidays';
+      const row = U.el('li', { class: 'cal-row' + (c.visible ? ' on' : ''), 'data-cal-id': isHol ? null : c.id });
+      row.style.setProperty('--cc', c.color);
+      const dot = U.el('button', { class: 'cal-dot', title: c.visible ? 'Hide' : 'Show', 'aria-label': `Toggle ${c.name}` });
+      dot.addEventListener('click', () => Store.setCalVisible(c.id, !c.visible));
+      const name = U.el('span', { class: 'cal-name' }, c.name);
+      row.append(dot, name);
+      if (!isHol) {
+        const actions = U.el('div', { class: 'cal-actions' },
+          U.el('button', { title: 'Edit' }, iconSvg('pencil')),
+          U.el('button', { title: 'Delete' }, iconSvg('trash')));
+        actions.querySelectorAll('button')[0].addEventListener('click', () => openCalModal(c));
+        actions.querySelectorAll('button')[1].addEventListener('click', () => {
+          const n = Store.events().filter(e => e.calId === c.id).length;
+          confirmModal({
+            title: 'Delete calendar',
+            body: `Delete “${c.name}”${n ? ` and its ${n} event${n === 1 ? '' : 's'}` : ''}?`,
+            confirmLabel: 'Delete', danger: true,
+            onConfirm: () => { Store.deleteCal(c.id); toast('Calendar deleted', { label: 'Undo', onClick: () => Store.undo() }); }
+          });
+        });
+        row.append(actions);
+      }
+      host.append(row);
+    }
+  }
+
+  function renderUpcoming() {
+    const host = U.$('#upcoming');
+    if (!host) return;
+    const t = U.today();
+    const now = U.nowMin();
+    const occs = Store.expand(t, U.addDays(t, 10))
+      .filter(o => !o.isHoliday)
+      .filter(o => o.date > t || o.start == null || o.end == null || o.end > now)
+      .slice(0, 5);
+    host.innerHTML = '';
+    if (!occs.length) {
+      host.append(U.el('div', { style: 'font-size:12.5px;color:var(--text-faint);padding:2px 8px' }, 'Nothing scheduled — enjoy!'));
+      return;
+    }
+    const tmr = U.addDays(t, 1);
+    for (const o of occs) {
+      const c = Store.calById(o.calId);
+      const when = o.date === t ? 'Today' : o.date === tmr ? 'Tomorrow' : U.fmtDayShort(o.date);
+      const time = o.start == null ? '' : U.fmtTimeShort(o.start);
+      const row = U.el('button', {
+        style: 'display:flex;gap:9px;align-items:center;width:100%;text-align:left;padding:5px 8px;border-radius:8px;font-size:12.5px'
+      },
+        U.el('span', { style: 'flex:none;width:66px;color:var(--text-dim)' }, when + (time ? ` ${time}` : '')),
+        U.el('i', { style: `flex:none;width:9px;height:9px;border-radius:3px;background:${c.color}` }),
+        U.el('span', { style: 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, o.title));
+      row.addEventListener('click', () => { Views.goTo(o.date); Views.flash(o.key); });
+      row.addEventListener('mouseenter', () => row.style.background = 'var(--surface-2)');
+      row.addEventListener('mouseleave', () => row.style.background = '');
+      host.append(row);
+    }
+  }
+
+  /* ---------------- quick add ---------------- */
+
+  function initQuickAdd() {
+    const input = U.$('#qa-input');
+    const prev = U.$('#qa-preview');
+    if (!input) return;
+    const ctx = () => ({ today: U.today(), nowMin: U.nowMin(), defaultDur: Store.settings().defaultDur });
+
+    input.addEventListener('input', () => {
+      const txt = input.value.trim();
+      if (!txt) { prev.hidden = true; return; }
+      const p = NLP.parse(txt, ctx());
+      prev.hidden = false;
+      prev.innerHTML = `<span class="qa-sum">${U.escapeHtml(p.summary)}</span><kbd>↵ add</kbd>`;
+      prev.__parse = p;
+    });
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const p = NLP.parse(input.value, ctx());
+        if (!p.title) return;
+        const ev = Store.addEvent({
+          calId: p.calId || (Store.cals()[0] && Store.cals()[0].id),
+          title: p.title, date: p.date, enddate: p.enddate,
+          start: p.allDay ? null : p.start, end: p.allDay ? null : p.end,
+          recur: p.recur, location: p.location, notes: p.notes
+        });
+        Views.goTo(ev.date);
+        toast(`Added “${ev.title}”`, {
+          label: 'Edit',
+          onClick: () => UI.openEventModal({ occ: Store.occurrenceOf(ev.id, ev.date) })
+        });
+        input.value = '';
+        prev.hidden = true;
+      } else if (e.key === 'Escape') {
+        input.value = '';
+        prev.hidden = true;
+        input.blur();
+      }
+    });
+    prev.addEventListener('click', () => {
+      const p = prev.__parse;
+      if (!p) return;
+      input.value = '';
+      prev.hidden = true;
+      openEventModal({
+        title: p.title, date: p.date, enddate: p.enddate,
+        start: p.allDay ? null : p.start, end: p.allDay ? null : p.end,
+        allDay: p.allDay, recur: p.recur, location: p.location, notes: p.notes,
+        calId: p.calId
+      });
+    });
+  }
+
+  /* ---------------- search ---------------- */
+
+  function highlight(text, q) {
+    const t = U.escapeHtml(text || '');
+    const i = t.toLowerCase().indexOf(U.escapeHtml(q).toLowerCase());
+    if (i < 0) return t;
+    return t.slice(0, i) + '<mark>' + t.slice(i, i + q.length) + '</mark>' + t.slice(i + q.length);
+  }
+
+  function initSearch() {
+    const input = U.$('#q-input');
+    const res = U.$('#q-results');
+    if (!input) return;
+    const run = U.debounce(() => {
+      const q = input.value.trim();
+      if (!q) { res.hidden = true; res.innerHTML = ''; return; }
+      const occs = Store.expand(U.today(), U.addDays(U.today(), 365), { text: q.toLowerCase() }).slice(0, 25);
+      res.innerHTML = '';
+      if (!occs.length) {
+        res.append(U.el('div', { class: 'q-empty' }, 'No matching events'));
+      } else {
+        const today = U.today(), tmr = U.addDays(today, 1);
+        for (const o of occs) {
+          const c = Store.calById(o.calId);
+          const when = o.date === today ? 'Today' : o.date === tmr ? 'Tomorrow' : U.fmtDayShort(o.date);
+          const time = o.start == null ? 'All day' : U.fmtTimeShort(o.start);
+          const row = U.el('button', { class: 'q-row' },
+            U.el('span', { class: 'q-when' }, `${when}<br>${time}`),
+            U.el('i', { class: 'q-dot', style: `background:${c.color}` }),
+            U.el('span', { class: 'q-title' }));
+          row.querySelector('.q-title').innerHTML = highlight(o.title, q) +
+            (o.location ? ` <span style="color:var(--text-faint)">· ${U.escapeHtml(o.location)}</span>` : '');
+          row.addEventListener('click', () => {
+            input.value = '';
+            res.hidden = true;
+            Views.goTo(o.date);
+            Views.flash(o.key);
+          });
+          res.append(row);
+        }
+      }
+      res.hidden = false;
+    }, 150);
+    input.addEventListener('input', run);
+    input.addEventListener('focus', run);
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { input.value = ''; res.hidden = true; input.blur(); }
+      else if (e.key === 'Enter') { const f = res.querySelector('.q-row'); if (f) f.click(); }
+    });
+    document.addEventListener('pointerdown', e => {
+      if (!e.target.closest('.search-wrap')) res.hidden = true;
+    }, true);
+  }
+
+  /* ---------------- icons ---------------- */
+
+  const ICONS = {
+    clock: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm.5-13H11v6l5 3 1-1.7-4.5-2.7z',
+    repeat: 'M17 1l4 4-4 4V6H7a3 3 0 0 0-3 3v1H2V9a5 5 0 0 1 5-5h10V1zM7 23l-4-4 4-4v3h10a3 3 0 0 0 3-3v-1h2v1a5 5 0 0 1-5 5H7v3z',
+    pin: 'M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6a2.5 2.5 0 0 1 0 5.5z',
+    note: 'M4 2h16v18l-4-3-4 3-4-3-4 3z',
+    cal: 'M7 2v2H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3V2h-2v2H9V2H7zm13 8v10H4V10h16z',
+    x: 'M18.3 5.7 12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7l1.4-1.4 6.3 6.3 6.3-6.3z',
+    pencil: 'M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z',
+    trash: 'M4 6h16v2H4V6zm3-4h10l1 2h4v2H2V4h4l1-2zm-1 6h14l-1 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L6 8zm5 3v9h2v-9h-2z'
+  };
+  function iconSvg(name) {
+    return U.el('div', { style: 'width:15px;height:15px;flex:none' },
+      U.el('div', { html: `<svg viewBox="0 0 24 24" fill="currentColor" style="width:15px;height:15px"><path d="${ICONS[name] || ''}"/></svg>` }));
+  }
+
+  /* ---------------- init ---------------- */
+
+  function init() {
+    /* up-next section in sidebar */
+    const calSection = U.$('#cal-list') && U.$('#cal-list').closest('.sb-section');
+    if (calSection) {
+      const up = U.el('div', { class: 'sb-section' },
+        U.el('div', { class: 'sb-section-head' }, U.el('span', null, 'Up next')),
+        U.el('div', { id: 'upcoming', style: 'display:flex;flex-direction:column;gap:1px' }));
+      calSection.after(up);
+    }
+    initQuickAdd();
+    initSearch();
+  }
+
+  return {
+    toast, openModal, confirmModal, scopeDialog,
+    openEventPopover, closePopover, openDayPopover, openEventModal, openCalModal,
+    openSettings, openHelp, recurText, occWhenText,
+    renderSidebar, renderMinical, renderCalList, renderUpcoming,
+    init, closeTop, highlight,
+    get currentOcc() { return currentOcc; }
+  };
+})();
+
+if (typeof globalThis !== "undefined") globalThis.UI = UI;

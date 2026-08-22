@@ -1,0 +1,284 @@
+'use strict';
+/* ------------------------------------------------------------------ *
+ * NLP — quick-add natural language parser.
+ * Examples:
+ *   "Lunch with Sam tomorrow 12:30pm for 1h"
+ *   "Team standup every weekday 9:15am #work"
+ *   "Dentist aug 30 2-3pm @ Elm Clinic"
+ *   "Flight to NYC 9/3 6:00-9:30am note bring headphones"
+ * ------------------------------------------------------------------ */
+const NLP = (() => {
+
+  const DOW_FULL = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+  const MON_FULL = U.MONTHS.map(m => m.toLowerCase());
+
+  function parse(text, ctx = {}) {
+    const res = {
+      ok: false, title: text.trim(), date: null, enddate: null,
+      start: null, end: null, allDay: false,
+      recur: null, calId: null, location: '', notes: '',
+      summary: '', matched: []
+    };
+    if (!text.trim()) return res;
+    let s = ' ' + text.trim() + ' ';
+    const note = m => { res.matched.push(m); };
+
+    /* ---- calendar tag: #word matched against calendar names ---- */
+    s = s.replace(/\s#([\w-]+)\b/i, (m, tag) => {
+      const cals = Store.cals();
+      const hit = cals.find(c => c.name.toLowerCase().replace(/\s+/g, '') === tag.toLowerCase()) ||
+                  cals.find(c => c.name.toLowerCase().includes(tag.toLowerCase()));
+      if (hit) { res.calId = hit.id; note(`#${hit.name}`); return ' '; }
+      return m;
+    });
+
+    /* ---- recurrence ---- */
+    const recPatterns = [
+      [/\bevery\s+day\b|\bdaily\b|\beach\s+day\b/i, () => ({ freq: 'D', interval: 1 })],
+      [/\bevery\s+weekdays?\b|\bon\s+weekdays\b|\bweekdays\b/i, () => ({ freq: 'W', interval: 1, byday: ['MO','TU','WE','TH','FR'] })],
+      [/\bevery\s+weekend\b|\bon\s+weekends\b/i, () => ({ freq: 'W', interval: 1, byday: ['SA','SU'] })],
+      [/\bevery\s+(\d+)\s+days?\b/i, m => ({ freq: 'D', interval: +m[1] })],
+      [/\bevery\s+(\d+)\s+weeks?\b/i, m => ({ freq: 'W', interval: +m[1] })],
+      [/\bevery\s+(\d+)\s+months?\b/i, m => ({ freq: 'M', interval: +m[1] })],
+      [/\bevery\s+(\d+)\s+years?\b|\bevery\s+(\d+)\s+yrs?\b/i, m => ({ freq: 'Y', interval: +(m[1] || m[2]) })],
+      [/\bweekly\b|\bevery\s+week\b/i, () => ({ freq: 'W', interval: 1 })],
+      [/\bmonthly\b|\bevery\s+month\b/i, () => ({ freq: 'M', interval: 1 })],
+      [/\byearly\b|\bannually\b|\bevery\s+year\b/i, () => ({ freq: 'Y', interval: 1 })],
+      [/\bevery\s+other\s+week\b/i, () => ({ freq: 'W', interval: 2 })],
+      // "every monday", "every mon and wed", "mondays", "tue & thu", "mon/wed/fri"
+      [/\bevery\s+((?:(?:sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)s?)(?:\s*(?:,|and|&|or|\+|\/)\s*)?)+\b/i, m => {
+        const days = new Set();
+        const re = /(sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)s?/gi;
+        let mm; const map = { sun: 'SU', mon: 'MO', tue: 'TU', tues: 'TU', wed: 'WE', thu: 'TH', thur: 'TH', thurs: 'TH', fri: 'FR', sat: 'SA' };
+        while ((mm = re.exec(m[0]))) days.add(map[mm[1].toLowerCase()]);
+        return { freq: 'W', interval: 1, byday: [...days] };
+      }],
+      [/\b(?:on\s+)?(sundays?|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?)\s+recurring\b/i, m => ({ freq: 'W', interval: 1 })]
+    ];
+    for (const [re, fn] of recPatterns) {
+      const m = s.match(re);
+      if (m) { res.recur = fn(m); s = s.replace(m[0], ' '); note(m[0].trim()); break; }
+    }
+
+    /* ---- date ---- */
+    const today = ctx.today || U.today();
+    let date = null, endDate = null, hasDate = false, sameDowToday = false;
+
+    // relative words
+    let m;
+    if ((m = s.match(/\bday\s+after\s+tomorrow\b|\bin\s+two\s+days\b/i))) { date = U.addDays(today, 2); }
+    else if ((m = s.match(/\btomorrow\b|\btmrw\b|\btmr\b/i))) { date = U.addDays(today, 1); }
+    else if ((m = s.match(/\btoday\b|\btonight\b/i))) { date = today; }
+    else if ((m = s.match(/\bnext\s+week\b/i))) { date = U.addDays(today, 7); }
+    else if ((m = s.match(/\bin\s+(\d+)\s+days?\b/i))) { date = U.addDays(today, +m[1]); }
+    else if ((m = s.match(/\bthis\s+weekend\b|\bnext\s+weekend\b/i))) {
+      const dow = U.dowOf(today);
+      const sat = U.addDays(today, (6 - dow + 7) % 7 || 7);
+      date = sat;
+    }
+    // date ranges: "9/12-9/14", "aug 28 - aug 30", "aug 28-30"
+    else if ((m = s.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\s*(?:-|–|—|\bto\b)\s*(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/))) {
+      let y = m[3] ? +m[3] : +today.slice(0, 4); if (y < 100) y += 2000;
+      let y2 = m[6] ? +m[6] : y; if (y2 < 100) y2 += 2000;
+      date = `${y}-${U.pad2(+m[1])}-${U.pad2(+m[2])}`;
+      endDate = `${y2}-${U.pad2(+m[4])}-${U.pad2(+m[5])}`;
+    }
+    else if ((m = s.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*(?:-|–|—|\bto\b)\s*(?:(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?\b/i))) {
+      const mi1 = MON_FULL.findIndex(x => x.startsWith(m[1].toLowerCase().slice(0, 3)));
+      const mi2 = m[3] ? MON_FULL.findIndex(x => x.startsWith(m[3].toLowerCase().slice(0, 3))) : mi1;
+      const year = m[5] ? +m[5] : +today.slice(0, 4);
+      date = `${year}-${U.pad2(mi1 + 1)}-${U.pad2(+m[2])}`;
+      endDate = `${year}-${U.pad2(mi2 + 1)}-${U.pad2(+m[4])}`;
+      if (endDate < date) endDate = date;
+      if (!m[5] && date < today) { date = `${year + 1}-${date.slice(5)}`; endDate = `${year + 1}-${endDate.slice(5)}`; }
+    }
+    // "on the 1st", "the 21st" → day of month
+    else if ((m = s.match(/\b(?:on\s+the\s+|on\s+)?(\d{1,2})(?:st|nd|rd|th)\b/i))) {
+      const day = +m[1];
+      const y = +today.slice(0, 4), mo = +today.slice(5, 7);
+      let cand = `${y}-${U.pad2(mo)}-${U.pad2(day)}`;
+      if (cand < today) cand = U.addMonths(`${y}-${U.pad2(mo)}-01`, 1).slice(0, 7) + '-' + U.pad2(day);
+      date = cand;
+    }
+    else if ((m = s.match(/\b(next\s+|this\s+|on\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)\b/i))) {
+      const names = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+      let idx = names.findIndex(n => n.startsWith(m[2].toLowerCase().slice(0, 3)));
+      if (idx < 0) idx = 0;
+      const cur = U.dowOf(today);
+      let delta = (idx - cur + 7) % 7;
+      sameDowToday = delta === 0;
+      if (delta === 0) delta = 7;
+      if (/\bnext\b/i.test(m[1] || '') && delta < 7) delta += 0; // "next monday" from Monday → next week's
+      date = U.addDays(today, delta);
+    }
+    else if ((m = s.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/))) {
+      date = `${m[1]}-${U.pad2(+m[2])}-${U.pad2(+m[3])}`;
+    }
+    else if ((m = s.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?\b/i)) ||
+             (m = s.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?(?:,?\s*(\d{4}))?\b/i))) {
+      let monStr, dayStr, yr = m[3];
+      if (isNaN(+m[1][0])) { monStr = m[1]; dayStr = m[2]; }
+      else { monStr = m[2]; dayStr = m[1]; }
+      const mi = MON_FULL.findIndex(x => x.startsWith(monStr.toLowerCase().slice(0, 3)));
+      const year = yr ? +yr : +today.slice(0, 4);
+      date = `${year}-${U.pad2(mi + 1)}-${U.pad2(+dayStr)}`;
+      if (!yr && date < today) date = `${year + 1}-${U.pad2(mi + 1)}-${U.pad2(+dayStr)}`; // "mar 5" in the past → next year
+    }
+    else if ((m = s.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/))) {
+      let yr = m[3] ? +m[3] : +today.slice(0, 4);
+      if (yr < 100) yr += 2000;
+      date = `${yr}-${U.pad2(+m[1])}-${U.pad2(+m[2])}`;
+    }
+    if (date) { hasDate = true; s = s.replace(m[0], ' '); note(m[0].trim()); }
+
+    /* ---- times ---- */
+    let t1 = null, t2 = null, hasTime = false;
+    const tRe = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b(?=\s*(?:-|–|—|to|until|till|\b)|\s|$)/i;
+    const timeWord = s.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i) || s.match(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
+    const noonMid = s.match(/\b(noon|midnight)\b/i);
+
+    // explicit range: "9-11", "9am-11:30am", "10 to 11:30", "14:00 - 15:30"
+    const rangeRe = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:-|–|—|\bto\b|\buntil\b|\btill\b)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i;
+    let m2 = s.match(rangeRe);
+    if (m2) {
+      t1 = toMin24(m2[1], m2[2], m2[3] || m2[6]);
+      t2 = toMin24(m2[4], m2[5], m2[6] || m2[3]);
+      if (t2 <= t1) t2 += 12 * 60; // "2-1" unlikely; guard
+      hasTime = true;
+      s = s.replace(m2[0], ' ');
+      note(m2[0].trim());
+    } else if (noonMid) {
+      t1 = /midnight/i.test(noonMid[1]) ? 0 : 12 * 60;
+      hasTime = true;
+      s = s.replace(noonMid[0], ' ');
+      note(noonMid[0].trim());
+    } else if (timeWord) {
+      t1 = toMin24(timeWord[1], timeWord[2], timeWord[3]);
+      hasTime = true;
+      s = s.replace(timeWord[0], ' ');
+      note(timeWord[0].trim());
+      // look for a second time right after ("from 9 to 10" already covered; "9 am to 10" covered)
+    } else if ((m2 = s.match(/\b(\d{1,2}):(\d{2})\b/))) {
+      // bare colon time: "9:30", "14:05"
+      t1 = toMin24(m2[1], m2[2], null);
+      hasTime = true;
+      s = s.replace(m2[0], ' ');
+      note(m2[0].trim());
+    }
+
+    /* ---- duration ---- */
+    let dur = null;
+    const dm = s.match(/\bfor\s+(\d+(?:\.\d+)?(?:\s*\d\/\d)?)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes)\b/i);
+    if (dm) {
+      let v = parseFloat(dm[1].replace(/\s+\d\/\d/, ''));
+      const frac = dm[1].match(/(\d)\s*\/\s*(\d)/);
+      if (frac) v = parseFloat(dm[1].split(/\s+/)[0]) + (+frac[1] / +frac[2]);
+      dur = /^h/i.test(dm[2]) ? Math.round(v * 60) : Math.round(v);
+      s = s.replace(dm[0], ' ');
+      note(dm[0].trim());
+    } else if ((m = s.match(/\b(\d+(?:\.\d+)?)\s*(?:h|hr|hrs)\b(?!\w)/i)) && !hasEndDateWords(s)) {
+      dur = Math.round(parseFloat(m[1]) * 60);
+      s = s.replace(m[0], ' ');
+      note(m[0].trim());
+    }
+
+    /* ---- location: trailing "@ place" or "at place" (after time removal) ---- */
+    const lm = s.match(/(?:^|\s)@\s*([^\s].*?)(?=\s+note\s|\s+every\b|\s*$)/i);
+    if (lm) { res.location = lm[1].trim().replace(/\s+$/, ''); s = s.replace(lm[0], ' '); }
+    else {
+      const am = s.match(/(?:^|\s)(?:at|from)\s+([A-Z][\w'&.-]*(?:\s+[A-Z][\w'&.-]*)*)\s*$/);
+      if (am) { res.location = am[1].trim(); s = s.replace(am[0], ' '); }
+    }
+
+    /* ---- notes marker ---- */
+    const nm = s.match(/\bnote\s*:?\s+(.*)$/i);
+    if (nm) { res.notes = nm[1].trim(); s = s.replace(nm[0], ' '); }
+
+    /* ---- title = leftovers ---- */
+    res.title = s.replace(/\s+/g, ' ').replace(/\s*[,;:.-]\s*$/, '').trim()
+      .replace(/\b(on|at|from|for)\s*$/i, '').trim() || text.trim();
+
+    /* ---- assemble ---- */
+    res.date = hasDate ? date : today;
+    res.enddate = endDate && endDate >= res.date ? endDate : null;
+    // "friday" typed ON Friday with the time still ahead → today
+    const nowM0 = ctx.nowMin ?? U.nowMin();
+    if (sameDowToday && res.date === U.addDays(today, 7) && (t1 == null || t1 > nowM0)) res.date = today;
+    // weekly-byday series: anchor on the next matching weekday
+    if (res.recur && res.recur.freq === 'W' && res.recur.byday && res.recur.byday.length && !hasDate) {
+      const nowM = ctx.nowMin ?? U.nowMin();
+      let d = res.date, guard = 0;
+      while (guard++ < 8) {
+        const code = U.BYDAY[U.dowOf(d)];
+        const ok = res.recur.byday.includes(code) &&
+          (d > today || t1 == null || t1 > nowM);
+        if (ok) break;
+        d = U.addDays(d, 1);
+      }
+      res.date = d;
+    }
+    if (hasTime) {
+      res.start = t1;
+      res.end = t2 != null ? t2 : (t1 + (dur != null ? dur : (ctx.defaultDur || 60)));
+      if (res.end > 1440 && !res.recur) {
+        // spills past midnight — leave as-is; store normalizes
+      }
+      if (!hasDate && t1 <= (ctx.nowMin ?? U.nowMin()) - 1 && res.date === today) {
+        res.date = U.addDays(today, 1); // time already passed today → tomorrow
+      }
+      if (!hasDate && res.date === today && dur == null && t2 == null && t1 < 8 * 60) {
+        // "3am" typed in the evening → tomorrow
+        if ((ctx.nowMin ?? U.nowMin()) > 17 * 60) res.date = U.addDays(today, 1);
+      }
+    } else {
+      res.allDay = true;
+      res.start = null; res.end = null;
+    }
+    if (/\btonight\b/i.test(text) && res.start == null) { res.allDay = false; res.start = 19 * 60; res.end = 19 * 60 + (dur || 120); }
+    res.ok = !!res.title;
+    res.summary = summarize(res);
+    return res;
+  }
+
+  function hasEndDateWords(s) { return /\buntil|–|—|to\b/i.test(s); }
+
+  function toMin24(hStr, mStr, ap) {
+    let h = parseInt(hStr, 10);
+    const m = mStr ? parseInt(mStr, 10) : 0;
+    if (ap) {
+      const pm = /p/i.test(ap);
+      if (pm && h < 12) h += 12;
+      if (!pm && h === 12) h = 0;
+    } else if (mStr == null && h >= 1 && h <= 7) {
+      // bare hour like "at 3" or "2-4" → afternoon; "9-11" stays morning
+      h += 12;
+    }
+    return h * 60 + m;
+  }
+
+  function summarize(r) {
+    const bits = [];
+    const d = r.date === U.today() ? 'Today' : r.date === U.addDays(U.today(), 1) ? 'Tomorrow' :
+      U.fmtDayShort(r.date) + (r.date.slice(0, 4) !== U.today().slice(0, 4) ? ', ' + r.date.slice(0, 4) : '');
+    bits.push(d);
+    if (r.allDay) bits.push('All day');
+    else bits.push(`${U.fmtTimeShort(r.start)} – ${U.fmtTimeShort(r.end)}`);
+    if (r.recur) {
+      const names = { D: r.recur.byday ? '' : 'daily', W: 'weekly', M: 'monthly', Y: 'yearly' };
+      let rr = names[r.recur.freq] || '';
+      if (r.recur.freq === 'W' && r.recur.byday) {
+        if (r.recur.byday.length === 5 && ['MO','TU','WE','TH','FR'].every(d => r.recur.byday.includes(d))) rr = 'weekdays';
+        else if (r.recur.byday.length === 2 && r.recur.byday.includes('SA') && r.recur.byday.includes('SU')) rr = 'weekends';
+        else rr = 'weekly';
+      }
+      if (r.recur.interval > 1) rr = `every ${r.recur.interval} ${({ D: 'days', W: 'weeks', M: 'months', Y: 'years' })[r.recur.freq]}`;
+      if (rr) bits.push('· ' + rr);
+    }
+    if (r.location) bits.push(`· @ ${r.location}`);
+    return bits.join(' ');
+  }
+
+  return { parse };
+})();
+
+if (typeof globalThis !== "undefined") globalThis.NLP = NLP;
