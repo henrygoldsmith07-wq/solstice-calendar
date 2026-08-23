@@ -287,7 +287,8 @@ sandbox();
 (async () => {
   const CTX = { today: TODAY, nowMin: 600, defaultDur: 60 };
   {
-    AI.setKey('sk-or-v1-test');
+    AI.setMode('openrouter');
+    AI.setKey('openrouter', 'sk-or-v1-test');
     AI._setFetch(async () => ({
       ok: true, status: 200,
       json: async () => ({ choices: [{ message: { content:

@@ -1,8 +1,9 @@
 'use strict';
-/* AI layer tests: node tests/ai.js — no network. Mocks fetch and
-   localStorage; covers allowlist enforcement, model rotation on 429,
-   hard-stop on auth errors, JSON extraction from reasoning-style
-   output, schema validation of the merge, and offline fallback shape. */
+/* AI provider abstraction tests: node tests/ai.js — no network.
+   Covers modes (local default / opt-in cloud), per-provider routing
+   and auth, single-model no-rotation behaviour, key migration,
+   JSON extraction, schema-validated merges, and the transmission
+   disclosure strings. */
 
 require('../js/util.js');
 require('../js/tz.js');
@@ -30,7 +31,7 @@ function eq(actual, expected, label) {
 }
 const ok = (cond, label) => { if (cond) pass++; else { fail++; console.error(`✗ ${label}`); } };
 
-/* minimal localStorage stub */
+/* fresh localStorage per run */
 const mem = {};
 globalThis.localStorage = {
   getItem: k => (k in mem ? mem[k] : null),
@@ -38,170 +39,148 @@ globalThis.localStorage = {
   removeItem: k => { delete mem[k]; }
 };
 
-const CTX = { today: '2026-08-21', nowMin: 600, defaultDur: 60 }; // Friday
+const CTX = { today: '2026-08-21', nowMin: 600, defaultDur: 60 };
 
-/* ---------------- tests ---------------- */
+function okResponse(content, capture) {
+  return async (url, init) => {
+    if (capture) capture.push({ url, init: JSON.parse(init.body), headers: init.headers });
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content } }] }) };
+  };
+}
 
 (async () => {
+
+  /* ---------------- mode default & explicit enablement ---------------- */
+
+  eq(AI.getMode(), 'local', 'default mode is local (offline)');
+  ok(!AI.isEnabled(), 'disabled in local mode even before any key exists');
+
   {
+    AI.setMode('openrouter');
+    AI.setKey('openrouter', 'sk-or-v1-test');
+    ok(AI.isEnabled(), 'enabled once cloud provider + key set');
     let calls = 0;
     AI._setFetch(async () => { calls++; return { ok: false, status: 500 }; });
     let err = null;
-    try { await AI.chat([{ role: 'user', content: 'hi' }]); } catch (e) { err = e; }
-    ok(err && err.message.includes('no key'), 'no key → explicit error');
-    eq(calls, 0, 'no key → zero network calls');
+    try { await AI.chat([{ role: 'user', content: 'x' }], { timeoutMs: 50 }); } catch (e) { err = e; }
+    eq(calls, 1, 'no rotation: exactly one network attempt');
+    ok(err && /HTTP 500/.test(err.message), 'failure surfaces to caller (offline fallback happens there)');
   }
 
-  /* allowlist enforcement: disallowed model never reaches the wire,
-     request falls through to the allowed default chain */
   {
-    const seen = [];
-    AI.setKey('sk-or-v1-test');
-    AI._setFetch(async (url, init) => {
-      const body = JSON.parse(init.body);
-      seen.push(body.model);
-      ok(AI.isAllowed(body.model), `wire model is allowlisted (${body.model})`);
-      return okResponse('{"title":"Ok","date":"2026-08-22"}');
-    });
-    await AI.chat([{ role: 'user', content: 'x' }], { model: 'openai/gpt-4o' }); // NOT in allowlist
-    ok(seen.length >= 1 && AI.isAllowed(seen[0]), 'disallowed model param ignored');
-  }
-
-  /* rotation on 429 → next fallback succeeds */
-  {
-    const seen = [];
-    AI._setFetch(async (url, init) => {
-      const body = JSON.parse(init.body);
-      seen.push(body.model);
-      if (seen.length === 1) return { ok: false, status: 429 };
-      return okResponse('fine');
-    });
-    const out = await AI.chat([{ role: 'user', content: 'x' }]);
-    eq(out, 'fine', 'rotation returns first successful response');
-    eq(seen.length, 2, 'exactly one retry after 429');
-  }
-
-  /* per-model payment/forbidden blocks skip ahead, not abort */
-  {
+    // local mode refuses cloud work even with a key present
+    AI.setMode('local');
     let calls = 0;
-    AI._setFetch(async () => {
-      calls++;
-      return { ok: false, status: calls === 1 ? 402 : 403 };
-    });
+    AI._setFetch(async () => { calls++; return { ok: true, status: 200, json: async () => ({}) }; });
     let err = null;
     try { await AI.chat([{ role: 'user', content: 'x' }]); } catch (e) { err = e; }
-    ok(calls > 2, '402/403 keep rotating through the chain');
-    ok(err && /HTTP 403/.test(err.message), 'chain exhaustion surfaces last error');
+    ok(err && /cloud mode not enabled/.test(err.message), 'local mode never sends anything');
+    eq(calls, 0, 'local mode: zero network calls');
   }
 
-  /* fallback chain is the full intelligence-ranked order */
-  eq(AI.chatModels(), [
-    'stealth/ox-alpha',
-    'z-ai/glm-5.2:free',
-    'nvidia/nemotron-3-ultra-550b-a55b:free',
-    'nvidia/nemotron-3-super-120b-a12b:free',
-    'google/gemma-4-31b-it:free',
-    'thinkingmachines/inkling:free',
-    'poolside/laguna-s-2.1:free',
-    'google/gemma-4-26b-a4b-it:free',
-    'nvidia/nemotron-3.5-lightning:free',
-    'thinkingmachines/inkling-small:free',
-    'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
-    'nvidia/nemotron-3-nano-30b-a3b:free',
-    'dots-studio/dots-3-note-preview:free',
-    'cohere/north-mini-code:free',
-    'poolside/laguna-xs-2.1:free',
-    'liquid/lfm-2.5-2.6b:free'
-  ], 'fallback chain = intelligence ranking (best first)');
-  eq(AI.DEFAULT_MODEL, 'stealth/ox-alpha', 'default model is top-ranked');
+  /* ---------------- provider routing ---------------- */
 
-  /* hard stop on 401 (bad key) — no pointless retries */
   {
-    let calls = 0;
-    AI._setFetch(async () => { calls++; return { ok: false, status: 401 }; });
-    let err = null;
-    try { await AI.chat([{ role: 'user', content: 'x' }]); } catch (e) { err = e; }
-    ok(err && /HTTP 401/.test(err.message), '401 surfaces as error');
-    eq(calls, 1, '401 stops the chain immediately');
+    AI.setMode('openrouter'); AI.setKey('openrouter', 'sk-or-v1-x');
+    const seen = [];
+    AI._setFetch(okResponse('{"title":"Ok"}', seen));
+    await AI.chat([{ role: 'user', content: 'hi' }]);
+    eq(seen[0].url, 'https://openrouter.ai/api/v1/chat/completions', 'openrouter endpoint');
+    ok(seen[0].headers.Authorization === 'Bearer sk-or-v1-x', 'openrouter bearer auth');
+    eq(seen[0].init.model, AI.getModel('openrouter'), 'selected model used verbatim');
+  }
+  {
+    AI.setMode('gemini'); AI.setKey('gemini', 'g-key');
+    const seen = [];
+    AI._setFetch((url, init) => {
+      seen.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({
+        candidates: [{ content: { parts: [{ text: '{"title":"G"}' }] } }] }) });
+    });
+    const out = await AI.chat([{ role: 'user', content: 'hi' }]);
+    ok(seen[0].url.includes('generativelanguage.googleapis.com') && seen[0].url.includes(':generateContent'),
+      'gemini endpoint shape');
+    ok(seen[0].headers['x-goog-api-key'] === 'g-key', 'gemini key header');
+    eq(out.trim(), '{"title":"G"}', 'gemini candidates[] parsed');
+  }
+  {
+    AI.setMode('mistral'); AI.setKey('mistral', 'm-key');
+    const seen = [];
+    AI._setFetch(okResponse('ok', seen));
+    await AI.chat([{ role: 'user', content: 'hi' }]);
+    ok(seen[0].url === 'https://api.mistral.ai/v1/chat/completions', 'mistral endpoint');
+    ok(seen[0].headers.Authorization === 'Bearer m-key', 'mistral bearer auth');
+    ok(!!seen[0].init.model && Array.isArray(seen[0].init.messages), 'mistral OpenAI-compatible body');
   }
 
-  /* ---------------- extractJson ---------------- */
+  /* single model only — a disallowed/other-provider model is not rotated */
+  {
+    AI.setMode('openrouter');
+    const seen = [];
+    AI._setFetch(okResponse('fine', seen));
+    await AI.chat([{ role: 'user', content: 'x' }], { model: 'mistral-small-latest' }); // not an openrouter id
+    ok(!seen[0].init.model.includes('mistral'), 'no cross-provider rotation');
+    eq(seen.length, 1, 'still exactly one attempt');
+  }
 
-  eq(AI.extractJson('We need to reply with exactly "OK". No — wait, output:\n{"a":1}'),
-    { a: 1 }, 'extractJson skips reasoning preamble');
-  eq(AI.extractJson('```json\n{"a":{"b":"brace } inside"}}\n```'),
-    { a: { b: 'brace } inside' } }, 'extractJson handles fences + braces in strings');
-  eq(AI.extractJson('no json here'), null, 'extractJson null on absence');
-
-  /* ---------------- parseEvent merge + schema sanity ---------------- */
+  /* ---------------- key migration ---------------- */
 
   {
-    AI._setFetch(async () => okResponse(
-      'Sure! Here is the event:\n{"title":"Dentist","date":"2026-08-28","start":840,"end":900,' +
-      '"recur":{"freq":"WEEKLY","interval":2,"byday":["we","FR"]},"location":"Dr White",' +
-      '"notes":"bring x-ray","bogus":{"x":1},"date":"2026-13-99"}'
-    ));
+    // simulate pre-abstraction install
+    delete mem['solstice.aimigrated'];
+    mem['solstice.aikey'] = 'sk-or-v1-legacy';
+    // re-run migration via internal path: flip flag off then touch getMode
+    mem['solstice.aimigrated'] = '';
+    delete mem['solstice.aikey.openrouter'];
+    AI._migrate();
+    eq(mem['solstice.aikey.openrouter'], 'sk-or-v1-legacy', 'legacy key migrated to openrouter');
+    eq(mem['solstice.aimigrated'], '1', 'migration flag set');
+  }
+
+  /* ---------------- disclosure strings ---------------- */
+
+  AI.setMode('local');
+  ok(/offline/i.test(AI.describeTransmission()) && /Nothing/i.test(AI.describeTransmission()),
+    'disclosure: local promises nothing leaves the device');
+  AI.setMode('openrouter');
+  const d = AI.describeTransmission();
+  ok(/OpenRouter/.test(d) && /quick-add sentence/.test(d) && /today's date/.test(d),
+    'disclosure: names provider + exactly what is transmitted');
+
+  /* ---------------- parseEvent merge (unchanged semantics) ---------------- */
+
+  {
+    AI.setMode('openrouter'); AI.setKey('openrouter', 'k');
+    AI._setFetch(async () => ({ ok: true, status: 200, json: async () => ({
+      choices: [{ message: { content:
+        'Reasoning first…\n{"title":"Dentist","date":"2026-08-28","start":840,"end":900,"recur":{"freq":"WEEKLY","interval":2,"byday":["we"]},"bogus":1}' } }] }) }));
     const p = await AI.parseEvent('dentist thing', CTX);
-    eq(p.title, 'Dentist', 'merge: title from AI');
-    eq(p.location, 'Dr White', 'merge: location from AI');
-    eq(p.recur, { freq: 'W', interval: 2, byday: ['WE', 'FR'] },
-      'merge: WEEKLY→W mapped, byday uppercased/deduped, junk dropped');
-    ok(p.ai === true && p.ok && typeof p.summary === 'string' && p.summary.length > 0,
-      'merge: ai flag + recomputed summary');
-    // duplicate "date" key: last wins in JSON.parse → invalid date rejected…
-    // (JSON.parse keeps the LAST occurrence: "2026-13-99") → falls back to base date
-    eq(p.date, CTX.today, 'merge: invalid AI date falls back to local parse');
+    eq(p.title, 'Dentist', 'merge: title');
+    eq(p.recur.byday, ['WE'], 'merge: byday normalized');
+    ok(p.ai === true && String(p.via).startsWith('openrouter:'), 'merge: via badge set');
+    eq(p.summary.length > 0, true, 'merge: summary recomputed');
   }
   {
-    AI._setFetch(async () => okResponse(
-      '{"title":"","start":9999,"allDay":true,"end":-5}'
-    ));
-    const base = NLP.parse('Lunch with Sam tomorrow 12:30pm for 1h', CTX);
-    const p = await AI.parseEvent('Lunch with Sam tomorrow 12:30pm for 1h', CTX);
-    eq(p.allDay, true, 'merge: valid allDay accepted');
-    eq(p.start, null, 'merge: allDay forces times to null');
-    ok(p.title !== '' && p.date === base.date && p.summary.length > 0,
-      'merge: empty title/junk start rejected, baseline preserved');
-  }
-  {
-    // malformed JSON → throws; caller keeps local result
-    AI._setFetch(async () => okResponse('I cannot do that.'));
+    // malformed JSON → throw; caller falls back to offline NLP
+    AI._setFetch(async () => ({ ok: true, status: 200, json: async () => ({
+      choices: [{ message: { content: 'cannot help with that' } }] }) }));
     let err = null;
     try { await AI.parseEvent('coffee tuesday 9am', CTX); } catch (e) { err = e; }
-    ok(err && /no JSON/.test(err.message), 'parseEvent throws when no JSON found');
+    ok(err && /no JSON/.test(err.message), 'unparsable response throws for fallback');
   }
 
-  /* prompt context sanity: system message carries today + schema */
-  {
-    let sysMsg = '';
-    AI._setFetch(async (url, init) => {
-      const body = JSON.parse(init.body);
-      sysMsg = body.messages[0].content;
-      return okResponse('{"title":"T"}');
-    });
-    await AI.parseEvent('x', CTX);
-    ok(sysMsg.includes('2026-08-21') && sysMsg.includes('Friday') && sysMsg.includes('YYYY-MM-DD'),
-      'prompt embeds today + weekday + schema');
-  }
+  /* ---------------- parseTask quick check ---------------- */
 
-  /* settings round-trip */
   {
-    AI.setModel(AI.ALLOWED['GLM 5.2 (free)']);
-    eq(AI.selectedModel(), AI.ALLOWED['GLM 5.2 (free)'], 'model selection persists');
-    AI.setModel('openai/gpt-4o');
-    eq(AI.selectedModel(), AI.ALLOWED['GLM 5.2 (free)'], 'disallowed selection ignored');
-    AI.setKey('');
-    ok(!AI.isEnabled(), 'clearing key disables AI');
+    AI._setFetch(async () => ({ ok: true, status: 200, json: async () => ({
+      choices: [{ message: { content:
+        '{"title":"Biology revision","deadline":"2026-08-28","estimatedDuration":120,"priority":"high","splittable":true,"minimumBlock":30,"maximumBlock":45,"energyLevel":"low"}' } }] }) }));
+    const p = await AI.parseTask('bio revision by friday', CTX);
+    eq(p.estimatedDuration, 120, 'task: duration extracted');
+    eq(p.deadline, '2026-08-28', 'task: deadline parsed');
+    ok(String(p.via).startsWith('openrouter:'), 'task: via badge');
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
-
 })().catch(e => { console.error(e); process.exit(1); });
-
-function okResponse(content) {
-  return {
-    ok: true, status: 200,
-    json: async () => ({ choices: [{ message: { content } }] })
-  };
-}

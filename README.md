@@ -2,7 +2,9 @@
 
 A fast, local-first calendar web app — everything Google Calendar gives you for
 scheduling, plus the things it can't: **no account, no server, no tracking**.
-Your data lives in your browser's `localStorage` and never leaves your machine.
+Your data lives in your browser's `localStorage` and stays on your machine —
+the only exception is the optional AI quick-add, which is off by default and
+sends exactly one sentence when you enable it (see *Data & privacy*).
 
 ## Run it
 
@@ -94,23 +96,57 @@ on secure origins: desktop **notifications** for reminders and PWA install.
 
 ## Data & privacy
 
-Events and settings persist to `localStorage` under `solstice.v1`
-(and fired reminders under `solstice.fired`). Use *Settings → Export backup*
-for a portable JSON file, or *Export .ics* to move to any other calendar app.
+**Local mode is the default and covers everything except optional AI
+quick-add.**
+
+- Events, tasks and settings persist to `localStorage` under `solstice.v1`
+  (and fired reminders under `solstice.fired`). Use *Settings → Export backup*
+  for a portable JSON file, or *Export .ics* to move to any other calendar app.
+- The scheduling engine, recurrence expansion, conflict detection,
+  undo/redo, import/export — all run entirely in your browser.
+
+### AI quick-add (optional, off by default)
+
+Quick-add understands natural language with a **rule-based offline parser**
+that works with no network connection. Cloud assistance is an *opt-in*
+upgrade in *Settings → AI quick-add*:
+
+| Mode | What it is | Network |
+|------|------------|---------|
+| **Local** *(default)* | Rule-based NLP, fully offline | none, ever |
+| OpenRouter / Gemini / Mistral | LLM-assisted parsing | one request per quick-add |
+
+When a cloud mode is enabled and you use AI quick-add, **exactly two things
+leave your device over HTTPS**: the sentence you typed, plus today's date.
+Your calendar contents, events, tasks and settings are never transmitted.
+The chosen provider and model are shown on every AI preview
+(`via openrouter:…`) and in Settings; requests are never silently retried
+against other providers or models.
+
+API keys are stored only in your browser's `localStorage` and are sent only
+to the provider you picked. To go back to 100% offline, switch the mode back
+to *Local* — no key is needed and no code path can reach the network.
 
 ## Development
 
 ```
 npm install          # jsdom, for the integration tests
-npm test             # 56 unit tests + 54 DOM integration tests
+npm test             # 286 assertions across 5 suites
 ```
 
 - `js/util.js` — date/time helpers, overlap-lane layout
-- `js/store.js` — persistence, calendars, recurrence expansion, undo/redo
-- `js/nlp.js` — natural-language event parser
-- `js/ics.js` — iCalendar import/export
+- `js/tz.js` — IANA timezone math, VTIMEZONE generation
+- `js/recurrence.js` — RRULE engine (BYDAY/BYMONTH/WKST/…)
+- `js/scheduler.js` — planning engine (windows, deadlines, tiers,
+  breaks, workload balancing)
+- `js/store.js` — persistence, calendars, events + tasks, undo/redo
+- `js/nlp.js` — offline natural-language event parser
+- `js/ai.js` — optional cloud providers (OpenRouter/Gemini/Mistral)
+  behind an explicit opt-in abstraction
+- `js/ics.js` — iCalendar import/export (TZID/VTIMEZONE aware)
 - `js/views.js` — all views + pointer/drag interactions
-- `js/ui.js` — editor, popovers, dialogs, sidebar, search, settings
+- `js/ui.js`, `js/ui-tasks.js` — editor, popovers, dialogs, sidebar,
+  search, settings; task panel + proposal review modal
 - `js/app.js` — bootstrap, shortcuts, reminders, drag-drop import
 
 ## Roadmap ideas

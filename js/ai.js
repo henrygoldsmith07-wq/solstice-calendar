@@ -1,66 +1,63 @@
 'use strict';
 /* ------------------------------------------------------------------ *
- * AI — OpenRouter-powered natural-language quick-add ("CalendarAI").
+ * AI — optional cloud assistance for quick-add, behind a provider
+ * abstraction. Solstice is local-first: the DEFAULT and only always-on
+ * path is the offline rule-based parser (js/nlp.js).
  *
- * Security model:
- *   - The API key lives ONLY in localStorage ('solstice.aikey') or an
- *     optional gitignored local file (js/aikey.local.json → {"key":…}).
- *     It is never committed and never sent anywhere except OpenRouter.
- *   - Model requests are restricted to the user-approved allowlist
- *     below; anything else is rejected before a network call.
- *   - Every AI path degrades silently to the offline NLP parser.
+ * Modes
+ *   local     100% offline. No network calls, ever. (default)
+ *   openrouter / gemini / mistral — explicitly enabled by the user.
+ *
+ * Privacy contract
+ *   - Cloud mode transmits ONLY the user's quick-add sentence plus a
+ *     tiny context header (today's date). No calendar contents, no
+ *     events, no settings.
+ *   - Exactly ONE model receives each request. There is no automatic
+ *     rotation across providers or models; failures surface as a toast
+ *     and Solstice falls back to offline parsing.
+ *   - API keys live only in localStorage ('solstice.aikey.<provider>')
+ *     or a gitignored js/aikey.local.json. Never committed, never sent
+ *     anywhere except the chosen provider's endpoint.
  * ------------------------------------------------------------------ */
 const AI = (() => {
 
-  /* user-approved models (display name → OpenRouter id) */
-  const ALLOWED = {
-    'Ox Alpha': 'stealth/ox-alpha',
-    'Dots3-Note Preview (free)': 'dots-studio/dots-3-note-preview:free',
-    'LFM2.5-2.6B (free)': 'liquid/lfm-2.5-2.6b:free',
-    'Nemotron 3.5 Lightning (free)': 'nvidia/nemotron-3.5-lightning:free',
-    'Inkling Small (free)': 'thinkingmachines/inkling-small:free',
-    'S2.1 Pro Free (free)': null,
-    'Laguna S 2.1 (free)': 'poolside/laguna-s-2.1:free',
-    'Laguna XS 2.1 (free)': 'poolside/laguna-xs-2.1:free',
-    'Inkling (free)': 'thinkingmachines/inkling:free',
-    'North Mini Code (free)': 'cohere/north-mini-code:free',
-    'GLM 5.2 (free)': 'z-ai/glm-5.2:free',
-    'Gemma 4 26B A4B (free)': 'google/gemma-4-26b-a4b-it:free',
-    'Gemma 4 31B (free)': 'google/gemma-4-31b-it:free',
-    'Nemotron 3 Ultra (free)': 'nvidia/nemotron-3-ultra-550b-a55b:free',
-    'Nemotron 3 Nano Omni (free)': 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
-    'Nemotron 3 Nano 30B A3B (free)': 'nvidia/nemotron-3-nano-30b-a3b:free',
-    'Nemotron Nano 12B 2 VL (free)': null,
-    'Nemotron Nano 9B V2 (free)': null,
-    'Nemotron 3 Super (free)': 'nvidia/nemotron-3-super-120b-a12b:free'
-  };
-  /* Chat-capable subset ranked by intelligence (best first).
-     Verified live: ox-alpha answers correctly and isn't bound by the
-     free-pool daily quota; free variants below rotate when their shared
-     50/day allowance is exhausted. Non-chat models (embeddings, rerank,
-     TTS, safety) and unresolvable ids are excluded from the chain. */
-  const CHAT_FALLBACKS = [
-    ALLOWED['Ox Alpha'],                              // stealth frontier preview
-    ALLOWED['GLM 5.2 (free)'],                        // Z.ai flagship line
-    ALLOWED['Nemotron 3 Ultra (free)'],               // 550B MoE flagship
-    ALLOWED['Nemotron 3 Super (free)'],               // 120B mid-flagship
-    ALLOWED['Gemma 4 31B (free)'],                    // dense 31B generalist
-    ALLOWED['Inkling (free)'],                        // Thinking Machines full
-    ALLOWED['Laguna S 2.1 (free)'],                   // Poolside S-tier
-    ALLOWED['Gemma 4 26B A4B (free)'],                // small-active MoE
-    ALLOWED['Nemotron 3.5 Lightning (free)'],         // speed-distilled
-    ALLOWED['Inkling Small (free)'],
-    ALLOWED['Nemotron 3 Nano Omni (free)'],           // reasoning-trained nano
-    ALLOWED['Nemotron 3 Nano 30B A3B (free)'],
-    ALLOWED['Dots3-Note Preview (free)'],             // niche preview
-    ALLOWED['North Mini Code (free)'],                // mini code model
-    ALLOWED['Laguna XS 2.1 (free)'],
-    ALLOWED['LFM2.5-2.6B (free)']                     // edge-size
-  ];
-  const DEFAULT_MODEL = CHAT_FALLBACKS[0];
+  /* ---------------- provider registry ---------------- */
 
-  const KEY_STORE = 'solstice.aikey';
+  const PROVIDERS = {
+    none: { id: 'none', name: 'Local (offline)', cloud: false },
+    local: { id: 'local', name: 'Local (offline)', cloud: false },
+    openrouter: {
+      id: 'openrouter', name: 'OpenRouter', cloud: true,
+      endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+      auth: key => ({ 'Authorization': 'Bearer ' + key }),
+      models: [
+        'stealth/ox-alpha',
+        'z-ai/glm-5.2:free',
+        'nvidia/nemotron-3-ultra-550b-a55b:free',
+        'nvidia/nemotron-3-super-120b-a12b:free',
+        'google/gemma-4-31b-it:free',
+        'liquid/lfm-2.5-2.6b:free'
+      ],
+      defaultModel: 'stealth/ox-alpha'
+    },
+    gemini: {
+      id: 'gemini', name: 'Google Gemini', cloud: true,
+      endpoint: model => `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      models: ['gemini-2.0-flash', 'gemini-2.5-flash'],
+      defaultModel: 'gemini-2.0-flash'
+    },
+    mistral: {
+      id: 'mistral', name: 'Mistral', cloud: true,
+      endpoint: 'https://api.mistral.ai/v1/chat/completions',
+      models: ['mistral-small-latest', 'mistral-medium-latest'],
+      defaultModel: 'mistral-small-latest'
+    }
+  };
+
+  const MODE_STORE = 'solstice.aimode';
   const MODEL_STORE = 'solstice.aimodel';
+  const LEGACY_KEY_STORE = 'solstice.aikey';
+  const keyStore = p => 'solstice.aikey.' + p;
   let localKeyCache = undefined; // probed once from gitignored json file
 
   const lsGet = k => {
@@ -71,11 +68,38 @@ const AI = (() => {
     try { if (typeof localStorage !== 'undefined') v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) { /* private mode */ }
   };
 
-  function getKey() {
-    return lsGet(KEY_STORE) || localKeyCache || null;
+  /* one-time migration of the pre-abstraction single key */
+  function migrateLegacyKey() {
+    if (lsGet('solstice.aimigrated')) return;
+    const legacy = lsGet(LEGACY_KEY_STORE);
+    if (legacy) lsSet(keyStore('openrouter'), legacy);
+    lsSet(MODE_STORE, legacy ? 'openrouter' : 'local'); // preserve intent, now visible
+    lsSet('solstice.aimigrated', '1');
   }
+  migrateLegacyKey();
 
-  /* fetch js/aikey.local.json once (gitignored dev convenience) */
+  /* ---------------- mode / keys ---------------- */
+
+  const cloudIds = () => Object.keys(PROVIDERS).filter(p => PROVIDERS[p].cloud);
+
+  function getMode() {
+    const m = lsGet(MODE_STORE);
+    return (m && PROVIDERS[m]) ? m : 'local';
+  }
+  function setMode(m) { if (PROVIDERS[m]) lsSet(MODE_STORE, m); }
+
+  function getKey(pid) {
+    const p = pid || getMode();
+    if (!PROVIDERS[p] || !PROVIDERS[p].cloud) return null;
+    return lsGet(keyStore(p)) || (p === getMode() ? localKeyCache : null) || null;
+  }
+  const setKey = (pid, k) => {
+    if (!PROVIDERS[pid] || !PROVIDERS[pid].cloud) return;
+    lsSet(keyStore(pid), (k || '').trim() || null);
+  };
+
+  /* fetch js/aikey.local.json once (gitignored dev convenience:
+     {"provider":"openrouter","model":"…","key":"sk-or-…"} — all optional) */
   async function probeLocalKey() {
     if (localKeyCache !== undefined || typeof fetch !== 'function') return;
     try {
@@ -83,62 +107,94 @@ const AI = (() => {
       if (!r.ok) { localKeyCache = null; return; }
       const j = await r.json();
       localKeyCache = typeof j.key === 'string' && j.key.startsWith('sk-or-') ? j.key : null;
+      if (j.provider && PROVIDERS[j.provider] && PROVIDERS[j.provider].cloud) setMode(j.provider);
+      if (j.model && isAllowedModel(getMode(), j.model)) setModel(getMode(), j.model);
     } catch (e) { localKeyCache = null; }
   }
 
-  const setKey = k => lsSet(KEY_STORE, (k || '').trim() || null);
-  const isAllowed = id => !!id && Object.values(ALLOWED).includes(id);
-  const selectedModel = () => {
-    const m = lsGet(MODEL_STORE);
-    return isAllowed(m) ? m : DEFAULT_MODEL;
+  function getModel(pid) {
+    const p = pid || getMode();
+    const prov = PROVIDERS[p];
+    if (!prov || !prov.cloud) return null;
+    const m = lsGet(MODEL_STORE + '.' + p);
+    return (m && prov.models.includes(m)) ? m : prov.defaultModel;
+  }
+  const setModel = (pid, m) => {
+    const prov = PROVIDERS[pid];
+    if (prov && prov.cloud && prov.models.includes(m)) lsSet(MODEL_STORE + '.' + pid, m);
   };
-  const setModel = id => { if (isAllowed(id)) lsSet(MODEL_STORE, id); };
-  const isEnabled = () => !!getKey();
-  const chatModels = () => CHAT_FALLBACKS.filter(Boolean);
+  const isAllowedModel = (pid, m) =>
+    !!(PROVIDERS[pid] && PROVIDERS[pid].models.includes(m));
+
+  const isEnabled = () => {
+    const m = getMode();
+    return PROVIDERS[m].cloud && !!getKey(m);
+  };
+
+  /* Human-readable privacy line for Settings / docs. */
+  function describeTransmission() {
+    const m = getMode();
+    if (!PROVIDERS[m].cloud) {
+      return 'Local mode: 100% offline rule-based parsing. Nothing ever leaves this device.';
+    }
+    return `Cloud mode: your quick-add sentence plus today's date are sent to ` +
+      `${PROVIDERS[m].name} (${getModel(m)}) over HTTPS. Your calendar, events and ` +
+      `settings stay on this device. Your API key is stored only in this browser.`;
+  }
 
   /* injectable for tests */
   let _fetch = (typeof fetch === 'function') ? fetch.bind(globalThis) : null;
 
-  /* One completion. Walks the intelligence-ranked chain; only a bad
-     key (401) aborts everything else — per-model failures skip ahead. */
+  /* One completion via the ACTIVE provider's ACTIVE model.
+     No fallback chain, no rotation: failures throw so callers can
+     degrade to the offline parser. */
   async function chat(messages, opts = {}) {
-    const key = getKey();
+    const pid = getMode();
+    const prov = PROVIDERS[pid];
+    if (!prov.cloud) throw new Error('ai: cloud mode not enabled');
+    const key = getKey(pid);
     if (!key) throw new Error('ai: no key');
-    const wanted = isAllowed(opts.model) ? opts.model : selectedModel();
-    const chain = [...new Set([wanted, ...chatFallbacks(wanted)])];
+    const model = isAllowedModel(pid, opts.model) ? opts.model : getModel(pid);
+    if (!_fetch) throw new Error('ai: no fetch');
     const timeoutMs = opts.timeoutMs ?? 20000;
-    let lastErr = new Error('ai: no attempt');
-    for (const model of chain) {
-      try {
-        if (!_fetch) throw new Error('ai: no fetch');
-        const res = await _fetch('https://openrouter.ai/api/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Authorization': 'Bearer ' + key,
-            'Content-Type': 'application/json',
-            'HTTP-Referer': 'https://solstice.local',
-            'X-Title': 'Solstice Calendar'
-          },
-          body: JSON.stringify({ model, messages, max_tokens: opts.maxTokens ?? 400, temperature: opts.temperature ?? 0 }),
-          signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined
-        });
-        if (!res.ok) {
-          const e = new Error('ai: HTTP ' + res.status);
-          if (res.status === 401) { e.fatal = true; throw e; }  // bad key → stop everything
-          lastErr = e;                                          // 429/5xx quota/upstream, or
-          continue;                                             // per-model block (402/403/404) → next model
-        }
-        const j = await res.json();
-        const c = j.choices && j.choices[0] && j.choices[0].message;
-        const content = ((c && (c.content || '')) + ' ' + ((c && c.reasoning) || '')).trim();
-        if (!content) { lastErr = new Error('ai: empty response'); continue; }
-        return content;
-      } catch (e) { lastErr = e; if (e && e.fatal) break; }
+    const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+      ? AbortSignal.timeout(timeoutMs) : undefined;
+
+    let url = prov.endpoint, headers = { 'Content-Type': 'application/json' }, body;
+    if (pid === 'gemini') {
+      headers['x-goog-api-key'] = key;
+      body = JSON.stringify({
+        contents: messages.map(m2 => ({ role: m2.role === 'assistant' ? 'model' : 'user', parts: [{ text: m2.content }] })),
+        generationConfig: { temperature: opts.temperature ?? 0, maxOutputTokens: opts.maxTokens ?? 400 }
+      });
+    } else {
+      if (pid === 'openrouter') {
+        headers['Authorization'] = 'Bearer ' + key;
+        headers['HTTP-Referer'] = 'https://solstice.local';
+        headers['X-Title'] = 'Solstice Calendar';
+      } else { // mistral (OpenAI-compatible)
+        headers['Authorization'] = 'Bearer ' + key;
+      }
+      body = JSON.stringify({ model, messages, max_tokens: opts.maxTokens ?? 400, temperature: opts.temperature ?? 0 });
     }
-    throw lastErr;
+    void url; url = typeof url === 'function' ? url(model) : url;
+
+    const res = await _fetch(url, { method: 'POST', headers, body, signal });
+    if (!res.ok) throw new Error(`ai: HTTP ${res.status} (${prov.name})`);
+    const j = await res.json();
+    const content = extractContent(pid, j);
+    if (!content.trim()) throw new Error('ai: empty response');
+    return content;
   }
-  function chatFallbacks(wanted) {
-    return CHAT_FALLBACKS.filter(m => m !== wanted);
+
+  function extractContent(pid, j) {
+    if (pid === 'gemini') {
+      const cands = j.candidates && j.candidates[0];
+      const parts = cands && cands.content && cands.content.parts;
+      return parts ? parts.map(p => p.text || '').join('') : '';
+    }
+    const c = j.choices && j.choices[0] && j.choices[0].message;
+    return ((c && (c.content || '')) + ' ' + ((c && c.reasoning) || '')).trim();
   }
 
   /* first balanced JSON object in arbitrary text (reasoning models
@@ -168,14 +224,13 @@ const AI = (() => {
 
   const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
-  /* real calendar-date check (regex alone accepts 2026-13-99) */
   function validYmd(s) {
     if (typeof s !== 'string' || !YMD.test(s)) return false;
     const d = new Date(s + 'T00:00:00');
     return !isNaN(d) && `${d.getFullYear()}-${U.pad2(d.getMonth() + 1)}-${U.pad2(d.getDate())}` === s;
   }
 
-  /* validate one field of the AI payload against our schema */
+  /* validate one field of an AI payload against our schema */
   function saneField(k, v) {
     switch (k) {
       case 'title': case 'location': case 'notes':
@@ -209,9 +264,22 @@ const AI = (() => {
     }
   }
 
-  /* AI-enhanced parse: local NLP result as baseline, AI fields merged on top.
-     Resolves to the same shape as NLP.parse (+ .ai = true), or throws when
-     the AI layer is unavailable — callers fall back to `base`. */
+  /* shared: run prompt through active provider → parsed JSON | throws */
+  async function askJson(sys, user, maxTokens) {
+    if (getMode() === 'local') throw new Error('ai: cloud mode not enabled');
+    const raw = await chat([
+      { role: 'system', content: sys },
+      { role: 'user', content: user }
+    ], { maxTokens: maxTokens || 700 });
+    const j = extractJson(raw);
+    if (!j) throw new Error('ai: no JSON in response');
+    return j;
+  }
+
+  const viaLabel = () => `${getMode()}:${getModel(getMode())}`;
+
+  /* AI-enhanced EVENT parse. Local baseline merged with validated AI fields.
+     Same shape as NLP.parse (+ .ai, .via), or throws when unavailable. */
   async function parseEvent(text, ctx) {
     const base = NLP.parse(text, ctx);
     const dow = U.DOWS[new Date(ctx.today + 'T00:00').getDay()];
@@ -225,12 +293,7 @@ const AI = (() => {
       '"location":"string", "notes":"string"}\n' +
       'Rules: times must honor AM/PM and ranges ("2-3pm" → 840/900); relative days resolve against today; ' +
       'recurring phrases like "every weekday" become recur with byday; keep the title clean (strip dates, times, "every …").';
-    const raw = await chat([
-      { role: 'system', content: sys },
-      { role: 'user', content: text }
-    ], { maxTokens: 700 }); // reasoning models spend tokens on CoT before the JSON
-    const j = extractJson(raw);
-    if (!j) throw new Error('ai: no JSON in response');
+    const j = await askJson(sys, text, 700);
     const merged = { ...base };
     for (const k of ['title', 'location', 'notes', 'date', 'enddate', 'start', 'end', 'allDay']) {
       const v = saneField(k, j[k]);
@@ -247,10 +310,11 @@ const AI = (() => {
     merged.ok = !!merged.title;
     merged.summary = NLP.summarize(merged);
     merged.ai = true;
+    merged.via = viaLabel();
     return merged;
   }
 
-  /* AI task parse: same merge-over-baseline strategy as parseEvent. */
+  /* AI TASK parse: same merge-over-baseline strategy. */
   async function parseTask(text, ctx) {
     const sys =
       'You convert one line of natural language into a single TASK (something to do, not a fixed appointment) as JSON.\n' +
@@ -261,15 +325,9 @@ const AI = (() => {
       '"minimumBlock":<minutes>, "maximumBlock":<minutes>, "energyLevel":"high|medium|low"}\n' +
       'Rules: "by Friday" → deadline; "2 hours" → 120; study/practice/writing tasks are usually splittable with 25-45 min blocks; ' +
       '"deep work"/"gym" style effort hints map to energyLevel; keep title clean of dates/durations.';
-    const raw = await chat([
-      { role: 'system', content: sys },
-      { role: 'user', content: text }
-    ], { maxTokens: 700 });
-    const j = extractJson(raw);
-    if (!j) throw new Error('ai: no JSON in response');
+    const j = await askJson(sys, text, 700);
     const merged = { title: text.trim(), estimatedDuration: 60, priority: 'med', energyLevel: 'medium' };
-    const v = k => saneField(k, j[k]);
-    if (v('title')) merged.title = j.title.trim();
+    if (typeof j.title === 'string' && j.title.trim()) merged.title = j.title.trim();
     if (typeof j.project === 'string' && j.project.trim()) merged.project = j.project.trim().slice(0, 60);
     if (validYmd(j.deadline)) merged.deadline = j.deadline;
     if (Number.isInteger(j.estimatedDuration) && j.estimatedDuration >= 5 && j.estimatedDuration <= 6000) {
@@ -281,16 +339,20 @@ const AI = (() => {
     if (Number.isInteger(j.maximumBlock) && j.maximumBlock >= 5 && j.maximumBlock <= 6000) merged.maximumBlock = j.maximumBlock;
     if (['high', 'medium', 'low'].includes(j.energyLevel)) merged.energyLevel = j.energyLevel;
     if (typeof j.notes === 'string' && j.notes.trim()) merged.notes = j.notes.trim().slice(0, 300);
+    merged.via = viaLabel();
     return merged;
   }
 
   return {
-    ALLOWED, DEFAULT_MODEL,
+    PROVIDERS,
+    getMode, setMode,
     getKey, setKey, isEnabled,
-    selectedModel, setModel, isAllowed, chatModels,
+    getModel, setModel, isAllowedModel,
+    cloudModels: pid => (PROVIDERS[pid || getMode()] && PROVIDERS[pid || getMode()].models) || [],
+    describeTransmission, viaLabel,
     chat, parseEvent, parseTask, extractJson,
     _setFetch: f => { _fetch = f; },
-    _probeLocalKey: probeLocalKey
+    _probeLocalKey: probeLocalKey, _migrate: migrateLegacyKey
   };
 })();
 

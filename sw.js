@@ -2,7 +2,7 @@
    Deployed copies keep working with no connection; local development
    (localhost / file://) never registers it. */
 'use strict';
-const CACHE = 'solstice-v4';
+const CACHE = 'solstice-v5';
 const SHELL = [
   './', './index.html', './css/styles.css', './manifest.webmanifest', './icon.svg',
   './js/util.js', './js/tz.js', './js/recurrence.js', './js/scheduler.js', './js/store.js', './js/nlp.js', './js/ai.js', './js/ics.js',

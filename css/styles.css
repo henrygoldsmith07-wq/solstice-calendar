@@ -729,3 +729,5 @@ kbd {
   padding: 7px 9px; cursor: pointer;
 }
 .prop-warn:hover { background: rgba(240,140,0,.2); }
+
+.qa-via { opacity:.7; font-weight:400; }

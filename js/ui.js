@@ -587,21 +587,42 @@ const UI = (() => {
     });
 
     /* AI quick-add (OpenRouter) */
-    const aiKeyIn = U.el('input', { type: 'password', placeholder: 'sk-or-v1-…',
-      autocomplete: 'off', spellcheck: 'false', style: 'width:190px' });
-    aiKeyIn.value = AI.getKey() || '';
+    /* ✨ AI quick-add — Local by default; cloud providers are opt-in */
+    const MODES = [['local', 'Local · offline'], ['openrouter', 'OpenRouter'],
+                   ['gemini', 'Gemini'], ['mistral', 'Mistral']];
+    const aiModeSel = U.el('select');
+    MODES.forEach(([v, l]) => aiModeSel.append(U.el('option', { value: v }, l)));
+    aiModeSel.value = AI.getMode();
+    const aiKeyIn = U.el('input', { type: 'password', placeholder: 'API key',
+      autocomplete: 'off', spellcheck: 'false', style: 'width:150px' });
+    const aiModelSel = U.el('select');
+    const discEl = U.el('div', { class: 'set-sub', style: 'max-width:340px;white-space:normal;line-height:1.5' });
+    function syncAiUi() {
+      const mode = aiModeSel.value;
+      const cloud = mode !== 'local';
+      aiKeyIn.style.display = cloud ? '' : 'none';
+      aiModelSel.style.display = cloud ? '' : 'none';
+      if (cloud) {
+        aiKeyIn.value = AI.getKey(mode) || '';
+        aiModelSel.replaceChildren();
+        for (const m of AI.cloudModels(mode)) aiModelSel.append(U.el('option', { value: m }, m));
+        aiModelSel.value = AI.getModel(mode);
+      }
+      aiKeyIn.placeholder = mode === 'openrouter' ? 'sk-or-v1-…' : `${mode} API key`;
+      discEl.textContent = AI.describeTransmission();
+    }
+    aiModeSel.addEventListener('change', () => { AI.setMode(aiModeSel.value); syncAiUi(); toast(aiModeSel.value === 'local' ? 'Local mode — fully offline' : `${aiModeSel.value} enabled`); });
     const saveAiKey = () => {
-      AI.setKey(aiKeyIn.value);
-      toast(AI.isEnabled() ? '✨ AI quick-add enabled' : (aiKeyIn.value ? 'That does not look like an OpenRouter key' : 'AI key cleared'));
-      if (!AI.isEnabled()) aiKeyIn.value = '';
+      AI.setKey(aiModeSel.value, aiKeyIn.value);
+      toast(AI.isEnabled() ? `✨ Cloud AI enabled (${AI.viaLabel()})` : (aiKeyIn.value ? 'Key saved — pick this provider to use it' : 'Local mode — fully offline'));
+      syncAiUi();
     };
     aiKeyIn.addEventListener('change', saveAiKey);
     aiKeyIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveAiKey(); aiKeyIn.blur(); } });
-    const nameOf = id => (Object.keys(AI.ALLOWED).find(k => AI.ALLOWED[k] === id) || id);
-    const aiModelSel = mkSel(AI.chatModels().map(id => [id, nameOf(id)]), AI.selectedModel(),
-      v => { AI.setModel(v); toast('AI model set'); });
+    aiModelSel.addEventListener('change', () => { AI.setModel(aiModeSel.value, aiModelSel.value); syncAiUi(); });
     const aiWrap = U.el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end' },
-      aiModelSel, aiKeyIn);
+      aiModeSel, aiModelSel, aiKeyIn);
+    syncAiUi();
 
     /* planning engine */
     const numIn = (key, minV, maxV, step) => {
@@ -675,7 +696,7 @@ const UI = (() => {
       row('Default event duration', durSel),
       row('US holidays', U.el('label', { class: 'check-row' }, hol, '')),
       row('Reminders', notifBtn, 'Show a desktop notification'),
-      row('✨ AI quick-add', aiWrap, 'OpenRouter key — stored only in this browser; falls back to offline parsing'),
+      row('AI quick-add', aiWrap, discEl),
       row('Planning: cap / break after / break', planWrap,
         'Minutes per day · rest threshold · rest length (0 cap = unlimited)'),
       actions);
@@ -840,7 +861,7 @@ const UI = (() => {
           if (gen !== aiGen || input.value.trim() !== txt) return;
           p.srcText = txt;
           prev.__parse = p;
-          prev.innerHTML = `<span class="qa-sum">✨ ${U.escapeHtml(p.summary)}</span><kbd>↵ add</kbd>`;
+          prev.innerHTML = `<span class="qa-sum">✨ ${U.escapeHtml(p.summary)} <span class="qa-via">via ${U.escapeHtml(p.via || 'cloud')}</span></span><kbd>↵ add</kbd>`;
         } catch (e) { /* silent — local preview already shown */ }
       }, 350);
     }
