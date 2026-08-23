@@ -439,14 +439,15 @@ const Store = (() => {
     });
   }
 
-  /* Plan tasks via the scheduling engine.
-     scope: 'day' → fill today only; 'week' (default) → today..+6d.
+  /* ---- planning core -------------------------------------------------
+     computePlan builds the hypothetical schedule WITHOUT writing.
      Flexibility policy:
-       protected — done AND future blocks are kept; engine fills the
+       protected — done AND future blocks are kept; the engine fills the
                    deficit around them, may extend past scope to deadline
        movable   — pending blocks regenerate fresh every plan
-     Returns [{ id, scheduled, unscheduled }] for feedback. */
-  function scheduleTasks(ids, opts = {}) {
+     applyTaskPlan commits a computed plan inside one undoable tx. */
+
+  function computePlan(ids, opts = {}) {
     const today = U.today();
     const days = opts.scope === 'day'
       ? [today]
@@ -456,7 +457,6 @@ const Store = (() => {
     const targets = db.tasks.filter(t =>
       (!ids || ids.includes(t.id)) &&
       !t.completed && t.schedulingMode === 'auto');
-    if (!targets.length) return [];
 
     const targetIds = new Set(targets.map(t => t.id));
     const planIn = targets.map(t => {
@@ -469,8 +469,12 @@ const Store = (() => {
         }
         // movable pending + missed past blocks → regenerated; minutes stay owed
       }
+      // snapshot of what this task's PENDING blocks look like right now
+      const oldPending = (t.blocks || [])
+        .map((b, i) => ({ ...b, idx: i }))
+        .filter(b => !b.done);
       const c = JSON.parse(JSON.stringify(t));
-      c.blocks = []; c.doneMinutes = doneMin; c._kept = kept;
+      c.blocks = []; c.doneMinutes = doneMin; c._kept = kept; c._oldPending = oldPending;
       return c;
     });
 
@@ -491,6 +495,12 @@ const Store = (() => {
         }
       });
 
+    return { planIn, res, days };
+  }
+
+  function scheduleTasks(ids, opts = {}) {
+    const { planIn, res } = computePlan(ids, opts);
+    if (!planIn.length) return [];
     tx(opts.scope === 'day' ? 'Day planned' : 'Week planned', () => {
       for (const p of planIn) {
         const t = findTask(p.id);
@@ -506,6 +516,155 @@ const Store = (() => {
       const r = res.get(p.id) || { blocks: [], unscheduled: p.estimatedDuration };
       return { id: p.id, scheduled: r.blocks.length, unscheduled: r.unscheduled || 0 };
     });
+  }
+
+  /* Diff a computed plan against current state → change records:
+     move   {taskId,idx,from:{date,start,end},to}
+     resize {taskId,idx,from,to}            (same date+start, other end)
+     add    {taskId,block}
+     remove {taskId,idx,block}
+     Unchanged blocks produce no record. */
+  function diffPlan(planIn, res) {
+    const changes = [];
+    for (const p of planIn) {
+      const r = res.get(p.id) || { blocks: [] };
+      const oldList = [...p._oldPending].sort(cmpBlock);
+      const newList = [...r.blocks].sort(cmpBlock);
+      const n = Math.max(oldList.length, newList.length);
+      for (let i = 0; i < n; i++) {
+        const o = oldList[i], w = newList[i];
+        if (o && !w) { changes.push({ kind: 'remove', taskId: p.id, idx: o.idx, block: blk(o) }); continue; }
+        if (!o && w) { changes.push({ kind: 'add', taskId: p.id, block: blk(w) }); continue; }
+        if (o.date === w.date && o.start === w.start && o.end === w.end) continue; // unchanged
+        if (o.date === w.date && o.start === w.start) {
+          changes.push({ kind: 'resize', taskId: p.id, idx: o.idx, from: blk(o), to: blk(w) });
+        } else {
+          changes.push({ kind: 'move', taskId: p.id, idx: o.idx, from: blk(o), to: blk(w) });
+        }
+      }
+    }
+    return changes;
+
+    function cmpBlock(a, b) {
+      return cmpStr(a.date, b.date) || (a.start - b.start) || (a.end - b.end);
+    }
+    function blk(b) { return { date: b.date, start: b.start, end: b.end }; }
+  }
+
+  /* Plan without writing; returns reviewable changes. */
+  function proposeSchedule(ids, opts = {}) {
+    const { planIn, res } = computePlan(ids, opts);
+    return diffPlan(planIn, res);
+  }
+
+  /* Apply explicit change records in one undoable transaction. */
+  function applyChanges(changes) {
+    if (!changes || !changes.length) return 0;
+    tx('Schedule updated', () => {
+      // group per task so index-removals don't invalidate later indices
+      const byTask = new Map();
+      for (const c of changes) {
+        if (!byTask.has(c.taskId)) byTask.set(c.taskId, []);
+        byTask.get(c.taskId).push(c);
+      }
+      for (const [taskId, list] of byTask) {
+        const t = findTask(taskId);
+        if (!t) continue;
+        // removals & moves reference original indices — process bottom-up
+        list.sort((a, b) => (b.idx ?? -1) - (a.idx ?? -1));
+        for (const c of list) {
+          switch (c.kind) {
+            case 'remove':
+              if (t.blocks[c.idx]) t.blocks.splice(c.idx, 1);
+              break;
+            case 'move': case 'resize': {
+              const b = t.blocks[c.idx];
+              if (b) { Object.assign(b, c.to); b.done = false; }
+              break;
+            }
+            case 'add':
+              t.blocks.push({ ...c.block, done: false });
+              t.blocks.sort((a, b2) => U.cmp(a.date, b2.date) || a.start - b2.start);
+              break;
+          }
+        }
+        if ((t.blocks || []).length && t.blocks.every(b => b.done)) {
+          t.completed = true; t.completedAt = Date.now();
+        } else if (t.completed) {
+          t.completed = false; t.completedAt = null;
+        }
+        t.updatedAt = Date.now();
+      }
+    });
+    return changes.length;
+  }
+
+  /* ---- clash detection + repair proposals --------------------------- */
+
+  /* Task blocks that overlap fixed events, holidays or each other. */
+  function findConflicts() {
+    const today = U.today();
+    const toYmd = U.addDays(today, 365);
+    const segsByDate = new Map();
+    for (const occ of expand(U.addDays(today, -1), toYmd, { all: true })) {
+      if (occ.isTask) continue;
+      if (occ.isHoliday) { push(occ.date, 0, 1440, occ.title); continue; }
+      if (occ.start == null) continue;
+      let s = occ.start, d = occ.date;
+      while (s >= 1440) { s -= 1440; d = U.addDays(d, 1); }
+      push(d, s, Math.min(1440, occ.end > occ.start ? occ.end : 1440), occ.title);
+      if (occ.end <= occ.start) push(U.addDays(occ.date, 1), 0, Math.min(1440, occ.end), occ.title);
+    }
+    function push(d, s, e, title) { segsByDate.set(d, [...(segsByDate.get(d) || []), { s, e, title }]); }
+
+    const out = [];
+    const seen = new Set();
+    const report = (t, blockIdx, reason) => {
+      const key = t.id + '|' + blockIdx;
+      if (!seen.has(key)) { seen.add(key); out.push({ taskId: t.id, blockIdx, reason }); }
+    };
+    for (const t of db.tasks) {
+      (t.blocks || []).forEach((b, blockIdx) => {
+        if (b.done) return;
+        for (const o of segsByDate.get(b.date) || []) {
+          if (b.start < o.e && o.s < b.end) { report(t, blockIdx, o.title || 'event'); break; }
+        }
+      });
+    }
+    // block-vs-block overlaps
+    for (let i = 0; i < db.tasks.length; i++) {
+      for (let j = i; j < db.tasks.length; j++) {
+        const A = db.tasks[i], B = db.tasks[j];
+        for (const a of (A.blocks || []).map((b, idx) => ({ b, idx }))) {
+          if (a.b.done) continue;
+          for (const c of (B.blocks || []).map((b, idx) => ({ b, idx }))) {
+            if (c.b.done || (i === j && a.idx === c.idx)) continue;
+            if (a.b.date === c.b.date && a.b.start < c.b.end && c.b.start < a.b.end) {
+              report(A, a.idx, B.title);
+              if (i !== j) report(B, c.idx, A.title);
+            }
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  /* "I didn't finish this" → drop that block's minutes back into debt
+     and propose where they could go before the deadline.
+     Nothing is written: returns reviewable changes. */
+  function proposeNotFinished(taskId, blockIdx) {
+    const t = findTask(taskId);
+    const b = t && (t.blocks || [])[blockIdx];
+    if (!t || !b) return [];
+    const removal = [{ kind: 'remove', taskId, idx: blockIdx,
+      block: { date: b.date, start: b.start, end: b.end } }];
+    // simulate removal so the planner sees the freed debt
+    t.blocks.splice(blockIdx, 1);
+    let changes = [];
+    try { changes = proposeSchedule([taskId], { scope: 'week' }).filter(c => c.kind === 'add'); }
+    finally { t.blocks.splice(blockIdx, 0, b); } // restore regardless
+    return [...removal, ...changes];
   }
 
   /* like busySegments but drops PENDING blocks of target tasks (they are
@@ -787,7 +946,8 @@ const Store = (() => {
     TASKS_CAL,
     tasks, findTask, normalizeTask,
     addTask, updateTask, removeTask, setTaskCompleted,
-    toggleTaskBlock, moveTaskBlock, removeTaskBlock, scheduleTasks
+    toggleTaskBlock, moveTaskBlock, removeTaskBlock, scheduleTasks,
+    computePlan, proposeSchedule, applyChanges, findConflicts, proposeNotFinished
   };
 })();
 

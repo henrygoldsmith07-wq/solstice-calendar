@@ -61,16 +61,90 @@ const TaskUI = (() => {
     render();
   }
 
-  function runPlan(scope) {
-    const res = Store.scheduleTasks(null, { scope });
-    if (!res.length) { UI.toast('Nothing to plan — no open auto-scheduled tasks'); return; }
-    const blocks = res.reduce((n, r) => n + r.scheduled, 0);
-    const over = res.filter(r => r.unscheduled > 0);
-    let msg = scope === 'day'
-      ? `Day planned · ${blocks} block${blocks === 1 ? '' : 's'}`
-      : `Week planned · ${blocks} block${blocks === 1 ? '' : 's'}`;
-    if (over.length) msg += ` · ${over.length} didn't fully fit`;
-    UI.toast(msg, { label: 'Undo', onClick: () => Store.undo() });
+  function runPlan(scope, ids = null) {
+    const changes = Store.proposeSchedule(ids, { scope });
+    if (!changes.length) {
+      toast(scope === 'day' ? 'Today is already optimal' : 'Week already planned — nothing to change');
+      return;
+    }
+    openProposalModal(scope === 'day' ? 'Day plan' : 'Week plan', changes);
+  }
+
+  /* ---------------- proposal review modal ----------------
+     Never silently destroys the schedule: every automatic reschedule
+     lands here first. Uncheck rows to reject individual changes;
+     Apply commits only what stays checked — one undoable transaction. */
+
+  function whenLabel(b) {
+    const day = b.date === U.today() ? 'today'
+      : b.date === U.addDays(U.today(), 1) ? 'tomorrow'
+      : U.fmtDayShort(b.date);
+    return `${day} ${U.fmtTimeShort(b.start)}–${U.fmtTimeShort(b.end)}`;
+  }
+
+  function describeChange(c) {
+    const t = Store.findTask(c.taskId);
+    const name = t ? t.title : 'Task';
+    switch (c.kind) {
+      case 'move': return { icon: '⇢', text: `${name} · ${whenLabel(c.from)} → ${whenLabel(c.to)}` };
+      case 'resize': {
+        const d = (c.to.end - c.to.start) - (c.from.end - c.from.start);
+        return { icon: d > 0 ? '+' : '−', text: `${name} · ${whenLabel(c.from)} ${d > 0 ? '+' : '−'}${Math.abs(d)}m` };
+      }
+      case 'add': return { icon: '+', text: `${name} · new block ${whenLabel(c.block)}` };
+      case 'remove': return { icon: '×', text: `${name} · drop ${whenLabel(c.block)}` };
+    }
+    void name;
+  }
+
+  function openProposalModal(titleIn, changes) {
+    const state = changes.map(c => ({ c, on: true }));
+    const listEl = U.el('div', { class: 'prop-list' });
+    function renderList() {
+      listEl.replaceChildren();
+      state.forEach((s, i) => {
+        const { icon, text } = describeChange(s.c);
+        const row = U.el('div', { class: 'prop-row' + (s.on ? '' : ' off') });
+        const check = U.el('button', { class: 'tsk-check on' }, '✓');
+        check.addEventListener('click', () => { s.on = !s.on; renderList(); });
+        row.append(check, U.el('span', { class: 'prop-icon' }, icon), U.el('span', { class: 'prop-text' }, text));
+        row.addEventListener('click', () => { s.on = !s.on; renderList(); });
+        listEl.append(row);
+      });
+      if (!state.some(s => s.on)) listEl.append(U.el('div', { class: 'tsk-empty' }, 'Nothing selected — nothing will change.'));
+    }
+    renderList();
+
+    let m;
+    const applyBtn = U.el('button', { class: 'btn primary' }, '');
+    applyBtn.addEventListener('click', () => {
+      const chosen = state.filter(s => s.on).map(s => s.c);
+      m.close();
+      if (!chosen.length) return;
+      Store.applyChanges(chosen);
+      toast(`Applied ${chosen.length} change${chosen.length > 1 ? 's' : ''}`, {
+        label: 'Undo', onClick: () => Store.undo()
+      });
+    });
+    function syncBtn() {
+      const n = state.filter(s => s.on).length;
+      applyBtn.textContent = n ? `Apply ${n} change${n > 1 ? 's' : ''}` : 'Apply';
+      applyBtn.disabled = !n;
+    }
+    const origRender = renderList;
+    renderList = function () { origRender(); syncBtn(); };
+    renderList();
+
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' },
+        U.el('h2', null, `${state.length} proposed change${state.length > 1 ? 's' : ''}`),
+        U.el('div', { class: 'prop-sub' }, titleIn)),
+      U.el('div', { class: 'modal-body' }, listEl),
+      U.el('div', { class: 'modal-foot' },
+        U.el('div', { class: 'left' },
+          U.el('button', { class: 'btn danger-text', onclick: () => m.close() }, 'Cancel')),
+        applyBtn));
+    m = UI.openModal(content);
   }
 
   /* tiny inline svg so this module doesn't depend on ui.js internals */
@@ -119,7 +193,7 @@ const TaskUI = (() => {
       const act = U.el('button', { class: 'tsk-sched icon-btn', title: '(Re)plan this task' }, iconSvgSync('repeat'));
       act.addEventListener('click', e => {
         e.stopPropagation();
-        Store.scheduleTasks([t.id], { fresh: true });
+        runPlan('week', [t.id]);
       });
       row.append(check, main, act);
       row.addEventListener('click', () => openTaskModal({ task: t }));
@@ -129,6 +203,19 @@ const TaskUI = (() => {
     if (!openTasks.length) {
       host.append(U.el('div', { class: 'tsk-empty' },
         'No open tasks. Press “+” or type “task …” in quick add.'));
+    }
+    // clash warning — never silent
+    const clashes = Store.findConflicts();
+    if (clashes.length) {
+      const warn = U.el('button', { class: 'prop-warn' },
+        `⚠ ${clashes.length} block${clashes.length > 1 ? 's' : ''} clash with events — review`);
+      warn.addEventListener('click', () => {
+        const ids = [...new Set(clashes.map(c => c.taskId))];
+        const changes = Store.proposeSchedule(ids, { scope: 'week' });
+        if (changes.length) openProposalModal('Fix clashes', changes);
+        else toast('No automatic fix found — try moving them manually');
+      });
+      host.append(warn);
     }
     if (doneCount) {
       const more = U.el('button', { class: 'tsk-done-toggle' }, `${doneCount} completed`);
@@ -327,6 +414,16 @@ const TaskUI = (() => {
           UI.toast(`“${t.title}” complete 🎉`, { label: 'Undo', onClick: () => Store.undo() });
         }
       });
+      if (!occ.done) {
+        actions.append(U.el('button', { title: 'Find another slot before the deadline' }, "Didn't finish"));
+        actions.lastChild.addEventListener('click', () => {
+          closePop();
+          const changes = Store.proposeNotFinished(occ.id, occ.blockIdx);
+          if (changes.length > 1) openProposalModal("Didn't finish — where should the rest go?", changes);
+          else if (changes.length === 1) openProposalModal("Didn't finish", changes);
+          else UI.toast('No alternative slot found before the deadline');
+        });
+      }
       actions.append(U.el('button', {}, 'Edit task'));
       actions.lastChild.addEventListener('click', () => { closePop(); openTaskModal({ task: t }); });
       actions.append(U.el('button', { class: 'danger', title: 'Remove this block' }, 'Unschedule'));

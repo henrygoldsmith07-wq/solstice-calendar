@@ -314,6 +314,99 @@ sandbox();
     eq(p.estimatedDuration, 60, 'ai task: absurd duration rejected → baseline');
   }
 
-  console.log(`\n${pass} passed, ${fail} failed`);
-  process.exit(fail ? 1 : 0);
+/* ---------------- proposal flow: never silently destroy ---------------- */
+
+sandbox();
+{
+  // proposeSchedule must NOT mutate anything until applyChanges
+  const t = Store.addTask({ title: 'Movable thing', estimatedDuration: 60, minimumBlock: 60, energyLevel: 'low' });
+  Store.scheduleTasks([t.id], { scope: 'week' });
+  const before = JSON.stringify(Store.findTask(t.id).blocks);
+  const changes = Store.proposeSchedule([t.id], { scope: 'week' });
+  eq(JSON.stringify(Store.findTask(t.id).blocks), before, 'propose leaves store untouched');
+  eq(changes.length, 0, 'stable schedule → empty diff');
+}
+{
+  // cascade — the "Maths runs long" scenario:
+  // workout 17:00–17:30 and french 18:00–18:30 sit after a fixed event;
+  // extending maths to end at 17:40 clashes workout; fixing it cascades.
+  const calId = Store.cals()[0].id;
+  const mk = (id, s, e) => Store.events().push(Store.normalize({
+    id, uid: id, calId, title: id, date: TODAY, start: s, end: e,
+    recur: null, exdates: [], overrides: {}
+  }));
+  mk('maths', 16 * 60, 17 * 60);
+  const wo = Store.addTask({ title: 'Workout', flexibility: 'movable',
+    estimatedDuration: 30, minimumBlock: 30, energyLevel: 'low', deadline: D(2) });
+  const fr = Store.addTask({ title: 'French', flexibility: 'movable',
+    estimatedDuration: 30, minimumBlock: 30, energyLevel: 'low', deadline: D(2) });
+  Store.scheduleTasks(null, { scope: 'week' });
+  // force exact slots the user described
+  const wT = Store.findTask(wo.id), fT = Store.findTask(fr.id);
+  wT.blocks = [{ date: TODAY, start: 1020, end: 1050, done: false }];
+  fT.blocks = [{ date: TODAY, start: 1080, end: 1110, done: false }];
+
+  // maths overruns by 40 → now ends 17:40 (1060)
+  const ev = Store.events().find(e => e.id === 'maths'); ev.end = 1060;
+
+  const clashes = Store.findConflicts();
+  ok(clashes.some(c => c.taskId === wo.id), 'overrun detected as clash on Workout');
+
+  const changes = Store.proposeSchedule([wo.id, fr.id], { scope: 'day' });
+  const moves = changes.filter(c => c.kind === 'move');
+  ok(moves.length >= 1, 'cascade proposes at least one move');
+  const woMove = changes.find(c => c.taskId === wo.id && c.kind === 'move');
+  ok(woMove && woMove.to.start >= 1060, 'Workout moved to start at/after 17:40');
+  const frChange = changes.find(c => c.taskId === fr.id);
+  ok(!frChange || frChange.kind === 'move' || frChange.kind === 'add',
+    'French either shifts or is re-added, never dropped silently');
+}
+
+{
+  // didn't finish → removal + re-slot proposal, nothing written
+  const t = Store.addTask({ title: 'Reading', estimatedDuration: 60, minimumBlock: 60, deadline: D(5) });
+  Store.scheduleTasks([t.id]);
+  const orig = JSON.parse(JSON.stringify(Store.findTask(t.id).blocks));
+  const changes = Store.proposeNotFinished(t.id, 0);
+  ok(changes.some(c => c.kind === 'remove'), 'not-finished proposes removing the block');
+  ok(changes.some(c => c.kind === 'add'), 'not-finished proposes a replacement slot');
+  eq(JSON.stringify(Store.findTask(t.id).blocks), JSON.stringify(orig),
+    'proposal alone does not touch blocks');
+  // apply → the 60 owed minutes stay scheduled somewhere, original slot
+  // either moved or was explicitly re-added; single undo restores everything
+  Store.applyChanges(changes);
+  const after = Store.findTask(t.id).blocks;
+  const pendMin = after.filter(b => !b.done).reduce((n, b) => n + b.end - b.start, 0);
+  eq(pendMin, 60, 'applied: the unfinished 60 minutes remain scheduled');
+  ok(after.length >= 1, 'applied: replacement present');
+  Store.undo();
+  eq(JSON.stringify(Store.findTask(t.id).blocks), JSON.stringify(orig),
+    'undo restores pre-proposal state atomically');
+}
+
+{
+  // applyChanges handles move + resize + add together
+  const t = Store.addTask({ title: 'Multi', estimatedDuration: 120, minimumBlock: 60 });
+  Store.scheduleTasks([t.id]);
+  const t2 = Store.findTask(t.id);
+  const first = t2.blocks[0];
+  const changes = [
+    { kind: 'move', taskId: t.id, idx: 0, from: { ...first }, to: { date: D(2), start: 900, end: 960 } },
+    { kind: 'resize', taskId: t.id, idx: Math.min(1, t2.blocks.length - 1),
+      from: { ...t2.blocks[Math.min(1, t2.blocks.length - 1)] },
+      to: { date: t2.blocks[Math.min(1, t2.blocks.length - 1)].date,
+            start: t2.blocks[Math.min(1, t2.blocks.length - 1)].start,
+            end: t2.blocks[Math.min(1, t2.blocks.length - 1)].end + 15 } },
+    { kind: 'add', taskId: t.id, block: { date: D(3), start: 600, end: 660 } }
+  ];
+  Store.applyChanges(changes);
+  const all = Store.findTask(t.id).blocks;
+  const b0 = all.find(b => b.date === D(2) && b.start === 900);
+  ok(b0 && b0.end === 960, 'apply: move applied');
+  const last = all.find(b => b.date === D(3));
+  ok(last && last.start === 600 && last.end === 660, 'apply: add appended');
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
