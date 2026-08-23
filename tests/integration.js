@@ -118,6 +118,10 @@ const fire = (el, type, opts = {}) => {
   ok($('.pop .pop-title'), 'popover shows title');
   const occ = window.UI.currentOcc;
   ok(!!occ, 'popover tracks occurrence');
+  // Toasts from earlier sections are still on screen (they live ~4.8s) and each
+  // carries its own action button, so index-based lookup below would hit the
+  // wrong one. Clear them so only this section's toast is present.
+  $$('.toast').forEach(t => t.remove());
   if (occ && occ.isRec) {
     // recurring → Delete → scope dialog → This event
     $$('.pop-actions button').find(b => b.textContent === 'Delete').click();
@@ -134,7 +138,8 @@ const fire = (el, type, opts = {}) => {
     await sleep(30);
     ok(!window.Store.findEvent(occ.id), 'non-recurring event deleted');
     ok($$('.toast').length > 0, 'delete toast with undo');
-    $$('.toast button')[0] && $$('.toast button')[0].click();
+    const undoBtn = $$('.toast button').find(b => b.textContent === 'Undo');
+    undoBtn && undoBtn.click();
     ok(!!window.Store.findEvent(occ.id), 'undo restored event');
   }
 
