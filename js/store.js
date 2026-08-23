@@ -38,6 +38,7 @@ const Store = (() => {
     theme: 'system', weekStart: 0, time24: false, defaultDur: 60,
     hourH: 48, defaultView: 'week', showWeekNum: false, holidays: true,
     tasks: true, taskWindowStart: 8 * 60, taskWindowEnd: 21 * 60,
+    dailyCapMinutes: 240, breakAfterMinutes: 90, breakMinutes: 15,
     firstRunDone: false
   };
 
@@ -337,6 +338,7 @@ const Store = (() => {
     if (!['high', 'med', 'low'].includes(t.priority)) t.priority = 'med';
     if (!['high', 'medium', 'low'].includes(t.energyLevel)) t.energyLevel = 'medium';
     t.splittable = t.splittable !== false;
+    if (!['protected', 'movable'].includes(t.flexibility)) t.flexibility = 'movable';
     t.minimumBlock = Math.max(5, parseInt(t.minimumBlock, 10) || 25);
     t.maximumBlock = Math.max(t.minimumBlock, parseInt(t.maximumBlock, 10) || 0) || t.estimatedDuration;
     t.schedulingMode = t.schedulingMode === 'manual' ? 'manual' : 'auto';
@@ -437,13 +439,20 @@ const Store = (() => {
     });
   }
 
-  /* Schedule one task (fill deficit around kept future blocks) or all
-     auto-schedulable ones at once. fresh=true clears pending blocks first.
-     Returns [{ id, unscheduled }] for overflow reporting. */
+  /* Plan tasks via the scheduling engine.
+     scope: 'day' → fill today only; 'week' (default) → today..+6d.
+     Flexibility policy:
+       protected — done AND future blocks are kept; engine fills the
+                   deficit around them, may extend past scope to deadline
+       movable   — pending blocks regenerate fresh every plan
+     Returns [{ id, scheduled, unscheduled }] for feedback. */
   function scheduleTasks(ids, opts = {}) {
     const today = U.today();
-    const horizonDays = opts.horizonDays || 90;
-    const toYmd = U.addDays(today, horizonDays);
+    const days = opts.scope === 'day'
+      ? [today]
+      : Array.from({ length: 7 }, (_, i) => U.addDays(today, i));
+    const toYmd = days[days.length - 1];
+
     const targets = db.tasks.filter(t =>
       (!ids || ids.includes(t.id)) &&
       !t.completed && t.schedulingMode === 'auto');
@@ -452,42 +461,51 @@ const Store = (() => {
     const targetIds = new Set(targets.map(t => t.id));
     const planIn = targets.map(t => {
       let doneMin = 0;
-      let kept = [];
+      const kept = [];
       for (const b of t.blocks || []) {
         if (b.done) { kept.push({ ...b }); doneMin += b.end - b.start; }
-        else if (b.date >= today) {
-          if (!opts.fresh) { kept.push({ ...b }); doneMin += b.end - b.start; }
+        else if (t.flexibility === 'protected' && b.date >= today) {
+          kept.push({ ...b }); doneMin += b.end - b.start; // protected: survives replans
         }
-        // past & not done → missed: drop, minutes stay owed
+        // movable pending + missed past blocks → regenerated; minutes stay owed
       }
-      return { ...JSON.parse(JSON.stringify(t)), blocks: [], doneMinutes: doneMin, _kept: kept };
+      const c = JSON.parse(JSON.stringify(t));
+      c.blocks = []; c.doneMinutes = doneMin; c._kept = kept;
+      return c;
     });
 
-    // busy = events/holidays/other-task blocks + each target's KEPT blocks
-    // (a target's replaced pending blocks free their time)
-    const busy2 = busySegmentsForScheduling(today, toYmd, targetIds, planIn);
-
-    const res = Scheduler.schedule(
+    const busy = busySegmentsForScheduling(today, toYmd, targetIds, planIn);
+    const s = db.settings;
+    const res = Scheduler.buildPlan(
       planIn.map(({ _kept, ...rest }) => rest),
-      busy2,
+      busy,
       {
         today,
-        horizonDays,
-        dayWindow: { start: db.settings.taskWindowStart || 8 * 60, end: db.settings.taskWindowEnd || 21 * 60 },
-        holidays: db.settings.holidays ? new Set(holidaysRange(today, toYmd)) : null
+        days,
+        dayWindow: { start: s.taskWindowStart || 8 * 60, end: s.taskWindowEnd || 21 * 60 },
+        holidays: s.holidays ? new Set(holidaysRange(today, toYmd)) : null,
+        caps: {
+          dailyCap: s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity,
+          breakAfter: s.breakAfterMinutes > 0 ? s.breakAfterMinutes : Infinity,
+          breakMin: Math.max(0, s.breakMinutes || 0)
+        }
       });
 
-    tx(opts.fresh ? 'Tasks rescheduled' : 'Tasks scheduled', () => {
+    tx(opts.scope === 'day' ? 'Day planned' : 'Week planned', () => {
       for (const p of planIn) {
         const t = findTask(p.id);
         if (!t) continue;
-        const r = res.get(p.id) || { blocks: [], unscheduled: p.estimatedDuration - p.doneMinutes };
+        const r = res.get(p.id) ||
+          { blocks: [], unscheduled: p.estimatedDuration - p.doneMinutes };
         t.blocks = [...p._kept, ...r.blocks];
         t.unscheduled = r.unscheduled || 0;
         t.updatedAt = Date.now();
       }
     });
-    return planIn.map(p => ({ id: p.id, unscheduled: (res.get(p.id) || {}).unscheduled || 0 }));
+    return planIn.map(p => {
+      const r = res.get(p.id) || { blocks: [], unscheduled: p.estimatedDuration };
+      return { id: p.id, scheduled: r.blocks.length, unscheduled: r.unscheduled || 0 };
+    });
   }
 
   /* like busySegments but drops PENDING blocks of target tasks (they are

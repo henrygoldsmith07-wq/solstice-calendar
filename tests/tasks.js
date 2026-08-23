@@ -71,10 +71,10 @@ eq(Scheduler.windowsFor({ preferredTimes: [{ f: 540, t: 600 }] }, { start: 480, 
 
 {
   // biology-revision example: 120m, split 30..45 → 45+45+30
-  const res = Scheduler.schedule(
+  const res = Scheduler.buildPlan(
     [mkTask({ id: 'bio', title: 'Biology revision', deadline: D(4), estimatedDuration: 120,
       minimumBlock: 30, maximumBlock: 45, energyLevel: 'low' })],
-    [], { today: TODAY });
+    [], { today: TODAY, days: [TODAY, D(1), D(2), D(3), D(4)] });
   const r = res.get('bio');
   eq(r.unscheduled, 0, 'bio: fully scheduled');
   eq(r.blocks.map(b => b.end - b.start), [45, 45, 30], 'bio: 120m splits 45/45/30 under maxBlock');
@@ -83,18 +83,18 @@ eq(Scheduler.windowsFor({ preferredTimes: [{ f: 540, t: 600 }] }, { start: 480, 
 
 {
   // busy avoidance: event occupies the whole first evening
-  const res = Scheduler.schedule(
+  const res = Scheduler.buildPlan(
     [mkTask({ id: 'a', estimatedDuration: 60, minimumBlock: 60, energyLevel: 'low', deadline: D(2) })],
-    [{ date: TODAY, s: 1020, e: 1260 }], { today: TODAY });
+    [{ date: TODAY, s: 1020, e: 1260 }], { today: TODAY, days: [TODAY, D(1), D(2)] });
   const r = res.get('a');
   ok(r.blocks[0].date === D(1), 'busy first evening → block lands next day');
 }
 
 {
   // non-splittable 90m task needs one contiguous slot
-  const res = Scheduler.schedule(
+  const res = Scheduler.buildPlan(
     [mkTask({ id: 'ns', estimatedDuration: 90, splittable: false, minimumBlock: 90 })],
-    [], { today: TODAY });
+    [], { today: TODAY, days: [TODAY, D(1), D(2), D(3), D(4)] });
   const r = res.get('ns');
   eq(r.blocks.length, 1, 'non-splittable → exactly one block');
   eq(r.blocks[0].end - r.blocks[0].start, 90, 'non-splittable keeps full duration');
@@ -102,17 +102,17 @@ eq(Scheduler.windowsFor({ preferredTimes: [{ f: 540, t: 600 }] }, { start: 480, 
 
 {
   // impossible before deadline → unscheduled remainder reported
-  const res = Scheduler.schedule(
+  const res = Scheduler.buildPlan(
     [mkTask({ id: 'imp', estimatedDuration: 600, deadline: TODAY, minimumBlock: 300 })],
-    [], { today: TODAY, dayWindow: { start: 18 * 60, end: 21 * 60 } });
+    [], { today: TODAY, days: [TODAY], dayWindow: { start: 18 * 60, end: 21 * 60 } });
   eq(res.get('imp').unscheduled > 0, true, 'overflow flagged when window too small');
 }
 
 {
   // earliestStart gates placement
-  const res = Scheduler.schedule(
+  const res = Scheduler.buildPlan(
     [mkTask({ id: 'es', estimatedDuration: 30, earliestStart: D(3), deadline: D(9) })],
-    [], { today: TODAY });
+    [], { today: TODAY, days: [TODAY, D(1), D(2), D(3), D(4)] });
   eq(res.get('es').blocks[0].date, D(3), 'earliestStart respected');
 }
 
@@ -120,7 +120,7 @@ eq(Scheduler.windowsFor({ preferredTimes: [{ f: 540, t: 600 }] }, { start: 480, 
   // dependency: dependent may not start before dependency's last block day
   const dep = mkTask({ id: 'dep', estimatedDuration: 30, deadline: D(5) });
   const dependent = mkTask({ id: 'dnt', estimatedDuration: 30, dependencies: ['dep'] });
-  const res = Scheduler.schedule([dependent, dep], [], { today: TODAY });
+  const res = Scheduler.buildPlan([dependent, dep], [], { today: TODAY, days: [TODAY, D(1), D(2), D(3), D(4)] });
   const depLast = res.get('dep').blocks[0].date;
   ok(res.get('dnt').blocks[0].date > depLast, 'dependent starts after dependency block');
 }
@@ -129,17 +129,64 @@ eq(Scheduler.windowsFor({ preferredTimes: [{ f: 540, t: 600 }] }, { start: 480, 
   // priority breaks ties on equal deadlines: high claims today, low is displaced
   const hi = mkTask({ id: 'hi', title: 'hi', estimatedDuration: 960, deadline: D(1), priority: 'high', minimumBlock: 60 });
   const lo = mkTask({ id: 'lo', title: 'lo', estimatedDuration: 60, deadline: D(1), priority: 'low' });
-  const res = Scheduler.schedule([lo, hi], [], { today: TODAY, dayWindow: { start: 480, end: 1290 } });
+  const res = Scheduler.buildPlan([lo, hi], [], { today: TODAY,
+    days: [TODAY, D(1), D(2)], dayWindow: { start: 480, end: 1290 } });
   const loR = res.get('lo');
   ok(loR.unscheduled > 0 || loR.blocks[0].date !== TODAY,
     'low-priority displaced off the first day by high-priority');
 }
 
+/* ---------------- engine v2: tiers, caps, breaks, balancing ---------------- */
+
+{
+  // workload balancing: second task avoids a crowded day when slack exists
+  const big = mkTask({ id: 'big', estimatedDuration: 600, minimumBlock: 60 }); // fills today first
+  const small = mkTask({ id: 'small', estimatedDuration: 60, minimumBlock: 60 });
+  const res = Scheduler.buildPlan([big, small], [], { today: TODAY, days: [TODAY, D(1)] });
+  eq(res.get('small').blocks[0].date, D(1), 'balancing: small task lands on the lighter day');
+}
+{
+  // breaks: two back-to-back chunks crossing breakAfter get a rest gap
+  const t = mkTask({ id: 'brk', estimatedDuration: 150, minimumBlock: 50, maximumBlock: 50 });
+  const res = Scheduler.buildPlan([t], [], { today: TODAY,
+    days: [TODAY], caps: { dailyCap: Infinity, breakAfter: 100, breakMin: 15 } });
+  const b = res.get('brk').blocks;
+  eq(b.map(x => x.end - x.start), [50, 50, 50], 'breaks: three 50m chunks');
+  ok(b[2].start - b[1].end >= 15, 'breaks: rest inserted before third chunk');
+}
+{
+  // daily cap stops placement once reached
+  const res = Scheduler.buildPlan(
+    [mkTask({ id: 'cap', estimatedDuration: 300, minimumBlock: 60 })],
+    [], { today: TODAY, days: [TODAY, D(1)], caps: { dailyCap: 120 } });
+  const r = res.get('cap');
+  eq(r.blocks.reduce((n, b) => n + (b.date === TODAY ? b.end - b.start : 0), 0) <= 120,
+    true, 'daily cap respected on first day');
+  eq(r.unscheduled, 60, 'cap overflow: 240/300 fits across two capped days, 60 remains');
+}
+{
+  // protected tier may extend past the requested scope to its deadline
+  const res = Scheduler.buildPlan(
+    [mkTask({ id: 'prot', flexibility: 'protected', estimatedDuration: 60, minimumBlock: 60, deadline: D(9) })],
+    [], { today: TODAY, days: [TODAY] });
+  eq(res.get('prot').unscheduled, 0, 'protected: guaranteed within deadline despite scope');
+}
+{
+  // pressure ordering: urgent movable beats distant-deadline work for scarce capacity
+  const urgent = mkTask({ id: 'urgent', estimatedDuration: 60, deadline: TOMORROW(), minimumBlock: 60 });
+  const calm = mkTask({ id: 'calm', estimatedDuration: 600, deadline: D(30), minimumBlock: 60 });
+  const res = Scheduler.buildPlan([calm, urgent], [],
+    { today: TODAY, days: [TODAY], caps: { dailyCap: 90 } });
+  eq(res.get('urgent').blocks.length, 1, 'pressure: urgent task wins the only slot');
+  ok(res.get('calm').unscheduled >= 510, 'pressure: calm task deferred');
+  function TOMORROW() { return U.addDays(TODAY, 1); }
+}
+
 {
   // determinism
   const t = [mkTask({ id: 'x1', estimatedDuration: 50 }), mkTask({ id: 'x2', estimatedDuration: 80, deadline: D(1) })];
-  const a = JSON.stringify([...Scheduler.schedule(t, [], { today: TODAY }).entries()]);
-  const b = JSON.stringify([...Scheduler.schedule(t, [], { today: TODAY }).entries()]);
+  const a = JSON.stringify([...Scheduler.buildPlan(t, [], { today: TODAY, days: [TODAY, D(1), D(2), D(3), D(4)] }).entries()]);
+  const b = JSON.stringify([...Scheduler.buildPlan(t, [], { today: TODAY, days: [TODAY, D(1), D(2), D(3), D(4)] }).entries()]);
   eq(a, b, 'same inputs → identical plans');
 }
 

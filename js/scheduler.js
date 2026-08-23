@@ -1,33 +1,41 @@
 'use strict';
 /* ------------------------------------------------------------------ *
- * Scheduler — turns unscheduled tasks into concrete calendar blocks.
+ * Scheduler — Solstice's planning engine.
  *
- * Pure functions, deterministic output (same inputs → same blocks).
+ * Pipeline (per plan):
+ *   fixed events ──► available windows per day
+ *   deadlines    ──► candidate days per task (bounded, dep-gated)
+ *   demand       ──► owed minutes ÷ days until deadline (urgency)
+ *   priority     ──► tie-break within equal pressure
+ *   flexibility  ──► protected tier placed before movable
+ *   workload     ──► least-loaded feasible day wins (spreads work)
+ *   preferences  ──► preferred hours / energy windows inside the day
+ *   duration     ──► split into minimumBlock..maximumBlock chunks
+ *   breaks       ──► rest inserted before a work run exceeds breakAfter
+ *   output       ──► placements + unscheduled remainder
  *
- * Pipeline:  tasks (+ busy segments from events/holidays/other blocks)
- *            → free-window search per day
- *            → greedy earliest-fit placement, EDF ordering
- *            → pending blocks per task (+ leftover minutes if impossible)
+ * Flexibility tiers:
+ *   protected — placed first; future blocks survive replans
+ *               (workout, revision, deep work)
+ *   movable   — regenerated every plan around everything else
+ *               (homework, reading, admin, shopping)
+ * "Fixed" things (school, appointments, flights, exams) are calendar
+ * events and enter only as busy segments.
  *
- * Block legality: every block satisfies
- *   minimumBlock ≤ length ≤ maximumBlock (the final remainder of a
- *   task may fall below minimumBlock only when nothing else fits),
- *   stays inside one allowed window, and never overlaps busy time.
+ * Pure + deterministic: same inputs → same plan.
  * ------------------------------------------------------------------ */
 const Scheduler = (() => {
 
   const PRIORITY_W = { high: 0, med: 1, low: 2 };
+  const FLEX_W = { protected: 0, movable: 1 };
 
   const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
-  /* ---------- interval helpers (arrays of [start,end], minutes) ---------- */
+  /* ---------------- interval helpers ([start,end] minutes) ---------------- */
 
   function normalizeWindows(list) {
     const out = [];
-    for (const [f, t] of list) {
-      if (!(t > f)) continue;
-      out.push([f, t]);
-    }
+    for (const [f, t] of list) if (t > f) out.push([f, t]);
     out.sort((a, b) => a[0] - b[0]);
     const merged = [];
     for (const w of out) {
@@ -38,19 +46,24 @@ const Scheduler = (() => {
     return merged;
   }
 
-  function subtractOne(windows, seg) {
-    const out = [];
-    for (const [f, t] of windows) {
-      if (seg.e <= f || seg.s >= t) { out.push([f, t]); continue; }
-      if (seg.s > f) out.push([f, seg.s]);
-      if (seg.e < t) out.push([seg.e, t]);
+  function subtractWindows(windows, segs) {
+    let cur = windows.map(w => [...w]);
+    const sorted = [...segs].sort((a, b) => a.s - b.s);
+    for (const seg of sorted) {
+      const next = [];
+      for (const [f, t] of cur) {
+        if (seg.e <= f || seg.s >= t) { next.push([f, t]); continue; }
+        if (seg.s > f) next.push([f, Math.min(t, seg.s)]);
+        if (seg.e < t) next.push([Math.max(f, seg.e), t]);
+      }
+      cur = next;
     }
-    return out;
+    return cur.filter(([f, t]) => t > f);
   }
 
   const clampWin = (w, lo, hi) => [Math.max(lo, w[0]), Math.min(hi, w[1])];
 
-  /* Allowed windows for a task on any day, given the user's day window. */
+  /* Allowed clock windows for a task on any day. */
   function windowsFor(task, dayWindow) {
     const base = [dayWindow.start, dayWindow.end];
     if (Array.isArray(task.preferredTimes) && task.preferredTimes.length) {
@@ -63,138 +76,190 @@ const Scheduler = (() => {
     }
   }
 
-  /* Free windows on one date: allowed windows minus busy segments. */
-  function freeOn(date, allowed, busyByDate) {
-    let wins = allowed;
-    for (const seg of busyByDate.get(date) || []) wins = subtractOne(wins, seg);
-    return wins.filter(([f, t]) => t > f);
-  }
-
-  /* ---------- ordering ---------- */
-
-  /* Dependencies first (cycle-tolerant: break ties deterministically),
-     then earliest deadline, then priority, then id. */
+  /* Dependency-first traversal (cycles fall back to caller's order). */
   function orderTasks(tasks) {
     const byId = new Map(tasks.map(t => [t.id, t]));
-    const state = new Map(); // id: 0 unvisited | 1 visiting | 2 done
+    const state = new Map();
     const out = [];
-    const rank = t => [
-      t.deadline || '9999-12-31',
-      PRIORITY_W[t.priority] ?? 1,
-      String(t.id)
-    ];
-    const visit = (t, path) => {
+    const visit = t => {
       const st = state.get(t.id);
-      if (st === 2) return;
-      if (st === 1) return; // dependency cycle: drop back to flat ordering
+      if (st) return;
       state.set(t.id, 1);
       for (const d of t.dependencies || []) {
         const dep = byId.get(d);
-        if (dep && !path.has(dep.id)) visit(dep, new Set([...path, t.id]));
+        if (dep && !state.get(dep.id)) visit(dep);
       }
       state.set(t.id, 2);
       out.push(t);
     };
-    for (const t of [...tasks].sort((a, b) => cmpRank(rank(a), rank(b)))) visit(t, new Set());
+    tasks.forEach(visit);
     return out;
-
-    function cmpRank(a, b) {
-      for (let i = 0; i < a.length; i++) {
-        if (a[i] < b[i]) return -1;
-        if (a[i] > b[i]) return 1;
-      }
-      return 0;
-    }
   }
 
-  /* Dependency gate: dependents may start the day after their last
-     scheduled dependency block (or after the dependency's deadline). */
-  function depGate(task, placedById, byId) {
-    let gate = null;
-    for (const d of task.dependencies || []) {
-      const dep = byId.get(d);
-      if (!dep) continue;
-      const res = placedById.get(d);
-      let latest = null;
-      if (res && res.blocks.length) latest = res.blocks[res.blocks.length - 1].date;
-      else if (dep.deadline) latest = dep.deadline;
-      if (latest && (!gate || latest > gate)) gate = latest;
-    }
-    return gate;
-  }
+  /* ---------------- planner ---------------- */
 
-  /* ---------- core placement ---------- */
-
-  function scheduleOne(task, ctx) {
-    const {
-      busyByDate, today, horizonDays, dayWindow, holidays
-    } = ctx;
-    const minB = Math.max(5, task.minimumBlock || 25);
-    const maxB = Math.max(minB, task.maximumBlock || task.estimatedDuration || minB);
-    const splittable = task.splittable !== false;
-    const allowed = windowsFor(task, dayWindow);
-
-    let remaining = Math.max(0, (task.estimatedDuration || 0) - (task.doneMinutes || 0));
-    const blocks = [];
-    if (!remaining) return { blocks, unscheduled: 0 };
-
-    const startDay = task.earliestStart && task.earliestStart > today ? task.earliestStart : today;
-    const gate = depGate(task, ctx.placedById, ctx.byId);
-    // dependents start the DAY AFTER their dependency's last block
-    const firstDay = gate && gate >= startDay ? U.addDays(gate, 1) : startDay;
-    const lastDay = task.deadline && task.deadline <= U.addDays(today, horizonDays)
-      ? task.deadline
-      : U.addDays(today, horizonDays);
-
-    for (let day = firstDay; cmpStr(day, lastDay) <= 0 && remaining > 0; day = U.addDays(day, 1)) {
-      if (holidays && holidays.has(day)) continue;
-      const frees = freeOn(day, allowed, busyByDate);
-      for (let wi = 0; wi < frees.length && remaining > 0; wi++) {
-        let [f, tEnd] = frees[wi];
-        while (remaining > 0 && tEnd - f >= Math.min(minB, remaining)) {
-          let len = Math.min(remaining, maxB, tEnd - f);
-          if (len < Math.min(remaining, minB)) break; // crumb window: not worth a block here
-          if (!splittable) len = Math.min(remaining, tEnd - f);
-          blocks.push({ date: day, start: f, end: f + len });
-          busyByDate.set(day, [...(busyByDate.get(day) || []), { s: f, e: f + len }]);
-          remaining -= len;
-          f += len;
-        }
-        if (remaining <= 0) break;
-      }
-    }
-    return { blocks, unscheduled: remaining };
-  }
-
-  /* ---------- entry point ----------
-     tasks: normalized task models (auto-schedule candidates selected by caller)
-     busy:  [{date, s, e}] precomputed segments from events/other blocks
-     opts:  { today, horizonDays?, dayWindow?, holidays?:Set<'YYYY-MM-DD'> } */
-  function schedule(tasks, busy, opts = {}) {
+  /* tasks : normalized models (+ optional doneMinutes override)
+     busy  : [{date,s,e}] fixed segments (events/holidays/kept blocks)
+     opts  : { today, days:[ymd,...], dayWindow:{start,end},
+               holidays?:Set<ymd>, caps?:{dailyCap,breakAfter,breakMin} }
+     returns Map<id, { blocks:[{date,start,end}], unscheduled:Number }> */
+  function buildPlan(tasksIn, busy, opts) {
     const today = opts.today;
-    const ctx = {
-      busyByDate: (() => {
-        const m = new Map();
-        for (const b of busy) m.set(b.date, [...(m.get(b.date) || []), { s: b.s, e: b.e }]);
-        return m;
-      })(),
-      today,
-      horizonDays: opts.horizonDays ?? 90,
-      dayWindow: opts.dayWindow || { start: 8 * 60, end: 21 * 60 },
-      holidays: opts.holidays || null,
-      placedById: new Map(),
-      byId: new Map(tasks.map(t => [t.id, t]))
+    const scopeDays = opts.days;
+    const dayWindow = opts.dayWindow || { start: 8 * 60, end: 21 * 60 };
+    const caps = {
+      dailyCap: (opts.caps && opts.caps.dailyCap) || Infinity,
+      breakAfter: (opts.caps && opts.caps.breakAfter) || Infinity,
+      breakMin: (opts.caps && opts.caps.breakMin) || 0
     };
-    const out = new Map();
-    for (const t of orderTasks(tasks)) {
-      const res = scheduleOne(t, ctx);
-      ctx.placedById.set(t.id, res);
-      out.set(t.id, res);
+    const holidays = opts.holidays || null;
+
+    // ---- mutable plan state -----------------------------------------
+    const busyByDate = new Map();
+    for (const b of busy) busyByDate.set(b.date, [...(busyByDate.get(b.date) || []), { s: b.s, e: b.e }]);
+    const oursByDate = new Map();          // segments placed by this plan
+    const load = new Map();                // planned task-minutes per day
+    const streak = new Map();              // continuous work run per day
+    const placements = new Map();
+
+    const committedLoad = d =>
+      (busyByDate.get(d) || []).reduce((n, s) => n + (s.e - s.s), 0) + (load.get(d) || 0);
+
+    function allowedDaysFor(t) {
+      const gate = depGate(t);
+      const startDay = t.earliestStart && t.earliestStart > today ? t.earliestStart : today;
+      let first = startDay;
+      if (gate && gate >= startDay) first = U.addDays(gate, 1); // day after last dep block
+      const inScope = scopeDays.filter(d => cmpStr(d, first) >= 0);
+      const extra = [];
+      if (t.flexibility === 'protected' && t.deadline &&
+          cmpStr(t.deadline, scopeDays[scopeDays.length - 1]) > 0) {
+        for (let d = U.addDays(scopeDays[scopeDays.length - 1], 1);
+             cmpStr(d, t.deadline) <= 0 && extra.length < 14; d = U.addDays(d, 1)) extra.push(d);
+      }
+      return [...inScope, ...extra].filter(d => !t.deadline || cmpStr(d, t.deadline) <= 0);
     }
-    return out;
+
+    function depGate(t) {
+      let gate = null;
+      for (const d of t.dependencies || []) {
+        const r = placements.get(d);
+        if (r && r.blocks.length) {
+          const last = r.blocks[r.blocks.length - 1].date;
+          if (!gate || cmpStr(last, gate) > 0) gate = last;
+        }
+      }
+      return gate;
+    }
+
+    function demandOf(t) {
+      const owed = Math.max(0, (t.estimatedDuration || 0) - (t.doneMinutes || 0));
+      if (!owed) return 0;
+      const daysLeft = t.deadline ? Math.max(1, U.diffDays(today, t.deadline)) : 30;
+      return owed / daysLeft;
+    }
+
+    // ---- ordering: dependencies first, then pressure/flex/priority ---
+    const ranked = [...tasksIn].sort((a, b) =>
+      demandOf(b) - demandOf(a) ||
+      (FLEX_W[a.flexibility] ?? 1) - (FLEX_W[b.flexibility] ?? 1) ||
+      (PRIORITY_W[a.priority] ?? 1) - (PRIORITY_W[b.priority] ?? 1) ||
+      cmpStr(a.deadline || '9999-12-31', b.deadline || '9999-12-31') ||
+      cmpStr(String(a.id), String(b.id)));
+    const ordered = orderTasks(ranked);
+
+    // ---- place each task ---------------------------------------------
+    for (const t of ordered) {
+      if (t.schedulingMode === 'manual' || t.completed) continue;
+      const owed0 = Math.max(0, (t.estimatedDuration || 0) - (t.doneMinutes || 0));
+      const res = { blocks: [], unscheduled: owed0 };
+      if (owed0 > 0) {
+        const minB = Math.max(5, t.minimumBlock || 25);
+        const maxB = Math.max(minB, t.maximumBlock || t.estimatedDuration || minB);
+        const splittable = t.splittable !== false;
+        const allowed = windowsFor(t, dayWindow);
+
+        const cand = allowedDaysFor(t).filter(d => {
+          if (holidays && holidays.has(d)) return false;
+          const frees = subtractWindows(allowed, busyByDate.get(d) || []);
+          if (!frees.length) return false;
+          const room = frees.reduce((n, [f, t2]) => n + (t2 - f), 0);
+          return room >= Math.min(minB, res.unscheduled);
+        }).sort((d1, d2) =>
+          (committedLoad(d1) + (load.get(d1) || 0)) -
+          (committedLoad(d2) + (load.get(d2) || 0)) ||
+          cmpStr(d1, d2));
+
+        for (const day of cand) {
+          if (res.unscheduled <= 0) break;
+          if (caps.dailyCap !== Infinity &&
+              committedLoad(day) + (load.get(day) || 0) >= caps.dailyCap) continue;
+          const placed = placeOnDay(t, day, allowed, {
+            owed: res.unscheduled, minB, maxB, splittable
+          });
+          if (placed.length) {
+            res.blocks.push(...placed);
+            res.unscheduled -= placed.reduce((n, b) => n + (b.end - b.start), 0);
+          }
+        }
+      }
+      placements.set(t.id, res);
+    }
+    return placements;
+
+    /* Place as much of the remaining owed time on one day as legal.
+       Returns the blocks placed (possibly none). */
+    function placeOnDay(t, day, allowed, lim) {
+      let owed = lim.owed;
+      const { minB, maxB, splittable } = lim;
+      const capLeft = caps.dailyCap === Infinity ? Infinity :
+        caps.dailyCap - committedLoad(day) - (load.get(day) || 0);
+      if (capLeft <= 0) return [];
+
+      const placed = [];
+      let streakHere = streak.get(day) || 0;
+
+      for (let round = 0; round < 3 && owed > 0; round++) {
+        const busyHere = [...(busyByDate.get(day) || []), ...(oursByDate.get(day) || [])];
+        const frees = subtractWindows(allowed, busyHere);
+
+        for (const [f0, wEnd] of frees) {
+          let cur = f0;
+          while (owed > 0 && wEnd - cur >= Math.min(minB, owed)) {
+            let len = Math.min(owed, maxB, wEnd - cur);
+            if (!splittable) len = Math.min(owed, wEnd - cur);
+            const roomCap = capLeft === Infinity ? Infinity : capLeft - placed.reduce((n, b) => n + (b.end - b.start), 0);
+            if (splittable) {
+              len = Math.min(len, roomCap);
+              if (len < Math.min(owed, minB)) { cur = wEnd; break; } // day full by policy
+            } else if (roomCap < owed) break;                        // can't fit whole task under cap
+            if (len < Math.min(owed, minB)) break;
+
+            let gapNeed = 0;
+            if (streakHere > 0 && streakHere + len > caps.breakAfter) gapNeed = caps.breakMin;
+            const st = cur + gapNeed;
+            if (st + len > wEnd) break;
+
+            placed.push({ date: day, start: st, end: st + len });
+            oursByDate.set(day, [...(oursByDate.get(day) || []), { s: st, e: st + len }]);
+            load.set(day, (load.get(day) || 0) + len);
+            owed -= len;
+            streakHere = gapNeed ? len : streakHere + len;
+            cur = st + len;
+            if (!splittable) break;
+          }
+          if (owed <= 0) break;
+        }
+        if (owed <= 0) break;
+        if (!frees.length) break;
+        // a break may have been inserted → recompute intervals once more
+      }
+      streak.set(day, streakHere);
+      return placed;
+    }
   }
 
-  return { schedule, windowsFor, orderTasks, freeOn };
+  return { buildPlan, windowsFor, orderTasks };
 })();
 
 if (typeof globalThis !== 'undefined') globalThis.Scheduler = Scheduler;

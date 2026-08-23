@@ -47,20 +47,30 @@ const TaskUI = (() => {
     const sec = U.el('div', { class: 'sb-section', id: 'tasks-panel' },
       U.el('div', { class: 'sb-section-head' },
         U.el('span', null, 'Tasks'),
-        U.el('button', { class: 'icon-btn', id: 'btn-sched-all', title: 'Auto-schedule all tasks' }, iconSvgSync('repeat')),
         U.el('button', { class: 'icon-btn', id: 'btn-add-task', title: 'New task' }, '+')),
+      U.el('div', { class: 'plan-row' },
+        U.el('button', { class: 'btn plan-btn', id: 'btn-plan-day', title: 'Fill today with the most pressing work (P)' }, 'Plan my day'),
+        U.el('button', { class: 'btn plan-btn', id: 'btn-plan-week', title: 'Spread tasks across the next 7 days (Shift+P)' }, 'Plan my week')),
       U.el('div', { id: 'task-list' }));
     const up = U.$('#upcoming');
     if (up && up.closest('.sb-section')) up.closest('.sb-section').before(sec);
     else calSection.after(sec);
     $('#btn-add-task').addEventListener('click', () => openTaskModal());
-    $('#btn-sched-all').addEventListener('click', () => {
-      const res = Store.scheduleTasks(null);
-      const over = res.filter(r => r.unscheduled > 0).length;
-      toast(over ? `Scheduled · ${over} task${over > 1 ? 's' : ''} didn't fit` : 'All tasks scheduled',
-        { label: 'Undo', onClick: () => Store.undo() });
-    });
+    $('#btn-plan-day').addEventListener('click', () => runPlan('day'));
+    $('#btn-plan-week').addEventListener('click', () => runPlan('week'));
     render();
+  }
+
+  function runPlan(scope) {
+    const res = Store.scheduleTasks(null, { scope });
+    if (!res.length) { UI.toast('Nothing to plan — no open auto-scheduled tasks'); return; }
+    const blocks = res.reduce((n, r) => n + r.scheduled, 0);
+    const over = res.filter(r => r.unscheduled > 0);
+    let msg = scope === 'day'
+      ? `Day planned · ${blocks} block${blocks === 1 ? '' : 's'}`
+      : `Week planned · ${blocks} block${blocks === 1 ? '' : 's'}`;
+    if (over.length) msg += ` · ${over.length} didn't fully fit`;
+    UI.toast(msg, { label: 'Undo', onClick: () => Store.undo() });
   }
 
   /* tiny inline svg so this module doesn't depend on ui.js internals */
@@ -94,7 +104,7 @@ const TaskUI = (() => {
       check.addEventListener('click', e => {
         e.stopPropagation();
         Store.setTaskCompleted(t.id, true);
-        toast(`“${t.title}” done`, { label: 'Undo', onClick: () => Store.undo() });
+        UI.toast(`“${t.title}” done`, { label: 'Undo', onClick: () => Store.undo() });
       });
       const main = U.el('div', { class: 'tsk-main' },
         U.el('div', { class: 'tsk-title' }, t.title),
@@ -103,9 +113,10 @@ const TaskUI = (() => {
             t.project ? '@' + t.project : '',
             dueLabel(t),
             schedLabel(t),
-            t.schedulingMode === 'manual' ? 'manual' : ''
+            t.schedulingMode === 'manual' ? 'manual'
+              : (t.flexibility === 'protected' ? '🔒 protected' : '⇄ movable')
           ].filter(Boolean).join(' · ')));
-      const act = U.el('button', { class: 'tsk-sched icon-btn', title: '(Re)schedule' }, iconSvgSync('repeat'));
+      const act = U.el('button', { class: 'tsk-sched icon-btn', title: '(Re)plan this task' }, iconSvgSync('repeat'));
       act.addEventListener('click', e => {
         e.stopPropagation();
         Store.scheduleTasks([t.id], { fresh: true });
@@ -176,9 +187,13 @@ const TaskUI = (() => {
     const energySel = U.el('select');
     [['high', 'Fresh / focused'], ['medium', 'Normal'], ['low', 'Low energy']].forEach(([v, l]) => energySel.append(U.el('option', { value: v }, l)));
     energySel.value = t ? t.energyLevel : 'medium';
-    const modeSel = U.el('select');
-    [['auto', 'Auto-schedule'], ['manual', 'Manual only']].forEach(([v, l]) => modeSel.append(U.el('option', { value: v }, l)));
-    modeSel.value = t ? t.schedulingMode : 'auto';
+    const schedSel = U.el('select');
+    [['protected', 'Auto · protected 🔒'], ['movable', 'Auto · movable ⇄'], ['manual', 'Manual only']]
+      .forEach(([v, l]) => schedSel.append(U.el('option', { value: v }, l)));
+    schedSel.value = t
+      ? (t.schedulingMode === 'manual' ? 'manual'
+        : (t.flexibility === 'protected' ? 'protected' : 'movable'))
+      : 'movable';
     const notesIn = U.el('textarea', { rows: 2 }, t ? (t.notes || '') : '');
 
     const depWrap = U.el('div', { class: 'field full' });
@@ -214,7 +229,7 @@ const TaskUI = (() => {
       U.el('div', { class: 'frow c3' },
         field('Earliest start', earliestIn),
         field('Preferred time', prefSel),
-        field('Scheduling', modeSel)),
+        field('Scheduling', schedSel)),
       U.el('div', { class: 'frow c3' },
         field('Split into blocks', U.el('label', { class: 'check-row' }, splitIn, '')),
         field('Minimum block', minIn),
@@ -228,7 +243,7 @@ const TaskUI = (() => {
         U.el('button', { class: 'btn danger-text' }, 'Delete')));
       foot.querySelector('.danger-text').addEventListener('click', () => {
         m.close(); Store.removeTask(t.id);
-        toast('Task deleted', { label: 'Undo', onClick: () => Store.undo() });
+        UI.toast('Task deleted', { label: 'Undo', onClick: () => Store.undo() });
       });
     }
     foot.append(
@@ -245,6 +260,7 @@ const TaskUI = (() => {
 
     function collect() {
       const pref = prefSel.value ? prefSel.value.split('-').map(Number) : null;
+      const mode = schedSel.value;
       return {
         title: titleIn.value.trim() || '(untitled task)',
         project: projIn.value.trim(),
@@ -257,7 +273,8 @@ const TaskUI = (() => {
         splittable: splitIn.checked,
         minimumBlock: parseInt(minIn.value, 10) || 25,
         maximumBlock: parseInt(maxIn.value, 10) || null,
-        schedulingMode: modeSel.value,
+        schedulingMode: mode === 'manual' ? 'manual' : 'auto',
+        flexibility: mode === 'protected' ? 'protected' : 'movable',
         dependencies: [...deps],
         notes: notesIn.value.trim()
       };
@@ -267,12 +284,13 @@ const TaskUI = (() => {
       m.close();
       if (t) {
         Store.updateTask(t.id, f);
-        if (f.schedulingMode === 'auto') Store.scheduleTasks([t.id]);
-        toast('Task saved');
+        if (f.schedulingMode === 'auto') Store.scheduleTasks([t.id], { scope: 'week' });
+        UI.toast('Task saved');
       } else {
         const nt = Store.addTask(f);
-        if (nt.schedulingMode === 'auto') Store.scheduleTasks([nt.id]);
-        toast(`Task added${nt.blocks.length ? ` · ${nt.blocks.length} block${nt.blocks.length > 1 ? 's' : ''}` : ''}`, {
+        let n = 0;
+        if (nt.schedulingMode === 'auto') { Store.scheduleTasks([nt.id], { scope: 'week' }); n = (Store.findTask(nt.id).blocks || []).length; }
+        UI.toast(`Task added${n ? ` · ${n} block${n > 1 ? 's' : ''}` : ''}`, {
           label: 'Edit', onClick: () => openTaskModal({ task: Store.findTask(nt.id) })
         });
       }
@@ -350,7 +368,8 @@ const TaskUI = (() => {
 
   render(); // initial paint if DOM already ready (module loads before boot)
 
-  return { init, render, openTaskModal, openBlockPopover };
+  return { init, render, openTaskModal, openBlockPopover, runPlan };
 })();
 
 if (typeof globalThis !== 'undefined') globalThis.TaskUI = TaskUI;
+

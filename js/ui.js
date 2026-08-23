@@ -603,6 +603,23 @@ const UI = (() => {
     const aiWrap = U.el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end' },
       aiModelSel, aiKeyIn);
 
+    /* planning engine */
+    const numIn = (key, minV, maxV, step) => {
+      const el = U.el('input', { type: 'number', min: minV, max: maxV, step: step || 5,
+        value: Store.settings()[key], style: 'width:74px' });
+      el.addEventListener('change', () => {
+        const v = parseInt(el.value, 10);
+        if (Number.isFinite(v) && v >= minV) { Store.setSetting(key, v); toast('Planning setting saved'); }
+        else el.value = Store.settings()[key];
+      });
+      return el;
+    };
+    const capIn = numIn('dailyCapMinutes', 0, 960, 15);   // 0 = unlimited
+    const breakAfterIn = numIn('breakAfterMinutes', 15, 480, 15);
+    const breakLenIn = numIn('breakMinutes', 5, 60, 5);
+    const planWrap = U.el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end' },
+      capIn, breakAfterIn, breakLenIn);
+
     const actions = U.el('div', { class: 'set-actions' },
       U.el('button', { class: 'btn' }, 'Export .ics'),
       U.el('button', { class: 'btn' }, 'Export backup (JSON)'),
@@ -659,6 +676,8 @@ const UI = (() => {
       row('US holidays', U.el('label', { class: 'check-row' }, hol, '')),
       row('Reminders', notifBtn, 'Show a desktop notification'),
       row('✨ AI quick-add', aiWrap, 'OpenRouter key — stored only in this browser; falls back to offline parsing'),
+      row('Planning: cap / break after / break', planWrap,
+        'Minutes per day · rest threshold · rest length (0 cap = unlimited)'),
       actions);
 
     const content = U.el('div', null,
@@ -672,6 +691,7 @@ const UI = (() => {
 
   const SHORTCUTS = [
     ['N', 'New event'], ['Q', 'Quick add (focus)'], ['/', 'Search'], ['T', 'Go to today'],
+    ['P', 'Plan my day'], ['Shift+P', 'Plan my week'],
     ['D / 1', 'Day view'], ['W / 2', 'Week view'], ['M / 3', 'Month view'], ['Y / 4', 'Year view'], ['A / 5', 'Agenda view'],
     ['← / →', 'Previous / next period'], ['↑ / ↓', 'Back / forward one day'], ['J / K', 'Same as ← / →'],
     ['Ctrl+Z', 'Undo'], ['Ctrl+Shift+Z', 'Redo'], ['+ / −', 'Zoom time grid'],

@@ -59,6 +59,12 @@ const App = (() => {
     return t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
   }
 
+  function planFromKey(scope) {
+    if (!globalThis.TaskUI) return;
+    TaskUI.runPlan(scope);
+    Views.goToday();
+  }
+
   function bindKeys() {
     document.addEventListener('keydown', e => {
       const mod = e.ctrlKey || e.metaKey;
@@ -109,6 +115,8 @@ const App = (() => {
         }
         case 'q': e.preventDefault(); U.$('#qa-input') && U.$('#qa-input').focus(); break;
         case '/': e.preventDefault(); U.$('#q-input') && U.$('#q-input').focus(); break;
+        case 'p': planFromKey('day'); break;
+        case 'P': planFromKey('week'); break;
         case '?': UI.openHelp(); break;
         case '+': case '=':
           Store.setSetting('hourH', U.clamp((Store.settings().hourH || 48) + 8, 28, 88)); break;
