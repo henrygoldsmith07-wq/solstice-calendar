@@ -1,8 +1,12 @@
 'use strict';
 /* ------------------------------------------------------------------ *
- * Store — data layer: localStorage persistence, calendars, events,
- * recurrence expansion, US holidays, snapshot-based undo/redo,
- * per-occurrence overrides for recurring events.
+ * Store — data layer: IndexedDB persistence (via js/idb.js), calendars,
+ * events, tasks, recurrence expansion, US holidays, snapshot undo/redo
+ * (with durable history in the `history` object store), per-occurrence
+ * overrides for recurring events, first-class task blocks.
+ *
+ * localStorage now holds ONLY tiny UI preferences (solstice.prefs) and
+ * AI provider keys (solstice.aikey.*).
  *
  * Event model:
  *   { id, uid, calId, title, location, notes,
@@ -17,10 +21,13 @@
  *     tz:      'Area/City' | unset,  // IANA zone; unset = floating local
  *     overrides: { 'YYYY-MM-DD': {date,start,end,title,...} }, // edited occurrences (keyed by slot)
  *     reminder: minutes|null }
+ *
+ * Persistence: the working set lives in memory; every transaction diffs
+ * it against the last-persisted snapshot and writes only deltas to the
+ * matching object stores inside one IndexedDB transaction. Coalesced +
+ * fire-and-forget with Store.flush() for tests.
  * ------------------------------------------------------------------ */
 const Store = (() => {
-
-  const LS_KEY = 'solstice.v1';
 
   const COLORS = [
     { n: 'Blue',    h: '#4263eb' }, { n: 'Teal',   h: '#0c8599' },
@@ -42,8 +49,12 @@ const Store = (() => {
     firstRunDone: false
   };
 
-  let db = null;           // { events, tasks, cals, settings }
-  let memOnly = false;     // localStorage unavailable — keep in memory
+  let db = null;               // { events, tasks, cals, settings }
+  let prefs = {};              // tiny UI prefs → localStorage solstice.prefs
+  let firedReminders = new Set();
+  let driver = null;           // IDB driver (idb | ls fallback)
+  let persistQueued = false;
+  let persistChain = Promise.resolve();
   const undoStack = [];
   const redoStack = [];
   const listeners = [];
@@ -64,26 +75,131 @@ const Store = (() => {
     return { events: [], tasks: [], cals, settings: { ...DEFAULT_SETTINGS } };
   }
 
-  function load() {
-    try {
-      const raw = localStorage.getItem(LS_KEY);
-      db = raw ? JSON.parse(raw) : seed();
-    } catch (e) { db = seed(); }
-    if (!Array.isArray(db.events) || !Array.isArray(db.cals)) db = seed();
+  /* ---- prefs (localStorage: tiny UI preferences only) ---- */
+
+  function loadPrefs() {
+    try { return JSON.parse(localStorage.getItem(IDB.PREFS_KEY) || '{}') || {}; }
+    catch (e) { return {}; }
+  }
+  function savePrefs() {
+    try { localStorage.setItem(IDB.PREFS_KEY, JSON.stringify(prefs)); } catch (e) { /* noop */ }
+  }
+
+  /* ---- hydration ---- */
+
+  async function init() {
+    driver = await IDB.init();
+    const [ev, tk, ca, st, sb, rm] = await Promise.all(
+      ['events', 'tasks', 'calendars', 'settings', 'scheduleBlocks', 'reminders']
+        .map(s => driver.getAll(s)));
+
+    const blocksByTask = new Map();
+    for (const b of sb) {
+      if (!blocksByTask.has(b.taskId)) blocksByTask.set(b.taskId, []);
+      blocksByTask.get(b.taskId).push(b);
+    }
+    db = {
+      events: ev.map(e => normalize(e)),
+      tasks: tk.map(row => {
+        const blocks = (blocksByTask.get(row.id) || [])
+          .sort((a, b) => a.i - b.i)
+          .map(b => ({ date: b.date, start: b.start, end: b.end, done: !!b.done }));
+        return { ...row, blocks };
+      }),
+      cals: ca.length ? ca : seed().cals,
+      settings: {}
+    };
+    for (const row of st) {
+      if (row.key === 'meta' || row.key === 'legacyImported') continue;
+      db.settings[row.key] = row.value;
+    }
+    prefs = loadPrefs();
+    db.settings = { ...DEFAULT_SETTINGS, ...db.settings, ...prefs };
+    if (!Array.isArray(db.events)) db.events = [];
     if (!Array.isArray(db.tasks)) db.tasks = [];
-    db.settings = { ...DEFAULT_SETTINGS, ...(db.settings || {}) };
-    save();
-    if (!db.settings.firstRunDone) {
-      db.settings.firstRunDone = true;
-      loadSample();
+    firedReminders = new Set(rm.map(r => r.id));
+
+    snapshotPersisted();
+    await persist(); // flush hydration-time writes (sample data etc.)
+    notify();
+  }
+
+  /* ---- diff-based delta writer ---- */
+
+  const PERSIST_STORES = [
+    ['events', 'id'], ['tasks', 'id'], ['calendars', 'id'],
+    ['settings', 'key'], ['reminders', 'id'],
+    ['scheduleBlocks', 'taskId|i'], ['history', 'seq']
+  ];
+
+  function rowsOf(store) {
+    switch (store) {
+      case 'events': return db.events;
+      case 'tasks': return db.tasks.map(({ blocks, ...rest }) => rest); // blocks live in scheduleBlocks
+      case 'calendars': return db.cals;
+      case 'reminders': return [...firedReminders].map(id => ({ id }));
+      case 'settings':
+        return Object.entries(db.settings)
+          .filter(([k]) => !IDB.UI_PREF_KEYS.includes(k))
+          .map(([key, value]) => ({ key, value }));
+      default: return [];
+    }
+  }
+  const rowKey = (store, row) => store === 'scheduleBlocks'
+    ? row.taskId + '|' + row.i : String(row[store === 'settings' ? 'key' : 'id']);
+
+  let persisted = new Map(PERSIST_STORES.map(([s]) => [s, new Map()]));
+  function snapshotPersisted() {
+    persisted = new Map();
+    for (const [s] of PERSIST_STORES) {
+      const m = new Map();
+      for (const r of s === 'history' ? [] : rowsOf(s)) m.set(rowKey(s, r), JSON.stringify(r));
+      persisted.set(s, m);
     }
   }
 
-  function save() {
-    if (memOnly) return;
-    try { localStorage.setItem(LS_KEY, JSON.stringify(db)); }
-    catch (e) { memOnly = true; }
+  const historyQueue = [];
+  let historySeq = 0;
+  let lastLabelValue = null;
+
+  async function persist(label) {
+    if (!driver) return;
+    const ops = [];
+    for (const [s] of PERSIST_STORES) {
+      if (s === 'history') continue;
+      const prev = persisted.get(s);
+      const rows = rowsOf(s);
+      const cur = new Map();
+      const puts = [], dels = [];
+      for (const r of rows) {
+        const k = rowKey(s, r), j = JSON.stringify(r);
+        cur.set(k, j);
+        if (prev.get(k) !== j) puts.push(JSON.parse(j));
+      }
+      for (const k of prev.keys()) if (!cur.has(k)) dels.push(k);
+      if (puts.length || dels.length) ops.push({ store: s, puts, dels });
+      persisted.set(s, cur);
+    }
+    if (label && historyQueue.length) {
+      ops.push({ store: 'history', puts: [...historyQueue] });
+      historyQueue.forEach(e => { persisted.get('history').set(String(e.seq), JSON.stringify(e)); });
+      historyQueue.length = 0;
+    }
+    if (ops.length) await driver.write(ops);
   }
+
+  function save(label) {
+    if (label) lastLabelValue = label;
+    if (label && driver) historyQueue.push({ seq: ++historySeq, ts: Date.now(), label, state: snap() });
+    if (persistQueued || !driver) return;
+    persistQueued = true;
+    persistChain = persistChain.then(async () => {
+      persistQueued = false;
+      try { await persist(lastLabelValue); lastLabelValue = null; }
+      catch (e) { console.error('persist failed', e); }
+    });
+  }
+  async function flush() { await persistChain; }
 
   /* ---------------- accessors ---------------- */
 
@@ -92,7 +208,22 @@ const Store = (() => {
   const findTask  = id => db.tasks.find(t => t.id === id);
   const cals      = () => db.cals;
   const settings  = () => db.settings;
-  const setSetting = (k, v) => { db.settings[k] = v; save(); notify(); };
+  const setSetting = (k, v) => {
+    if (IDB.UI_PREF_KEYS.includes(k)) {
+      prefs[k] = v; savePrefs(); db.settings[k] = v; // mirror for readers
+    } else {
+      db.settings[k] = v; save();
+    }
+    notify();
+  };
+
+  /* fired reminders (durable, in the reminders store) */
+  const getFired = () => firedReminders;
+  function markFired(id) {
+    if (firedReminders.has(id)) return;
+    firedReminders.add(id);
+    save();
+  }
   const findEvent = id => db.events.find(e => e.id === id);
   const calById   = id => (id === 'holidays') ? HOLIDAY_CAL : (id === 'tasks') ? TASKS_CAL : db.cals.find(c => c.id === id);
   const allCals   = () => [...db.cals, HOLIDAY_CAL, TASKS_CAL];
@@ -113,7 +244,7 @@ const Store = (() => {
     undoStack.push({ label, undoState, redoState: snap() });
     if (undoStack.length > 80) undoStack.shift();
     redoStack.length = 0;
-    save();
+    save(label);
     notify();
   }
   function undo() {
@@ -932,7 +1063,15 @@ const Store = (() => {
     });
   }
 
-  load();
+  /* async boot: hydrate from IndexedDB (or LS fallback), then first-run */
+  const ready = init().then(async () => {
+    if (!db.settings.firstRunDone) {
+      db.settings.firstRunDone = true;
+      loadSample();
+      await flush();
+    }
+    notify();
+  });
 
   return {
     COLORS, HOLIDAY_CAL,
@@ -947,7 +1086,8 @@ const Store = (() => {
     tasks, findTask, normalizeTask,
     addTask, updateTask, removeTask, setTaskCompleted,
     toggleTaskBlock, moveTaskBlock, removeTaskBlock, scheduleTasks,
-    computePlan, proposeSchedule, applyChanges, findConflicts, proposeNotFinished
+    computePlan, proposeSchedule, applyChanges, findConflicts, proposeNotFinished,
+    init, ready, flush, getFired, markFired
   };
 })();
 

@@ -1,4 +1,5 @@
 'use strict';
+require('fake-indexeddb/auto');
 /* Tasks & scheduler tests: node tests/tasks.js — no network.
    Covers the scheduling engine (splitting, windows, busy avoidance,
    deadlines, priorities, dependencies, determinism), store CRUD +
@@ -9,11 +10,16 @@ require('../js/util.js');
 require('../js/tz.js');
 require('../js/recurrence.js');
 require('../js/scheduler.js');
+require('../js/idb.js');
 require('../js/store.js');
 require('../js/nlp.js');
 require('../js/ai.js');
 const U = globalThis.U, Scheduler = globalThis.Scheduler, Store = globalThis.Store,
       NLP = globalThis.NLP, AI = globalThis.AI;
+
+(async () => {
+await Store.ready;
+
 
 let pass = 0, fail = 0;
 function deepEqual(a, b) {
@@ -411,3 +417,5 @@ sandbox();
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
+
+})();

@@ -22,13 +22,10 @@ const App = (() => {
 
   /* ---------------- reminders ---------------- */
 
-  const FIRED_KEY = 'solstice.fired';
-  let fired = new Set();
-  try { fired = new Set(JSON.parse(localStorage.getItem(FIRED_KEY) || '[]')); } catch (e) { /* ignore */ }
-
   function checkReminders() {
     const t = U.today();
     const occs = Store.expand(U.addDays(t, -1), U.addDays(t, 2), { all: true });
+    const fired = Store.getFired();
     const now = new Date();
     for (const o of occs) {
       if (o.reminder == null || o.start == null) continue;
@@ -38,7 +35,7 @@ const App = (() => {
       if (now < fireAt || now >= startDT) continue;
       const key = `${o.key}|${o.reminder}`;
       if (fired.has(key)) continue;
-      fired.add(key);
+      Store.markFired(key); // durable, in the reminders object store
       const when = `${U.fmtDayMed(o.date)} ${U.fmtTime(o.start)} · ${U.fmtDur(o.reminder)} reminder`;
       UI.toast(`⏰ ${o.title} — ${U.fmtTime(o.start)}`);
       if ('Notification' in window && Notification.permission === 'granted') {
@@ -48,8 +45,6 @@ const App = (() => {
         } catch (e) { /* some contexts disallow */ }
       }
     }
-    if (fired.size > 400) fired = new Set([...fired].slice(-200));
-    try { localStorage.setItem(FIRED_KEY, JSON.stringify([...fired])); } catch (e) { /* ignore */ }
   }
 
   /* ---------------- keyboard ---------------- */
@@ -194,7 +189,8 @@ const App = (() => {
 
   /* ---------------- boot ---------------- */
 
-  function boot() {
+  async function boot() {
+    await Store.ready;          // hydrate from IndexedDB (or LS fallback)
     applyTheme();
     U.set24(Store.settings().time24);
     UI.init();

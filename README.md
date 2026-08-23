@@ -99,9 +99,15 @@ on secure origins: desktop **notifications** for reminders and PWA install.
 **Local mode is the default and covers everything except optional AI
 quick-add.**
 
-- Events, tasks and settings persist to `localStorage` under `solstice.v1`
-  (and fired reminders under `solstice.fired`). Use *Settings → Export backup*
-  for a portable JSON file, or *Export .ics* to move to any other calendar app.
+- Events, tasks, calendars and schedule blocks persist to **IndexedDB**
+  (`solstice` database, `schemaVersion` 4) with real migrations — the
+  original localStorage format (v1) is imported automatically on first
+  run of the new version. Fired reminders live in their own store;
+  durable undo history is appended to a `history` store.
+- `localStorage` now holds only tiny UI preferences (`solstice.prefs`:
+  theme, time format…) and your optional AI provider keys.
+- Use *Settings → Export backup* for a portable JSON file, or
+  *Export .ics* to move to any other calendar app.
 - The scheduling engine, recurrence expansion, conflict detection,
   undo/redo, import/export — all run entirely in your browser.
 

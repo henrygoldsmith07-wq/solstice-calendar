@@ -1,4 +1,6 @@
 'use strict';
+require('fake-indexeddb/auto');
+'use strict';
 /* Node test runner: node tests/test.js
    Loads the browser modules (they degrade gracefully without DOM) and
    asserts the core logic: dates, lane layout, recurrence expansion,
@@ -7,10 +9,14 @@
 require('../js/util.js');
 require('../js/tz.js');
 require('../js/recurrence.js');
+require('../js/idb.js');
 require('../js/store.js');
 require('../js/nlp.js');
 require('../js/ics.js');
 const U = globalThis.U, Store = globalThis.Store, NLP = globalThis.NLP, ICS = globalThis.ICS;
+
+(async () => {
+await Store.ready;
 
 let pass = 0, fail = 0;
 function deepEqual(a, b) {
@@ -274,3 +280,4 @@ const NOW = { today: '2026-08-21', nowMin: 600, defaultDur: 60 }; // Friday 10:0
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
+})();
