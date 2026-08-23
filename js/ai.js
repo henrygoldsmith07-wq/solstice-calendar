@@ -250,11 +250,45 @@ const AI = (() => {
     return merged;
   }
 
+  /* AI task parse: same merge-over-baseline strategy as parseEvent. */
+  async function parseTask(text, ctx) {
+    const sys =
+      'You convert one line of natural language into a single TASK (something to do, not a fixed appointment) as JSON.\n' +
+      'Context: today is ' + ctx.today + '. Reply with ONLY a JSON object, no prose.\n' +
+      'Schema (omit keys that are not derivable):\n' +
+      '{"title":"string", "project":"string|omit", "deadline":"YYYY-MM-DD|omit", ' +
+      '"estimatedDuration":<minutes int>, "priority":"high|med|low", "splittable":bool, ' +
+      '"minimumBlock":<minutes>, "maximumBlock":<minutes>, "energyLevel":"high|medium|low"}\n' +
+      'Rules: "by Friday" → deadline; "2 hours" → 120; study/practice/writing tasks are usually splittable with 25-45 min blocks; ' +
+      '"deep work"/"gym" style effort hints map to energyLevel; keep title clean of dates/durations.';
+    const raw = await chat([
+      { role: 'system', content: sys },
+      { role: 'user', content: text }
+    ], { maxTokens: 700 });
+    const j = extractJson(raw);
+    if (!j) throw new Error('ai: no JSON in response');
+    const merged = { title: text.trim(), estimatedDuration: 60, priority: 'med', energyLevel: 'medium' };
+    const v = k => saneField(k, j[k]);
+    if (v('title')) merged.title = j.title.trim();
+    if (typeof j.project === 'string' && j.project.trim()) merged.project = j.project.trim().slice(0, 60);
+    if (validYmd(j.deadline)) merged.deadline = j.deadline;
+    if (Number.isInteger(j.estimatedDuration) && j.estimatedDuration >= 5 && j.estimatedDuration <= 6000) {
+      merged.estimatedDuration = j.estimatedDuration;
+    }
+    if (['high', 'med', 'low'].includes(j.priority)) merged.priority = j.priority;
+    if (typeof j.splittable === 'boolean') merged.splittable = j.splittable;
+    if (Number.isInteger(j.minimumBlock) && j.minimumBlock >= 5 && j.minimumBlock <= 480) merged.minimumBlock = j.minimumBlock;
+    if (Number.isInteger(j.maximumBlock) && j.maximumBlock >= 5 && j.maximumBlock <= 6000) merged.maximumBlock = j.maximumBlock;
+    if (['high', 'medium', 'low'].includes(j.energyLevel)) merged.energyLevel = j.energyLevel;
+    if (typeof j.notes === 'string' && j.notes.trim()) merged.notes = j.notes.trim().slice(0, 300);
+    return merged;
+  }
+
   return {
     ALLOWED, DEFAULT_MODEL,
     getKey, setKey, isEnabled,
     selectedModel, setModel, isAllowed, chatModels,
-    chat, parseEvent, extractJson,
+    chat, parseEvent, parseTask, extractJson,
     _setFetch: f => { _fetch = f; },
     _probeLocalKey: probeLocalKey
   };

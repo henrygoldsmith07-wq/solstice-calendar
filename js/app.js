@@ -190,6 +190,7 @@ const App = (() => {
     applyTheme();
     U.set24(Store.settings().time24);
     UI.init();
+    if (globalThis.TaskUI) TaskUI.init();
     Store.onChange(() => Views.render());
     Views.setView(Store.settings().defaultView || 'week');
 

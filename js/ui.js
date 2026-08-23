@@ -120,6 +120,7 @@ const UI = (() => {
 
   function openEventPopover(occ, anchorEl) {
     closePopover();
+    if (occ.isTask && globalThis.TaskUI) return TaskUI.openBlockPopover(occ, anchorEl);
     const ev = Store.findEvent(occ.id);
     const cal = Store.calById(occ.calId);
     const readOnly = !ev; // holidays etc.
@@ -697,6 +698,9 @@ const UI = (() => {
     renderMinical();
     renderCalList();
     renderUpcoming();
+    if (globalThis.TaskUI) TaskUI.render();
+    const tgl = U.$('#btn-tasks');
+    if (tgl) tgl.style.display = Store.settings().tasks === false ? 'none' : '';
   }
 
   function renderMinical() {
@@ -733,13 +737,14 @@ const UI = (() => {
     host.innerHTML = '';
     for (const c of Store.allCals()) {
       const isHol = c.id === 'holidays';
-      const row = U.el('li', { class: 'cal-row' + (c.visible ? ' on' : ''), 'data-cal-id': isHol ? null : c.id });
+      const isTask = c.id === 'tasks';
+      const row = U.el('li', { class: 'cal-row' + (c.visible ? ' on' : ''), 'data-cal-id': (isHol || isTask) ? null : c.id });
       row.style.setProperty('--cc', c.color);
       const dot = U.el('button', { class: 'cal-dot', title: c.visible ? 'Hide' : 'Show', 'aria-label': `Toggle ${c.name}` });
       dot.addEventListener('click', () => Store.setCalVisible(c.id, !c.visible));
       const name = U.el('span', { class: 'cal-name' }, c.name);
       row.append(dot, name);
-      if (!isHol) {
+      if (!isHol && !isTask) {
         const actions = U.el('div', { class: 'cal-actions' },
           U.el('button', { title: 'Edit' }, iconSvg('pencil')),
           U.el('button', { title: 'Delete' }, iconSvg('trash')));
@@ -834,14 +839,70 @@ const UI = (() => {
       return (cached && cached.ai && cached.srcText === txt && cached.ok) ? cached : NLP.parse(txt, ctx());
     };
 
+    /* "task …" / "todo …" → first-class task instead of an event */
+    function createFromTaskInput(txt) {
+      const rest = txt.replace(/^(task|todo)\s+/i, '');
+      const base = prev.__parse && prev.__parse.task && prev.__parse.srcText === txt
+        ? prev.__parse : { title: rest };
+      if (!base.title) return;
+      const t = Store.addTask({
+        title: base.title, project: base.project || '',
+        deadline: base.deadline || null,
+        estimatedDuration: base.estimatedDuration || 60,
+        priority: base.priority || 'med',
+        splittable: base.splittable !== false,
+        energyLevel: base.energyLevel || 'medium',
+        notes: base.notes || ''
+      });
+      let scheduled = 0;
+      if (t.schedulingMode === 'auto') {
+        Store.scheduleTasks([t.id]);
+        scheduled = (Store.findTask(t.id).blocks || []).length;
+      }
+      input.value = ''; prev.hidden = true; aiGen++; clearTimeout(aiTimer);
+      if (scheduled) Views.goTo(Store.findTask(t.id).blocks[0].date);
+      toast(`Task added${scheduled ? ` · ${scheduled} block${scheduled > 1 ? 's' : ''}` : ''}`, {
+        label: 'Edit', onClick: () => globalThis.TaskUI && TaskUI.openTaskModal({ task: Store.findTask(t.id) })
+      });
+    }
+
     input.addEventListener('input', () => {
       const txt = input.value.trim();
       if (!txt) { prev.hidden = true; aiGen++; clearTimeout(aiTimer); return; }
+      if (/^(task|todo)\s+/i.test(txt)) { renderTaskPreview(txt); return; }
       render(txt);
     });
+
+    /* task-mode preview: local baseline, AI-refined when enabled */
+    function renderTaskPreview(txt) {
+      const rest = txt.replace(/^(task|todo)\s+/i, '');
+      const p = { task: true, srcText: txt, title: rest, ok: !!rest,
+        summary: `Task · ${rest}${AI.isEnabled() ? ' …' : ''}` };
+      prev.hidden = false;
+      prev.innerHTML = `<span class="qa-sum">${U.escapeHtml(p.summary)}</span><kbd>↵ add</kbd>`;
+      prev.__parse = p;
+      aiEnhanceTask(txt, ++aiGen);
+      function aiEnhanceTask(t2, gen) {
+        clearTimeout(aiTimer);
+        if (!AI.isEnabled()) return;
+        aiTimer = setTimeout(async () => {
+          try { await AI._probeLocalKey(); } catch (e) { /* noop */ }
+          if (!AI.isEnabled() || gen !== aiGen || input.value.trim() !== t2) return;
+          try {
+            const q = await AI.parseTask(t2.replace(/^(task|todo)\s+/i, ''), ctx());
+            if (gen !== aiGen || input.value.trim() !== t2) return;
+            q.task = true; q.srcText = t2;
+            prev.__parse = { ...q };
+            prev.innerHTML = `<span class="qa-sum">✨ Task · ${U.escapeHtml(q.title)}</span><kbd>↵ add</kbd>`;
+          } catch (e) { /* silent */ }
+        }, 350);
+      }
+    }
     input.addEventListener('keydown', e => {
       if (e.key === 'Enter') {
         e.preventDefault();
+        const txt = input.value.trim();
+        if (/^(task|todo)\s+/i.test(txt)) { createFromTaskInput(txt); return; }
         const p = bestParse();
         if (!p.title) return;
         const ev = Store.addEvent({

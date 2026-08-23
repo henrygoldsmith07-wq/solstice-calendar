@@ -152,12 +152,12 @@ const Views = (() => {
         const h = Math.max(15, (it.e - it.s) / 60 * hourH() - 1);
         const total = it.totalCols || 1, col = it.col || 0, span = it.laneCols || 1;
         const block = U.el('div', {
-          class: 'evt' + (h < 34 ? ' tiny-block' : '') + (it.contB ? ' cont-before' : '') + (it.contA ? ' cont-after' : ''),
+          class: 'evt' + (h < 34 ? ' tiny-block' : '') + (it.contB ? ' cont-before' : '') + (it.contA ? ' cont-after' : '') + (occ.isTask ? ' evt-task' : '') + (occ.done ? ' done' : ''),
           style: `--ec:${c.color};top:${top}px;height:${h}px;` +
                  `left: calc(100% / ${nd} * ${(i + col / total).toFixed(4)} + 2px);` +
                  `width: calc(100% / ${nd} * ${(span / total).toFixed(4)} - 4px);`,
           'data-key': occ.key,
-          title: `${occ.title} · ${U.fmtTimeShort(it.s)} – ${U.fmtTimeShort(Math.min(it.e, 1439))}`
+          title: `${occ.isTask ? '[task] ' : ''}${occ.title} · ${U.fmtTimeShort(it.s)} – ${U.fmtTimeShort(Math.min(it.e, 1439))}`
         },
           U.el('div', { class: 'evt-time' }, U.fmtTimeShort(it.s) + (it.e > it.s + 0 ? ' – ' + U.fmtTimeShort(Math.min(it.e, 1439)) : '')),
           U.el('div', { class: 'evt-title' }, occ.title),
@@ -474,8 +474,9 @@ const Views = (() => {
         const c = Store.calById(occ.calId);
         const showTime = occ.date === d;
         const chip = U.el('div', {
-          class: 'chip', 'data-key': occ.key, style: `--ec:${c.color}`,
-          title: `${occ.title}${showTime ? ' · ' + U.fmtTimeShort(occ.start) : ''}`
+          class: 'chip' + (occ.isTask ? ' evt-task' : '') + (occ.done ? ' done' : ''),
+          'data-key': occ.key, style: `--ec:${c.color}`,
+          title: `${occ.isTask ? '[task] ' : ''}${occ.title}${showTime ? ' · ' + U.fmtTimeShort(occ.start) : ''}`
         },
           U.el('i', { class: 'chip-dot' }),
           showTime ? U.el('span', { class: 'chip-time' }, U.fmtTimeShort(occ.start)) : null,
@@ -719,6 +720,10 @@ const Views = (() => {
 
   /* move/resize a timed occurrence. dur counted from new start. */
   function applyTime(occ, newDate, newStart, durMin) {
+    if (occ.isTask) {
+      Store.moveTaskBlock(occ.id, occ.blockIdx, { date: newDate, start: newStart, end: newStart + Math.max(5, durMin || 30) });
+      return;
+    }
     const ev = Store.findEvent(occ.id);
     if (!ev) return;
     durMin = Math.max(15, durMin || 60);

@@ -1,0 +1,356 @@
+'use strict';
+/* ------------------------------------------------------------------ *
+ * TaskUI — sidebar panel, task editor modal, and calendar-block
+ * popover for first-class tasks (unscheduled → scheduled → done).
+ * ------------------------------------------------------------------ */
+const TaskUI = (() => {
+
+  const PRIORITY_LABEL = { high: 'High', med: 'Med', low: 'Low' };
+
+  const $ = (s, r = document) => r.querySelector(s);
+
+  /* ---------------- helpers ---------------- */
+
+  function progressOf(t) {
+    let total = 0, done = 0;
+    for (const b of t.blocks || []) { total += b.end - b.start; if (b.done) done += b.end - b.start; }
+    return { doneMin: done, totalMin: Math.max(total, t.completed ? t.estimatedDuration : 0) };
+  }
+
+  function dueLabel(t) {
+    if (!t.deadline) return '';
+    const today = U.today();
+    if (t.deadline === today) return 'due today';
+    const d = U.diffDays(today, t.deadline);
+    if (d < 0) return `${-d}d overdue`;
+    if (d === 1) return 'due tomorrow';
+    if (d <= 6) return 'due ' + U.DOWS_S[U.dowOf(t.deadline)];
+    return 'due ' + U.fmtDayShort(t.deadline);
+  }
+
+  function schedLabel(t) {
+    const bits = [];
+    const nBlocks = (t.blocks || []).filter(b => !b.done).length;
+    const p = progressOf(t);
+    if (p.totalMin) bits.push(`${p.doneMin}/${Math.max(p.totalMin, t.estimatedDuration)}m`);
+    else bits.push(`${t.estimatedDuration}m`);
+    if (nBlocks) bits.push(nBlocks === 1 ? '1 block' : nBlocks + ' blocks');
+    if (t.unscheduled > 0 && !t.completed) bits.push(`⚠ ${t.unscheduled}m won't fit`);
+    return bits.join(' · ');
+  }
+
+  /* ---------------- sidebar panel ---------------- */
+
+  function init() {
+    const calSection = U.$('#cal-list') && U.$('#cal-list').closest('.sb-section');
+    if (!calSection || U.$('#tasks-panel')) return;
+    const sec = U.el('div', { class: 'sb-section', id: 'tasks-panel' },
+      U.el('div', { class: 'sb-section-head' },
+        U.el('span', null, 'Tasks'),
+        U.el('button', { class: 'icon-btn', id: 'btn-sched-all', title: 'Auto-schedule all tasks' }, iconSvgSync('repeat')),
+        U.el('button', { class: 'icon-btn', id: 'btn-add-task', title: 'New task' }, '+')),
+      U.el('div', { id: 'task-list' }));
+    const up = U.$('#upcoming');
+    if (up && up.closest('.sb-section')) up.closest('.sb-section').before(sec);
+    else calSection.after(sec);
+    $('#btn-add-task').addEventListener('click', () => openTaskModal());
+    $('#btn-sched-all').addEventListener('click', () => {
+      const res = Store.scheduleTasks(null);
+      const over = res.filter(r => r.unscheduled > 0).length;
+      toast(over ? `Scheduled · ${over} task${over > 1 ? 's' : ''} didn't fit` : 'All tasks scheduled',
+        { label: 'Undo', onClick: () => Store.undo() });
+    });
+    render();
+  }
+
+  /* tiny inline svg so this module doesn't depend on ui.js internals */
+  function iconSvgSync(name) {
+    const paths = {
+      repeat: '<path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 014-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 01-4 4H3"/>'
+    };
+    return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths[name] || ''}</svg>`;
+  }
+
+  function render() {
+    const host = U.$('#task-list');
+    if (!host) return;
+    host.replaceChildren();
+    const s = Store.settings();
+    if (s.tasks === false) { host.style.display = 'none'; return; }
+    host.style.display = '';
+
+    const today = U.today();
+    const all = [...Store.tasks()];
+    const openTasks = all.filter(t => !t.completed)
+      .sort((a, b) =>
+        cmp((a.deadline || '9999') , (b.deadline || '9999')) ||
+        ({ high: 0, med: 1, low: 2 })[a.priority] - ({ high: 0, med: 1, low: 2 })[b.priority] ||
+        String(a.id).localeCompare(String(b.id)));
+    const doneCount = all.length - openTasks.length;
+
+    for (const t of openTasks) {
+      const row = U.el('div', { class: 'tsk-row' + (t.unscheduled > 0 ? ' warn' : '') });
+      const check = U.el('button', { class: 'tsk-check', title: 'Mark complete' }, '');
+      check.addEventListener('click', e => {
+        e.stopPropagation();
+        Store.setTaskCompleted(t.id, true);
+        toast(`“${t.title}” done`, { label: 'Undo', onClick: () => Store.undo() });
+      });
+      const main = U.el('div', { class: 'tsk-main' },
+        U.el('div', { class: 'tsk-title' }, t.title),
+        U.el('div', { class: 'tsk-meta' },
+          [
+            t.project ? '@' + t.project : '',
+            dueLabel(t),
+            schedLabel(t),
+            t.schedulingMode === 'manual' ? 'manual' : ''
+          ].filter(Boolean).join(' · ')));
+      const act = U.el('button', { class: 'tsk-sched icon-btn', title: '(Re)schedule' }, iconSvgSync('repeat'));
+      act.addEventListener('click', e => {
+        e.stopPropagation();
+        Store.scheduleTasks([t.id], { fresh: true });
+      });
+      row.append(check, main, act);
+      row.addEventListener('click', () => openTaskModal({ task: t }));
+      host.append(row);
+    }
+
+    if (!openTasks.length) {
+      host.append(U.el('div', { class: 'tsk-empty' },
+        'No open tasks. Press “+” or type “task …” in quick add.'));
+    }
+    if (doneCount) {
+      const more = U.el('button', { class: 'tsk-done-toggle' }, `${doneCount} completed`);
+      more.addEventListener('click', () => openCompleted(all.filter(t => t.completed)));
+      host.append(more);
+    }
+  }
+
+  function cmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+
+  function openCompleted(doneTasks) {
+    const body = U.el('div', { class: 'modal-body' });
+    for (const t of doneTasks.slice(-30)) {
+      const row = U.el('div', { class: 'tsk-row' });
+      const un = U.el('button', { class: 'tsk-check on', title: 'Reopen' }, '✓');
+      un.addEventListener('click', () => { Store.setTaskCompleted(t.id, false); m.close(); render(); });
+      row.append(un, U.el('div', { class: 'tsk-main' },
+        U.el('div', { class: 'tsk-title done' }, t.title),
+        U.el('div', { class: 'tsk-meta' }, schedLabel(t))));
+      row.addEventListener('click', () => { m.close(); openTaskModal({ task: t }); });
+      body.append(row);
+    }
+    const m = openModalSafe(U.el('div', null,
+      U.el('div', { class: 'modal-head' }, U.el('h2', null, 'Completed tasks')),
+      body));
+  }
+
+  /* ---------------- editor modal ---------------- */
+
+  function field(label, ctrl, cls) {
+    return U.el('div', { class: 'field' + (cls ? ' ' + cls : '') }, U.el('label', null, label), ctrl);
+  }
+
+  function openTaskModal(opts = {}) {
+    const t = opts.task ? JSON.parse(JSON.stringify(opts.task)) : null;
+
+    const titleIn = U.el('input', { type: 'text', value: t ? t.title : '', placeholder: 'What needs doing?' });
+    const projIn = U.el('input', { type: 'text', value: t ? (t.project || '') : '', placeholder: 'Optional', list: 'proj-list' });
+    const dl = U.el('datalist', { id: 'proj-list' });
+    [...new Set(Store.tasks().map(x => x.project).filter(Boolean))].forEach(p => dl.append(U.el('option', { value: p })));
+    const deadlineIn = U.el('input', { type: 'date', value: (t && t.deadline) || '' });
+    const estIn = U.el('input', { type: 'number', min: 5, max: 6000, step: 5, value: t ? t.estimatedDuration : 60, style: 'width:74px' });
+    const prioSel = U.el('select');
+    [['high', 'High'], ['med', 'Medium'], ['low', 'Low']].forEach(([v, l]) => prioSel.append(U.el('option', { value: v }, l)));
+    prioSel.value = t ? t.priority : 'med';
+    const earliestIn = U.el('input', { type: 'date', value: (t && t.earliestStart) || '' });
+    const prefSel = U.el('select');
+    prefSel.append(U.el('option', { value: '' }, 'Anytime'));
+    [['06:00', '12:00', 'Morning'], ['12:00', '17:00', 'Afternoon'], ['17:00', '21:00', 'Evening']]
+      .forEach(([f, l2, name]) => prefSel.append(U.el('option', { value: f + '-' + l2 }, name)));
+    prefSel.value = t && t.preferredTimes && t.preferredTimes[0] ? t.preferredTimes[0].f + '-' + t.preferredTimes[0].t : '';
+    const splitIn = U.el('input', { type: 'checkbox' });
+    splitIn.checked = t ? t.splittable !== false : true;
+    const minIn = U.el('input', { type: 'number', min: 5, max: 480, step: 5, value: t ? t.minimumBlock : 25, style: 'width:70px' });
+    const maxIn = U.el('input', { type: 'number', min: 5, max: 6000, step: 5, value: t ? (t.maximumBlock || t.estimatedDuration) : 90, style: 'width:70px' });
+    const energySel = U.el('select');
+    [['high', 'Fresh / focused'], ['medium', 'Normal'], ['low', 'Low energy']].forEach(([v, l]) => energySel.append(U.el('option', { value: v }, l)));
+    energySel.value = t ? t.energyLevel : 'medium';
+    const modeSel = U.el('select');
+    [['auto', 'Auto-schedule'], ['manual', 'Manual only']].forEach(([v, l]) => modeSel.append(U.el('option', { value: v }, l)));
+    modeSel.value = t ? t.schedulingMode : 'auto';
+    const notesIn = U.el('textarea', { rows: 2 }, t ? (t.notes || '') : '');
+
+    const depWrap = U.el('div', { class: 'field full' });
+    const depBox = U.el('div', { class: 'dep-chips' });
+    const deps = new Set(t ? t.dependencies : []);
+    function renderDeps() {
+      depBox.replaceChildren();
+      for (const other of Store.tasks()) {
+        if (other.id === (t && t.id)) continue;
+        if (!deps.has(other.id) && other.completed) continue;
+        const chip = U.el('button', { type: 'button', class: deps.has(other.id) ? 'on' : '' },
+          (deps.has(other.id) ? '✓ ' : '') + other.title.slice(0, 18));
+        chip.addEventListener('click', () => {
+          deps.has(other.id) ? deps.delete(other.id) : deps.add(other.id);
+          renderDeps();
+        });
+        depBox.append(chip);
+      }
+      if (!depBox.children.length) depBox.append(U.el('span', { class: 'tsk-empty' }, 'No other tasks yet'));
+    }
+    renderDeps();
+    depWrap.append(U.el('label', null, 'Depends on'), depBox);
+
+    const body = U.el('div', { class: 'modal-body' },
+      U.el('div', { class: 'frow' }, field('Title', titleIn, 'full')),
+      U.el('div', { class: 'frow c2' },
+        field('Project', wrap(projIn, dl)),
+        field('Deadline', deadlineIn)),
+      U.el('div', { class: 'frow c3' },
+        field('Total minutes', estIn),
+        field('Priority', prioSel),
+        field('Energy', energySel)),
+      U.el('div', { class: 'frow c3' },
+        field('Earliest start', earliestIn),
+        field('Preferred time', prefSel),
+        field('Scheduling', modeSel)),
+      U.el('div', { class: 'frow c3' },
+        field('Split into blocks', U.el('label', { class: 'check-row' }, splitIn, '')),
+        field('Minimum block', minIn),
+        field('Maximum block', maxIn)),
+      depWrap,
+      U.el('div', { class: 'frow' }, field('Notes', notesIn, 'full')));
+
+    const foot = U.el('div', { class: 'modal-foot' });
+    if (t) {
+      foot.append(U.el('div', { class: 'left' },
+        U.el('button', { class: 'btn danger-text' }, 'Delete')));
+      foot.querySelector('.danger-text').addEventListener('click', () => {
+        m.close(); Store.removeTask(t.id);
+        toast('Task deleted', { label: 'Undo', onClick: () => Store.undo() });
+      });
+    }
+    foot.append(
+      U.el('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
+      U.el('button', { class: 'btn primary' }, t ? 'Save' : 'Add task'));
+    const saveBtn = foot.querySelector('.primary');
+    saveBtn.addEventListener('click', save);
+
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' }, U.el('h2', null, t ? 'Edit task' : 'New task')),
+      body, foot);
+    const m = openModalSafe(content);
+    titleIn.focus();
+
+    function collect() {
+      const pref = prefSel.value ? prefSel.value.split('-').map(Number) : null;
+      return {
+        title: titleIn.value.trim() || '(untitled task)',
+        project: projIn.value.trim(),
+        deadline: deadlineIn.value || null,
+        earliestStart: earliestIn.value || null,
+        estimatedDuration: Math.max(5, parseInt(estIn.value, 10) || 60),
+        priority: prioSel.value,
+        energyLevel: energySel.value,
+        preferredTimes: pref ? [{ f: pref[0], t: pref[1] }] : null,
+        splittable: splitIn.checked,
+        minimumBlock: parseInt(minIn.value, 10) || 25,
+        maximumBlock: parseInt(maxIn.value, 10) || null,
+        schedulingMode: modeSel.value,
+        dependencies: [...deps],
+        notes: notesIn.value.trim()
+      };
+    }
+    function save() {
+      const f = collect();
+      m.close();
+      if (t) {
+        Store.updateTask(t.id, f);
+        if (f.schedulingMode === 'auto') Store.scheduleTasks([t.id]);
+        toast('Task saved');
+      } else {
+        const nt = Store.addTask(f);
+        if (nt.schedulingMode === 'auto') Store.scheduleTasks([nt.id]);
+        toast(`Task added${nt.blocks.length ? ` · ${nt.blocks.length} block${nt.blocks.length > 1 ? 's' : ''}` : ''}`, {
+          label: 'Edit', onClick: () => openTaskModal({ task: Store.findTask(nt.id) })
+        });
+      }
+    }
+  }
+
+  /* ---------------- block popover ---------------- */
+
+  function openBlockPopover(occ, anchorEl) {
+    const t = Store.findTask(occ.id);
+    // reuse the generic popover shell via a minimal fake event flow:
+    const pop = document.createElement('div');
+    pop.className = 'pop';
+    pop.style.setProperty('--ec', '#7048e8');
+    const meta = U.el('div', { class: 'pop-meta' },
+      U.el('div', null, U.el('span', { class: 'pm' },
+        `${U.fmtDayShort(occ.date)} · ${U.fmtTimeShort(occ.start)} – ${U.fmtTimeShort(occ.end)} · ${U.fmtDur(occ.end - occ.start)}`)),
+      t ? U.el('div', null, U.el('span', { class: 'pm' },
+        [
+          t.project ? '@' + t.project : '',
+          dueLabel(t),
+          schedLabel(t)
+        ].filter(Boolean).join(' · '))) : null);
+    pop.append(
+      U.el('div', { class: 'pop-title', style: 'color:#7048e8' }, (occ.done ? '✓ ' : '') + occ.title),
+      U.el('button', { class: 'icon-btn pop-close', 'aria-label': 'Close' }, '×'),
+      meta);
+    const actions = U.el('div', { class: 'pop-actions' });
+    if (t) {
+      actions.append(U.el('button', {}, occ.done ? 'Reopen' : 'Done'));
+      actions.lastChild.addEventListener('click', () => {
+        closePop(); Store.toggleTaskBlock(occ.id, occ.blockIdx);
+        if (Store.findTask(occ.id) && Store.findTask(occ.id).completed) {
+          UI.toast(`“${t.title}” complete 🎉`, { label: 'Undo', onClick: () => Store.undo() });
+        }
+      });
+      actions.append(U.el('button', {}, 'Edit task'));
+      actions.lastChild.addEventListener('click', () => { closePop(); openTaskModal({ task: t }); });
+      actions.append(U.el('button', { class: 'danger', title: 'Remove this block' }, 'Unschedule'));
+      actions.lastChild.addEventListener('click', () => {
+        closePop(); Store.removeTaskBlock(occ.id, occ.blockIdx);
+        UI.toast('Block removed', { label: 'Undo', onClick: () => Store.undo() });
+      });
+    }
+    pop.append(actions);
+    pop.querySelector('.pop-close').addEventListener('click', closePop);
+    document.body.append(pop);
+    positionPop(pop, anchorEl);
+    function closePop() { pop.remove(); if (anchorEl) anchorEl.classList.remove('sel'); }
+    const closer = e => { if (!pop.contains(e.target)) { closePop(); document.removeEventListener('pointerdown', closer, true); } };
+    setTimeout(() => document.addEventListener('pointerdown', closer, true), 0);
+  }
+
+  function positionPop(pop, anchorEl) {
+    const r = anchorEl ? anchorEl.getBoundingClientRect() : { left: innerWidth / 2, bottom: innerHeight / 2 };
+    pop.style.visibility = 'hidden';
+    requestAnimationFrame(() => {
+      const pw = pop.offsetWidth, ph = pop.offsetHeight;
+      let x = Math.min(Math.max(8, r.left), innerWidth - pw - 8);
+      let y = r.bottom + 6;
+      if (y + ph > innerHeight - 8) y = Math.max(8, r.top - ph - 6);
+      pop.style.left = x + 'px'; pop.style.top = y + 'px'; pop.style.visibility = '';
+    });
+  }
+
+  /* modal opener that reuses the app's modal stack */
+  function openModalSafe(content, opts) {
+    if (typeof UI !== 'undefined' && typeof UI.openModal === 'function') return UI.openModal(content, opts);
+    const scrim = document.createElement('div');
+    scrim.className = 'scrim';
+    scrim.append(content);
+    document.body.append(scrim);
+    return { close: () => scrim.remove(), scrim };
+  }
+
+  render(); // initial paint if DOM already ready (module loads before boot)
+
+  return { init, render, openTaskModal, openBlockPopover };
+})();
+
+if (typeof globalThis !== 'undefined') globalThis.TaskUI = TaskUI;

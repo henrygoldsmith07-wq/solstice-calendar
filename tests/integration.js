@@ -60,7 +60,7 @@ const fire = (el, type, opts = {}) => {
   ok($$('#view .evt').length > 0, 'week view renders event blocks');
   ok($$('.bar').length > 0, 'all-day banner rendered');
   ok($$('.minical-day').length >= 35, 'mini calendar rendered');
-  ok($$('#cal-list .cal-row').length === 4, 'calendar list has 4 rows');
+  ok($$('#cal-list .cal-row').length === 5, 'calendar list has 5 rows (3 + Holidays + Tasks)');
   ok($$('#upcoming button').length > 0, 'up-next list rendered');
   ok(/August 2026|August \d+/.test($('#view-title').textContent), 'title shows August');
 

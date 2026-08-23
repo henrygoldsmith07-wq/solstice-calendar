@@ -649,3 +649,50 @@ kbd {
   .month-grid { height: auto; }
   @page { margin: 12mm; }
 }
+
+/* ---------------- tasks ---------------- */
+#task-list { display: flex; flex-direction: column; }
+.tsk-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px; cursor: pointer; border-radius: 8px;
+}
+.tsk-row:hover { background: var(--surface-2); }
+.tsk-row.warn .tsk-meta { color: var(--danger, #c92a2a); }
+.tsk-check {
+  width: 16px; height: 16px; flex: none; border-radius: 50%;
+  border: 1.5px solid var(--border); background: transparent; cursor: pointer;
+  font-size: 10px; line-height: 1; color: transparent; padding: 0;
+}
+.tsk-check:hover { border-color: var(--accent); color: var(--accent); }
+.tsk-check.on { background: var(--accent, #7048e8); border-color: var(--accent, #7048e8); color: #fff; }
+.tsk-main { min-width: 0; flex: 1; }
+.tsk-title {
+  font-size: 12.5px; font-weight: 500; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tsk-title.done { text-decoration: line-through; color: var(--text-dim); }
+.tsk-meta { font-size: 11px; color: var(--text-dim); margin-top: 1px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tsk-sched { opacity: 0; transition: opacity .12s; }
+.tsk-row:hover .tsk-sched { opacity: .7; }
+.tsk-empty { font-size: 11.5px; color: var(--text-dim); padding: 6px 10px; }
+.tsk-done-toggle {
+  background: none; border: none; color: var(--text-dim); font-size: 11.5px;
+  padding: 6px 10px; text-align: left; cursor: pointer;
+}
+.tsk-done-toggle:hover { color: var(--text); }
+.dep-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.dep-chips button {
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text-dim);
+  font-size: 11px; padding: 3px 8px; border-radius: 20px; cursor: pointer;
+}
+.dep-chips button.on { border-color: var(--accent, #7048e8); color: var(--accent, #7048e8); }
+
+/* task blocks on the calendar grid */
+.evt-task {
+  border-style: dashed !important;
+  background-image: repeating-linear-gradient(135deg,
+    rgba(112,72,232,.06) 0 6px, transparent 6px 12px);
+}
+.evt-task.done { opacity: .45; }
+.evt-task.done .evt-title { text-decoration: line-through; }

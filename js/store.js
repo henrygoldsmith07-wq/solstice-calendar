@@ -32,14 +32,16 @@ const Store = (() => {
   ];
 
   const HOLIDAY_CAL = { id: 'holidays', name: 'Holidays (US)', color: '#7a5195', visible: true, system: true };
+  const TASKS_CAL = { id: 'tasks', name: 'Tasks', color: '#7048e8', visible: true, system: true };
 
   const DEFAULT_SETTINGS = {
     theme: 'system', weekStart: 0, time24: false, defaultDur: 60,
     hourH: 48, defaultView: 'week', showWeekNum: false, holidays: true,
+    tasks: true, taskWindowStart: 8 * 60, taskWindowEnd: 21 * 60,
     firstRunDone: false
   };
 
-  let db = null;           // { events, cals, settings }
+  let db = null;           // { events, tasks, cals, settings }
   let memOnly = false;     // localStorage unavailable — keep in memory
   const undoStack = [];
   const redoStack = [];
@@ -58,7 +60,7 @@ const Store = (() => {
       { id: U.uid(), name: 'Work',     color: '#e8590c', visible: true },
       { id: U.uid(), name: 'Family',   color: '#2f9e44', visible: true }
     ];
-    return { events: [], cals, settings: { ...DEFAULT_SETTINGS } };
+    return { events: [], tasks: [], cals, settings: { ...DEFAULT_SETTINGS } };
   }
 
   function load() {
@@ -67,6 +69,7 @@ const Store = (() => {
       db = raw ? JSON.parse(raw) : seed();
     } catch (e) { db = seed(); }
     if (!Array.isArray(db.events) || !Array.isArray(db.cals)) db = seed();
+    if (!Array.isArray(db.tasks)) db.tasks = [];
     db.settings = { ...DEFAULT_SETTINGS, ...(db.settings || {}) };
     save();
     if (!db.settings.firstRunDone) {
@@ -84,22 +87,25 @@ const Store = (() => {
   /* ---------------- accessors ---------------- */
 
   const events    = () => db.events;
+  const tasks     = () => db.tasks;
+  const findTask  = id => db.tasks.find(t => t.id === id);
   const cals      = () => db.cals;
   const settings  = () => db.settings;
   const setSetting = (k, v) => { db.settings[k] = v; save(); notify(); };
   const findEvent = id => db.events.find(e => e.id === id);
-  const calById   = id => (id === 'holidays') ? HOLIDAY_CAL : db.cals.find(c => c.id === id);
-  const allCals   = () => [...db.cals, HOLIDAY_CAL];
+  const calById   = id => (id === 'holidays') ? HOLIDAY_CAL : (id === 'tasks') ? TASKS_CAL : db.cals.find(c => c.id === id);
+  const allCals   = () => [...db.cals, HOLIDAY_CAL, TASKS_CAL];
   const visibleCalIds = () => {
     const ids = new Set(db.cals.filter(c => c.visible).map(c => c.id));
     if (db.settings.holidays) ids.add('holidays');
+    if (db.settings.tasks !== false) ids.add('tasks');
     return ids;
   };
-  const getData = () => JSON.parse(JSON.stringify({ events: db.events, cals: db.cals, settings: db.settings }));
+  const getData = () => JSON.parse(JSON.stringify({ events: db.events, tasks: db.tasks, cals: db.cals, settings: db.settings }));
 
   /* ---------------- undo / redo (snapshot per user action) ---------------- */
 
-  const snap = () => JSON.stringify({ events: db.events, cals: db.cals });
+  const snap = () => JSON.stringify({ events: db.events, tasks: db.tasks, cals: db.cals });
   function tx(label, fn) {
     const undoState = snap();
     fn();
@@ -114,6 +120,7 @@ const Store = (() => {
     if (!entry) return null;
     const restore = JSON.parse(entry.undoState);
     db.events = restore.events;
+    db.tasks = restore.tasks || [];
     db.cals = restore.cals;
     redoStack.push(entry);
     save();
@@ -125,6 +132,7 @@ const Store = (() => {
     if (!entry) return null;
     const restore = JSON.parse(entry.redoState);
     db.events = restore.events;
+    db.tasks = restore.tasks || [];
     db.cals = restore.cals;
     undoStack.push(entry);
     save();
@@ -153,6 +161,7 @@ const Store = (() => {
   }
   function setCalVisible(id, visible) { // visibility is a preference, not undoable
     if (id === 'holidays') { db.settings.holidays = visible; }
+    else if (id === 'tasks') { db.settings.tasks = visible; }
     else { const c = db.cals.find(c => c.id === id); if (c) c.visible = visible; }
     save();
     notify();
@@ -308,9 +317,212 @@ const Store = (() => {
   function replaceData(data) {
     tx('Data restored', () => {
       db.events = Array.isArray(data.events) ? data.events : [];
+      db.tasks = Array.isArray(data.tasks) ? data.tasks : [];
       db.cals = Array.isArray(data.cals) && data.cals.length ? data.cals : seed().cals;
       db.settings = { ...DEFAULT_SETTINGS, ...(data.settings || db.settings) };
     });
+  }
+
+  /* ---------------- tasks ---------------- */
+
+  function normalizeTask(t) {
+    t.id = t.id || U.uid();
+    t.uid = t.uid || t.id;
+    t.title = (t.title || '').trim() || '(untitled task)';
+    t.project = (t.project || '').trim();
+    const ymd = s => /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+    t.deadline = ymd(t.deadline);
+    t.earliestStart = ymd(t.earliestStart) || null;
+    t.estimatedDuration = Math.max(5, parseInt(t.estimatedDuration, 10) || 60);
+    if (!['high', 'med', 'low'].includes(t.priority)) t.priority = 'med';
+    if (!['high', 'medium', 'low'].includes(t.energyLevel)) t.energyLevel = 'medium';
+    t.splittable = t.splittable !== false;
+    t.minimumBlock = Math.max(5, parseInt(t.minimumBlock, 10) || 25);
+    t.maximumBlock = Math.max(t.minimumBlock, parseInt(t.maximumBlock, 10) || 0) || t.estimatedDuration;
+    t.schedulingMode = t.schedulingMode === 'manual' ? 'manual' : 'auto';
+    t.dependencies = [...new Set((t.dependencies || []).filter(x => typeof x === 'string'))]
+      .filter(x => x !== t.id && !!findTask(x)); // self + unknown ids dropped
+    if (Array.isArray(t.preferredTimes)) {
+      t.preferredTimes = t.preferredTimes
+        .filter(p => p && Number.isFinite(+p.f) && Number.isFinite(+p.t) && +p.t > +p.f)
+        .map(p => ({ f: Math.round(+p.f), t: Math.round(+p.t) }));
+      if (!t.preferredTimes.length) delete t.preferredTimes;
+    } else if (t.preferredTimes != null) {
+      delete t.preferredTimes;
+    }
+    t.blocks = (t.blocks || []).filter(b => b && ymd(b.date) &&
+      Number.isFinite(+b.start) && Number.isFinite(+b.end) && +b.end > +b.start)
+      .map(b => ({ date: b.date, start: +b.start, end: +b.end, done: !!b.done }))
+      .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.start - b.start));
+    t.completed = !!t.completed;
+    t.notes = t.notes || '';
+    return t;
+  }
+
+  function addTask(t) {
+    normalizeTask(t);
+    t.createdAt = Date.now();
+    t.updatedAt = Date.now();
+    tx('Task created', () => { db.tasks.push(t); });
+    return t;
+  }
+
+  function updateTask(id, patch) {
+    tx('Task updated', () => {
+      const t = findTask(id);
+      if (!t) return;
+      Object.assign(t, patch, { updatedAt: Date.now() });
+      normalizeTask(t);
+    });
+  }
+
+  function removeTask(id) {
+    tx('Task deleted', () => {
+      db.tasks = db.tasks.filter(t => t.id !== id);
+      // dangling dependencies cleaned lazily by normalize on next edit
+    });
+  }
+
+  function setTaskCompleted(id, completed) {
+    tx(completed ? 'Task completed' : 'Task reopened', () => {
+      const t = findTask(id);
+      if (!t) return;
+      t.completed = !!completed;
+      t.completedAt = completed ? Date.now() : null;
+      for (const b of t.blocks || []) b.done = !!completed;
+    });
+  }
+
+  function toggleTaskBlock(id, idx) {
+    const t = findTask(id);
+    if (!t || !t.blocks[idx]) return null;
+    const nowDone = !t.blocks[idx].done;
+    tx(nowDone ? 'Block completed' : 'Block reopened', () => {
+      t.blocks[idx].done = nowDone;
+      if ((t.blocks || []).length && t.blocks.every(b => b.done)) {
+        t.completed = true;
+        t.completedAt = Date.now();
+      } else {
+        t.completed = false;
+        t.completedAt = null;
+      }
+    });
+    return nowDone;
+  }
+
+  function moveTaskBlock(id, idx, patch) {
+    tx('Block moved', () => {
+      const t = findTask(id);
+      const b = t && t.blocks[idx];
+      if (!b) return;
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(patch.date) ? patch.date : b.date;
+      const start = Math.max(0, Math.min(1439, parseInt(patch.start, 10)));
+      const end = Math.max(start + 5, Math.min(1439, parseInt(patch.end, 10)));
+      Object.assign(b, { date, start, end, done: false });
+      t.completed = false; t.completedAt = null;
+      t.updatedAt = Date.now();
+    });
+  }
+
+  function removeTaskBlock(id, idx) {
+    tx('Block removed', () => {
+      const t = findTask(id);
+      if (t && t.blocks[idx]) {
+        t.blocks.splice(idx, 1);
+        if (t.completed && (t.blocks || []).some(b => !b.done)) {
+          t.completed = false; t.completedAt = null;
+        }
+        t.updatedAt = Date.now();
+      }
+    });
+  }
+
+  /* Schedule one task (fill deficit around kept future blocks) or all
+     auto-schedulable ones at once. fresh=true clears pending blocks first.
+     Returns [{ id, unscheduled }] for overflow reporting. */
+  function scheduleTasks(ids, opts = {}) {
+    const today = U.today();
+    const horizonDays = opts.horizonDays || 90;
+    const toYmd = U.addDays(today, horizonDays);
+    const targets = db.tasks.filter(t =>
+      (!ids || ids.includes(t.id)) &&
+      !t.completed && t.schedulingMode === 'auto');
+    if (!targets.length) return [];
+
+    const targetIds = new Set(targets.map(t => t.id));
+    const planIn = targets.map(t => {
+      let doneMin = 0;
+      let kept = [];
+      for (const b of t.blocks || []) {
+        if (b.done) { kept.push({ ...b }); doneMin += b.end - b.start; }
+        else if (b.date >= today) {
+          if (!opts.fresh) { kept.push({ ...b }); doneMin += b.end - b.start; }
+        }
+        // past & not done → missed: drop, minutes stay owed
+      }
+      return { ...JSON.parse(JSON.stringify(t)), blocks: [], doneMinutes: doneMin, _kept: kept };
+    });
+
+    // busy = events/holidays/other-task blocks + each target's KEPT blocks
+    // (a target's replaced pending blocks free their time)
+    const busy2 = busySegmentsForScheduling(today, toYmd, targetIds, planIn);
+
+    const res = Scheduler.schedule(
+      planIn.map(({ _kept, ...rest }) => rest),
+      busy2,
+      {
+        today,
+        horizonDays,
+        dayWindow: { start: db.settings.taskWindowStart || 8 * 60, end: db.settings.taskWindowEnd || 21 * 60 },
+        holidays: db.settings.holidays ? new Set(holidaysRange(today, toYmd)) : null
+      });
+
+    tx(opts.fresh ? 'Tasks rescheduled' : 'Tasks scheduled', () => {
+      for (const p of planIn) {
+        const t = findTask(p.id);
+        if (!t) continue;
+        const r = res.get(p.id) || { blocks: [], unscheduled: p.estimatedDuration - p.doneMinutes };
+        t.blocks = [...p._kept, ...r.blocks];
+        t.unscheduled = r.unscheduled || 0;
+        t.updatedAt = Date.now();
+      }
+    });
+    return planIn.map(p => ({ id: p.id, unscheduled: (res.get(p.id) || {}).unscheduled || 0 }));
+  }
+
+  /* like busySegments but drops PENDING blocks of target tasks (they are
+     being replaced); done/future-kept blocks of targets stay as busy */
+  function busySegmentsForScheduling(fromYmd, toYmd, targetIds, planIn) {
+    const segs = [];
+    for (const occ of expand(fromYmd, toYmd, { all: true })) {
+      if (occ.isHoliday) { segs.push({ date: occ.date, s: 0, e: 1440 }); continue; }
+      if (occ.isTask) continue;
+      if (occ.start == null) continue;
+      let s = occ.start, d = occ.date;
+      while (s >= 1440) { s -= 1440; d = U.addDays(d, 1); }
+      segs.push({ date: d, s, e: Math.min(1440, occ.end > occ.start ? occ.end : 1440) });
+      if (occ.end <= occ.start) segs.push({ date: U.addDays(occ.date, 1), s: 0, e: Math.min(1440, occ.end) });
+    }
+    for (const t of db.tasks) {
+      for (const b of t.blocks || []) {
+        if (b.date < fromYmd || b.date > toYmd) continue;
+        if (targetIds.has(t.id)) {
+          const p = planIn.find(x => x.id === t.id);
+          const isKept = p && p._kept.some(k => k.date === b.date && k.start === b.start && k.end === b.end);
+          if (!isKept) continue; // replaced pending block → free the time
+        }
+        segs.push({ date: b.date, s: b.start, e: Math.min(1440, b.end) });
+      }
+    }
+    return segs;
+  }
+
+  function holidaysRange(fromYmd, toYmd) {
+    const out = [];
+    for (let y = +fromYmd.slice(0, 4); y <= +toYmd.slice(0, 4); y++) {
+      for (const h of holidaysFor(y)) if (h.date >= fromYmd && h.date <= toYmd) out.push(h.date);
+    }
+    return out;
   }
 
   /* ---------------- recurrence expansion ---------------- */
@@ -370,6 +582,33 @@ const Store = (() => {
         if (!hay.includes(t)) continue;
       }
       expandOne(ev, fromYmd, toYmd, null, out);
+    }
+    if (db.settings.tasks !== false) {
+      for (const t of db.tasks) {
+        if (vis && !vis.has('tasks')) break;
+        if (opts.text) {
+          const hay = `${t.title} ${t.project}`.toLowerCase();
+          if (!hay.includes(opts.text)) continue;
+        }
+        for (let i = 0; i < (t.blocks || []).length; i++) {
+          const b = t.blocks[i];
+          if (b.date > toYmd || b.date < U.addDays(fromYmd, -1)) continue;
+          const occ = {
+            key: 'task|' + t.id + '|' + i,
+            id: t.id, ev: null,
+            title: t.title,
+            location: '', notes: '',
+            calId: 'tasks', reminder: null,
+            date: b.date, enddate: b.date,
+            start: b.start, end: b.end,
+            recur: null, isRec: false, isHoliday: false,
+            isTask: true, done: !!b.done, blockIdx: i,
+            project: t.project || '',
+            baseDate: b.date, isOverride: false
+          };
+          out.push(occ);
+        }
+      }
     }
     if (!opts.text && db.settings.holidays) {
       const y0 = Number(fromYmd.slice(0, 4)), y1 = Number(toYmd.slice(0, 4));
@@ -526,7 +765,11 @@ const Store = (() => {
     addCal, updateCal, setCalVisible, deleteCal,
     addEvent, updateEvent, replaceEvent, removeEvent,
     addException, addOverride, splitAt, replaceData,
-    normalize, expand, occurrenceOf, holidaysFor, loadSample
+    normalize, expand, occurrenceOf, holidaysFor, loadSample,
+    TASKS_CAL,
+    tasks, findTask, normalizeTask,
+    addTask, updateTask, removeTask, setTaskCompleted,
+    toggleTaskBlock, moveTaskBlock, removeTaskBlock, scheduleTasks
   };
 })();
 

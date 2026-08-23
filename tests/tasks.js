@@ -1,0 +1,272 @@
+'use strict';
+/* Tasks & scheduler tests: node tests/tasks.js — no network.
+   Covers the scheduling engine (splitting, windows, busy avoidance,
+   deadlines, priorities, dependencies, determinism), store CRUD +
+   undo, block lifecycle (done/move/remove → completion outcomes),
+   calendar expansion of blocks, and AI task parsing (mocked). */
+
+require('../js/util.js');
+require('../js/tz.js');
+require('../js/recurrence.js');
+require('../js/scheduler.js');
+require('../js/store.js');
+require('../js/nlp.js');
+require('../js/ai.js');
+const U = globalThis.U, Scheduler = globalThis.Scheduler, Store = globalThis.Store,
+      NLP = globalThis.NLP, AI = globalThis.AI;
+
+let pass = 0, fail = 0;
+function deepEqual(a, b) {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  return ka.every(k => deepEqual(a[k], b[k]));
+}
+function eq(actual, expected, label) {
+  if (deepEqual(actual, expected)) pass++;
+  else {
+    fail++;
+    console.error(`✗ ${label}\n   expected: ${JSON.stringify(expected)}\n   actual:   ${JSON.stringify(actual)}`);
+  }
+}
+const ok = (cond, label) => { if (cond) pass++; else { fail++; console.error(`✗ ${label}`); } };
+
+const TODAY = U.today();
+const D = n => U.addDays(TODAY, n);
+
+/* localStorage stub (AI key storage) */
+const mem = {};
+globalThis.localStorage = {
+  getItem: k => (k in mem ? mem[k] : null),
+  setItem: (k, v) => { mem[k] = String(v); },
+  removeItem: k => { delete mem[k]; }
+};
+
+/* fresh sandbox per section */
+function sandbox() {
+  // keep only what we make here
+  Store.tx('sandbox', () => { Store.events().length = 0; Store.tasks().length = 0; });
+}
+let uidc = 0;
+const mkTask = over => Object.assign({
+  id: 't' + (++uidc), title: 'task', estimatedDuration: 60, priority: 'med',
+  splittable: true, minimumBlock: 25, energyLevel: 'medium', schedulingMode: 'auto',
+  dependencies: [], blocks: []
+}, over);
+
+/* ---------------- engine: windows ---------------- */
+
+eq(Scheduler.windowsFor({ energyLevel: 'high' }, { start: 480, end: 1260 }), [[480, 720]],
+  'energy high → morning window');
+eq(Scheduler.windowsFor({ energyLevel: 'low' }, { start: 480, end: 1260 }), [[1020, 1260]],
+  'energy low → evening window');
+eq(Scheduler.windowsFor({ energyLevel: 'medium' }, { start: 480, end: 1260 }), [[480, 1260]],
+  'energy medium → full window');
+eq(Scheduler.windowsFor({ preferredTimes: [{ f: 540, t: 600 }] }, { start: 480, end: 1260 }),
+  [[540, 600]], 'explicit preferredTimes win over energy');
+
+/* ---------------- engine: placement ---------------- */
+
+{
+  // biology-revision example: 120m, split 30..45 → 45+45+30
+  const res = Scheduler.schedule(
+    [mkTask({ id: 'bio', title: 'Biology revision', deadline: D(4), estimatedDuration: 120,
+      minimumBlock: 30, maximumBlock: 45, energyLevel: 'low' })],
+    [], { today: TODAY });
+  const r = res.get('bio');
+  eq(r.unscheduled, 0, 'bio: fully scheduled');
+  eq(r.blocks.map(b => b.end - b.start), [45, 45, 30], 'bio: 120m splits 45/45/30 under maxBlock');
+  ok(r.blocks.every(b => b.start >= 1020 && b.end <= 1260), 'bio: low-energy evening window honored');
+}
+
+{
+  // busy avoidance: event occupies the whole first evening
+  const res = Scheduler.schedule(
+    [mkTask({ id: 'a', estimatedDuration: 60, minimumBlock: 60, energyLevel: 'low', deadline: D(2) })],
+    [{ date: TODAY, s: 1020, e: 1260 }], { today: TODAY });
+  const r = res.get('a');
+  ok(r.blocks[0].date === D(1), 'busy first evening → block lands next day');
+}
+
+{
+  // non-splittable 90m task needs one contiguous slot
+  const res = Scheduler.schedule(
+    [mkTask({ id: 'ns', estimatedDuration: 90, splittable: false, minimumBlock: 90 })],
+    [], { today: TODAY });
+  const r = res.get('ns');
+  eq(r.blocks.length, 1, 'non-splittable → exactly one block');
+  eq(r.blocks[0].end - r.blocks[0].start, 90, 'non-splittable keeps full duration');
+}
+
+{
+  // impossible before deadline → unscheduled remainder reported
+  const res = Scheduler.schedule(
+    [mkTask({ id: 'imp', estimatedDuration: 600, deadline: TODAY, minimumBlock: 300 })],
+    [], { today: TODAY, dayWindow: { start: 18 * 60, end: 21 * 60 } });
+  eq(res.get('imp').unscheduled > 0, true, 'overflow flagged when window too small');
+}
+
+{
+  // earliestStart gates placement
+  const res = Scheduler.schedule(
+    [mkTask({ id: 'es', estimatedDuration: 30, earliestStart: D(3), deadline: D(9) })],
+    [], { today: TODAY });
+  eq(res.get('es').blocks[0].date, D(3), 'earliestStart respected');
+}
+
+{
+  // dependency: dependent may not start before dependency's last block day
+  const dep = mkTask({ id: 'dep', estimatedDuration: 30, deadline: D(5) });
+  const dependent = mkTask({ id: 'dnt', estimatedDuration: 30, dependencies: ['dep'] });
+  const res = Scheduler.schedule([dependent, dep], [], { today: TODAY });
+  const depLast = res.get('dep').blocks[0].date;
+  ok(res.get('dnt').blocks[0].date > depLast, 'dependent starts after dependency block');
+}
+
+{
+  // priority breaks ties on equal deadlines: high claims today, low is displaced
+  const hi = mkTask({ id: 'hi', title: 'hi', estimatedDuration: 960, deadline: D(1), priority: 'high', minimumBlock: 60 });
+  const lo = mkTask({ id: 'lo', title: 'lo', estimatedDuration: 60, deadline: D(1), priority: 'low' });
+  const res = Scheduler.schedule([lo, hi], [], { today: TODAY, dayWindow: { start: 480, end: 1290 } });
+  const loR = res.get('lo');
+  ok(loR.unscheduled > 0 || loR.blocks[0].date !== TODAY,
+    'low-priority displaced off the first day by high-priority');
+}
+
+{
+  // determinism
+  const t = [mkTask({ id: 'x1', estimatedDuration: 50 }), mkTask({ id: 'x2', estimatedDuration: 80, deadline: D(1) })];
+  const a = JSON.stringify([...Scheduler.schedule(t, [], { today: TODAY }).entries()]);
+  const b = JSON.stringify([...Scheduler.schedule(t, [], { today: TODAY }).entries()]);
+  eq(a, b, 'same inputs → identical plans');
+}
+
+/* ---------------- store integration ---------------- */
+
+sandbox();
+{
+  // normalization
+  const t = Store.addTask({
+    title: '  Write essay  ', project: ' School ', deadline: 'not-a-date',
+    estimatedDuration: -5, priority: 'urgent', minimumBlock: 10, maximumBlock: 5,
+    dependencies: ['self', 'ghost']
+  });
+  eq(t.title, 'Write essay', 'normalize trims title');
+  eq(t.project, 'School', 'normalize trims project');
+  eq(t.deadline, null, 'normalize rejects bad date');
+  eq(t.priority, 'med', 'normalize fixes bad priority');
+  eq(t.minimumBlock <= t.maximumBlock, true, 'min ≤ max enforced');
+  eq(t.dependencies, [], 'self + unknown dependency ids dropped');
+}
+
+{
+  // end-to-end through the store: event conflict steers blocks around
+  const calId = Store.cals()[0].id;
+  Store.events().push(Store.normalize({
+    id: 'ev-conflict', uid: 'ev-conflict', calId, title: 'Dinner',
+    date: TODAY, start: 1020, end: 1260, recur: null, exdates: [], overrides: {}
+  }));
+  const t = Store.addTask({ title: 'Read paper', estimatedDuration: 60, minimumBlock: 60, energyLevel: 'low' });
+  const res = Store.scheduleTasks([t.id]);
+  eq(res[0].unscheduled, 0, 'store schedule: fits');
+  const b = Store.findTask(t.id).blocks[0];
+  ok(!(b.date === TODAY && b.start < 1260 && b.end > 1020),
+    'store schedule avoids conflicting event');
+}
+
+{
+  // expansion + done flow + completion outcome
+  const t = Store.addTask({ title: 'Expand me', estimatedDuration: 50, minimumBlock: 25 });
+  Store.scheduleTasks([t.id]);
+  const occs = Store.expand(TODAY, D(7), { all: true }).filter(o => o.isTask && o.title === 'Expand me');
+  ok(occs.length >= 1, 'expand surfaces task blocks');
+  eq(occs[0].calId, 'tasks', 'block occ uses tasks pseudo-calendar');
+  ok(occs.every(o => o.ev === null && typeof o.blockIdx === 'number'), 'block occ shape');
+
+  const t2 = Store.findTask(t.id);
+  ok(!t2.completed, 'not complete initially');
+  for (let i = 0; i < t2.blocks.length; i++) Store.toggleTaskBlock(t2.id, i);
+  ok(Store.findTask(t.id).completed, 'all blocks done → task completed');
+  const occDone = Store.expand(TODAY, D(7), { all: true }).filter(o => o.isTask && o.title === 'Expand me');
+  ok(occDone.every(o => o.done === true), 'expanded blocks reflect done state');
+
+  // reopen one block → completed flips back
+  Store.toggleTaskBlock(t.id, 0);
+  ok(Store.findTask(t.id).completed === false, 'reopening a block reopens the task');
+}
+
+{
+  // undo covers tasks
+  const before = Store.tasks().length;
+  const t = Store.addTask({ title: 'undoable task' });
+  eq(Store.tasks().length, before + 1, 'task added');
+  Store.undo();
+  eq(Store.tasks().length, before, 'undo removes task');
+  Store.redo();
+  eq(Store.tasks().length, before + 1, 'redo restores task');
+  Store.removeTask(Store.tasks()[Store.tasks().length - 1].id);
+}
+
+{
+  // moveTaskBlock validation
+  const t = Store.addTask({ title: 'movable', estimatedDuration: 30, minimumBlock: 30 });
+  Store.scheduleTasks([t.id]);
+  const idx = 0;
+  Store.moveTaskBlock(t.id, idx, { date: D(6), start: 99999, end: 55 });
+  const b = Store.findTask(t.id).blocks[idx];
+  eq([b.date, b.start], [D(6), 1439], 'move clamps start into range');
+  ok(b.end > b.start, 'move keeps end after start');
+}
+
+{
+  // visibility gate
+  Store.setSetting('tasks', false);
+  const visCount = Store.expand(TODAY, D(7)).filter(o => o.isTask).length;
+  const allCount = Store.expand(TODAY, D(7), { all: true }).filter(o => o.isTask).length;
+  Store.setSetting('tasks', true);
+  ok(visCount === 0 && allCount >= 0, 'settings.tasks=false hides blocks from normal expand');
+}
+
+{
+  // backup round-trip includes tasks
+  const data = Store.getData();
+  ok(Array.isArray(data.tasks), 'getData carries tasks');
+}
+
+/* ---------------- AI.parseTask (mocked) ---------------- */
+
+(async () => {
+  const CTX = { today: TODAY, nowMin: 600, defaultDur: 60 };
+  {
+    AI.setKey('sk-or-v1-test');
+    AI._setFetch(async () => ({
+      ok: true, status: 200,
+      json: async () => ({ choices: [{ message: { content:
+        'Planning:\n{"title":"Biology revision","project":"School","deadline":"' + D(4) + '",' +
+        '"estimatedDuration":120,"priority":"high","splittable":true,' +
+        '"minimumBlock":30,"maximumBlock":45,"energyLevel":"low","bogus":42}' } }] })
+    }));
+    const p = await AI.parseTask('revise biology by friday 2h', CTX);
+    eq(p.title, 'Biology revision', 'ai task: title');
+    eq(p.project, 'School', 'ai task: project');
+    eq(p.deadline, D(4), 'ai task: deadline');
+    eq(p.estimatedDuration, 120, 'ai task: duration');
+    eq(p.priority, 'high', 'ai task: priority');
+    eq(p.minimumBlock, 30, 'ai task: min block');
+    ok(p.bogus === undefined, 'ai task: unknown keys not carried');
+  }
+  {
+    AI._setFetch(async () => ({
+      ok: true, status: 200,
+      json: async () => ({ choices: [{ message: { content: '{"title":"","estimatedDuration":99999}' } }] })
+    }));
+    const p = await AI.parseTask('do the thing', CTX);
+    eq(p.title, 'do the thing', 'ai task: empty title falls back to input');
+    eq(p.estimatedDuration, 60, 'ai task: absurd duration rejected → baseline');
+  }
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });
