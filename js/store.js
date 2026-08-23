@@ -10,8 +10,11 @@
  *     enddate: 'YYYY-MM-DD' | null,  // last day (null = single day)
  *     start: minutes|null,           // null = all-day
  *     end:   minutes|null,           // end <= start means "spills past midnight"
- *     recur: { freq:'D'|'W'|'M'|'Y', interval, byday:['MO'..], count, until } | null,
+ *   recur: { freq:'D'|'W'|'M'|'Y', interval, byday:['MO'..,'-1FR'], count,
+ *            until:{date}|{utc}|{ymd,min}, bymonth, bymonthday, wkst } | null,
  *     exdates: ['YYYY-MM-DD'],       // deleted occurrences
+ *     rdates:  ['YYYY-MM-DD'],       // extra occurrences added to the set
+ *     tz:      'Area/City' | unset,  // IANA zone; unset = floating local
  *     overrides: { 'YYYY-MM-DD': {date,start,end,title,...} }, // edited occurrences (keyed by slot)
  *     reminder: minutes|null }
  * ------------------------------------------------------------------ */
@@ -167,7 +170,9 @@ const Store = (() => {
     ev.title = (ev.title || '').trim();
     ev.location = ev.location || '';
     ev.notes = ev.notes || '';
-    ev.exdates = ev.exdates || [];
+    if (!TZ.isValidZone(ev.tz)) delete ev.tz; // '' / undefined = floating local
+    ev.exdates = [...new Set((ev.exdates || []).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort();
+    ev.rdates = [...new Set((ev.rdates || []).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort();
     ev.overrides = ev.overrides || {};
     if (ev.start == null) {
       ev.end = null;
@@ -181,8 +186,34 @@ const Store = (() => {
       }
     }
     if (ev.recur) {
-      ev.recur.interval = ev.recur.interval || 1;
-      if (!['D', 'W', 'M', 'Y'].includes(ev.recur.freq)) ev.recur = null;
+      const r = ev.recur;
+      r.interval = Math.max(1, parseInt(r.interval, 10) || 1);
+      if (!['D', 'W', 'M', 'Y'].includes(r.freq)) { ev.recur = null; }
+      else {
+        if (Array.isArray(r.byday)) {
+          r.byday = r.byday.filter(b => /^[+-]?\d{0,2}(SU|MO|TU|WE|TH|FR|SA)$/i.test(String(b).trim()))
+            .map(b => String(b).trim().toUpperCase());
+          if (!r.byday.length) delete r.byday;
+        }
+        for (const k of ['bymonthday']) {
+          if (Array.isArray(r[k])) {
+            r[k] = r[k].filter(n => Number.isFinite(n) && n !== 0 && Math.abs(n) <= 31);
+            if (!r[k].length) delete r[k];
+          }
+        }
+        if (Array.isArray(r.bymonth)) {
+          r.bymonth = r.bymonth.filter(n => n >= 1 && n <= 12);
+          if (!r.bymonth.length) delete r.bymonth;
+        }
+        if (r.until != null) {
+          // accept legacy 'YYYY-MM-DD' strings → { date }
+          if (typeof r.until === 'string') r.until = /^\d{4}-\d{2}-\d{2}$/.test(r.until)
+            ? { date: r.until } : Recur.parse('FREQ=DAILY;UNTIL=' + r.until)?.until || undefined;
+        }
+        if (r.until == null) delete r.until;
+        if (!(r.count = parseInt(r.count, 10) || 0)) delete r.count;
+        if (r.wkst && !/^(SU|MO|TU|WE|TH|FR|SA)$/.test(r.wkst)) delete r.wkst;
+      }
     }
     return ev;
   }
@@ -246,22 +277,28 @@ const Store = (() => {
     const tail = JSON.parse(JSON.stringify(ev));
     tail.id = U.uid(); tail.uid = U.uid();
     tail.date = date;
-    tail.exdates = [];
-    tail.overrides = {};
     tail.created = Date.now();
     // weekly-with-byday anchored so `date` isn't a listed day → add its dow
     if (ev.recur.freq === 'W' && ev.recur.byday && ev.recur.byday.length) {
       const d = U.BYDAY[U.dowOf(date)];
-      if (!ev.recur.byday.includes(d)) tail.recur.byday = [...ev.recur.byday, d];
+      const plain = tail.recur.byday.filter(b => !/[+-]?\d/.test(b.slice(0, -2)));
+      if (!plain.includes(d)) tail.recur.byday = [...tail.recur.byday, d];
     }
     tail.enddate = ev.enddate ? U.addDays(tail.date, U.diffDays(ev.date, ev.enddate)) : null;
     tx('Series split', () => {
       ev.recur.until = U.addDays(date, -1);
       if (ev.recur.count) ev.recur.count = null;
-      // overrides on/after the split point no longer belong to the base
-      const ov = { ...(ev.overrides || {}) };
-      for (const k of Object.keys(ov)) if (k >= date) delete ov[k];
-      ev.overrides = ov;
+      // overrides and exdates on/after the split point move to the tail
+      const ovBase = {}, ovTail = {};
+      for (const [k, v] of Object.entries(ev.overrides || {})) {
+        (k >= date ? ovTail : ovBase)[k] = v;
+      }
+      ev.overrides = ovBase;
+      tail.overrides = ovTail;
+      const exBase = [], exTail = [];
+      for (const k of ev.exdates || []) ((k >= date ? exTail : exBase).push(k));
+      ev.exdates = exBase;
+      tail.exdates = exTail;
       db.events.push(tail);
     });
     return tail;
@@ -277,42 +314,6 @@ const Store = (() => {
   }
 
   /* ---------------- recurrence expansion ---------------- */
-
-  const BYDAY_INDEX = { SU: 0, MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6 };
-
-  function matchesRecurrence(ev, d) {
-    const r = ev.recur;
-    const dd = U.diffDays(ev.date, d);
-    if (dd < 0) return false;
-    if (r.until && d > r.until) return false;
-    switch (r.freq) {
-      case 'D': return dd % r.interval === 0;
-      case 'W': {
-        const dows = (r.byday && r.byday.length ? r.byday : [U.BYDAY[U.dowOf(ev.date)]])
-          .map(b => BYDAY_INDEX[b]).sort((a, b) => a - b);
-        if (!dows.includes(U.dowOf(d))) return false;
-        // week index relative to the week of the series anchor (weeks start Sunday)
-        const wAnchor = U.startOfWeek(ev.date, 0);
-        const wD = U.startOfWeek(d, 0);
-        const wks = Math.round((U.fromYMD(wD) - U.fromYMD(wAnchor)) / (7 * 86400000));
-        return ((wks % r.interval) + r.interval) % r.interval === 0;
-      }
-      case 'M': {
-        const a = U.fromYMD(ev.date), b = U.fromYMD(d);
-        const months = (b.getFullYear() - a.getFullYear()) * 12 + (b.getMonth() - a.getMonth());
-        if (months % r.interval !== 0) return false;
-        // same day-of-month (skip months that lack it)
-        const lastDay = new Date(b.getFullYear(), b.getMonth() + 1, 0).getDate();
-        return a.getDate() <= lastDay && b.getDate() === a.getDate();
-      }
-      case 'Y': {
-        const a = U.fromYMD(ev.date), b = U.fromYMD(d);
-        return (b.getFullYear() - a.getFullYear()) % r.interval === 0 &&
-               b.getMonth() === a.getMonth() && b.getDate() === a.getDate();
-      }
-    }
-    return false;
-  }
 
   /* effective span (in days, ≥0) of an event occurrence */
   function spanDays(ev) {
@@ -361,7 +362,6 @@ const Store = (() => {
   function expand(fromYmd, toYmd, opts = {}) {
     const vis = opts.all ? null : visibleCalIds();
     const out = [];
-    const horizon = U.addDays(toYmd, 370); // safety bound for count-based recurrence
     for (const ev of db.events) {
       if (vis && !vis.has(ev.calId)) continue;
       if (opts.text) {
@@ -369,7 +369,7 @@ const Store = (() => {
         const hay = `${ev.title} ${ev.location} ${ev.notes}`.toLowerCase();
         if (!hay.includes(t)) continue;
       }
-      expandOne(ev, fromYmd, toYmd, horizon, out);
+      expandOne(ev, fromYmd, toYmd, null, out);
     }
     if (!opts.text && db.settings.holidays) {
       const y0 = Number(fromYmd.slice(0, 4)), y1 = Number(toYmd.slice(0, 4));
@@ -392,6 +392,17 @@ const Store = (() => {
     return out;
   }
 
+  /* Occurrence dates of a recurring event overlapping the scan window,
+     computed by the hardened engine. Returns slot dates ascending,
+     EXDATEs removed, RDATEs merged in, COUNT/UNTIL honored. */
+  function recurSlots(ev, scanFrom, toYmd) {
+    const dates = Recur.expand(ev.recur, ev.date, scanFrom, toYmd, { tz: TZ.zoneOf(ev), startMin: ev.start });
+    const set = new Set(dates);
+    for (const rd of ev.rdates || []) if (rd >= scanFrom && rd <= toYmd) set.add(rd);
+    for (const ex of ev.exdates || []) set.delete(ex);
+    return [...set].sort(U.cmp);
+  }
+
   function expandOne(ev, fromYmd, toYmd, horizon, out) {
     if (!ev.recur) {
       const occ = makeOcc(ev, ev.date, false);
@@ -400,23 +411,14 @@ const Store = (() => {
       if (occEnd >= fromYmd && ev.date <= toYmd) out.push(occ);
       return;
     }
-    const ex = new Set(ev.exdates || []);
-    let d = ev.date;
-    let n = 0;
-    let guard = 0;
-    while (d <= toYmd && guard++ < 40000) {
-      if (d > horizon) break;
-      if (matchesRecurrence(ev, d)) {
-        n++;
-        if (!ev.recur.count || n <= ev.recur.count) {
-          const occ = makeOcc(ev, d, true);
-          let occEnd = occ.enddate;
-          if (ev.start != null && ev.end != null && ev.end <= ev.start) occEnd = U.addDays(occEnd, 1);
-          if (!ex.has(d) && occEnd >= fromYmd) out.push(occ);
-          if (ev.recur.count && n >= ev.recur.count) break;
-        } else break;
-      }
-      d = U.addDays(d, 1);
+    // an occurrence starting earlier can still overlap the window via its span
+    const back = spanDays(ev) + (ev.start != null && ev.end != null && ev.end <= ev.start ? 1 : 0);
+    const scanFrom = U.addDays(fromYmd, -back);
+    for (const d of recurSlots(ev, scanFrom, toYmd)) {
+      const occ = makeOcc(ev, d, true);
+      let occEnd = occ.enddate;
+      if (ev.start != null && ev.end != null && ev.end <= ev.start) occEnd = U.addDays(occEnd, 1);
+      if (occEnd >= fromYmd) out.push(occ);
     }
   }
 

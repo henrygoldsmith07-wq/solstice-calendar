@@ -5,7 +5,7 @@
   "description": "Local-first calendar web app — no account, no server, no tracking.",
   "scripts": {
     "build": "echo \"Static site — nothing to build; Vercel serves the repo root.\"",
-    "test": "node tests/test.js && node tests/integration.js",
+    "test": "node tests/test.js && node tests/recurrence.js && node tests/integration.js",
     "start": "node server.js"
   },
   "devDependencies": {

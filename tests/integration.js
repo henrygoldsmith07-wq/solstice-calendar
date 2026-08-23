@@ -34,7 +34,7 @@ const dom = new JSDOM(html, {
 });
 
 const window = dom.window, document = window.document;
-for (const f of ['util.js', 'store.js', 'nlp.js', 'ics.js', 'views.js', 'ui.js', 'app.js']) {
+for (const f of ['util.js', 'tz.js', 'recurrence.js', 'store.js', 'nlp.js', 'ics.js', 'views.js', 'ui.js', 'app.js']) {
   window.eval(fs.readFileSync(path.join(ROOT, 'js', f), 'utf8'));
 }
 
@@ -107,6 +107,7 @@ const fire = (el, type, opts = {}) => {
   /* ---------- E. popover + delete single occurrence ---------- */
   window.Views.setView('week');
   window.Views.goToday();
+  $$('.toast').forEach(t => t.remove()); // stale toasts would steal the Undo click
   const weekEvts = () => $$('#view .evt');
   ok(weekEvts().length > 0, 'week has blocks for popover test');
   const block = weekEvts()[0];
@@ -118,10 +119,6 @@ const fire = (el, type, opts = {}) => {
   ok($('.pop .pop-title'), 'popover shows title');
   const occ = window.UI.currentOcc;
   ok(!!occ, 'popover tracks occurrence');
-  // Toasts from earlier sections are still on screen (they live ~4.8s) and each
-  // carries its own action button, so index-based lookup below would hit the
-  // wrong one. Clear them so only this section's toast is present.
-  $$('.toast').forEach(t => t.remove());
   if (occ && occ.isRec) {
     // recurring → Delete → scope dialog → This event
     $$('.pop-actions button').find(b => b.textContent === 'Delete').click();
@@ -138,6 +135,8 @@ const fire = (el, type, opts = {}) => {
     await sleep(30);
     ok(!window.Store.findEvent(occ.id), 'non-recurring event deleted');
     ok($$('.toast').length > 0, 'delete toast with undo');
+    // select by label, not index: any toast raised between the clear above and
+    // here would otherwise put its own action button first
     const undoBtn = $$('.toast button').find(b => b.textContent === 'Undo');
     undoBtn && undoBtn.click();
     ok(!!window.Store.findEvent(occ.id), 'undo restored event');
@@ -248,7 +247,8 @@ const fire = (el, type, opts = {}) => {
   eq($$('#view .evt').length, withAll, 'toggling back restores events');
 
   /* ---------- K. edit modal on occurrence + save 'this' ---------- */
-  const anyBlock = $$('#view .evt')[0];
+  // deterministic target: the restored 'Single' event (non-recurring → Save closes directly)
+  const anyBlock = $$('#view .evt').find(b => b.dataset.key.startsWith('sing1')) || $$('#view .evt')[0];
   if (anyBlock) {
     fire(anyBlock, 'pointerdown', { button: 0, clientX: 5, clientY: 5 });
     fire(window, 'pointerup', { clientX: 5, clientY: 5 });

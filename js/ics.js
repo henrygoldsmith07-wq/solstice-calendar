@@ -1,9 +1,13 @@
 'use strict';
 /* ------------------------------------------------------------------ *
  * ICS — RFC 5545 (iCalendar) import & export.
- * Times are exported as floating local (portable, no TZ data needed);
- * UTC "Z" timestamps on import are converted to local. Date-only
- * values map to all-day events (DTEND is exclusive, per spec).
+ *
+ * Timezones: events with an IANA `tz` export as wall-clock local time
+ * with a TZID param, plus minimal VTIMEZONE components; floating
+ * (tz-less) events stay floating for portability. UTC "Z" timestamps
+ * on import convert into the event's zone (or browser-local when no
+ * TZID is present). Date-only values map to all-day events (DTEND is
+ * exclusive, per spec).
  * ------------------------------------------------------------------ */
 const ICS = (() => {
 
@@ -31,22 +35,18 @@ const ICS = (() => {
     min = ((min % 1440) + 1440) % 1440;
     return `${dCompact(ymd)}T${U.toHHMM(min).replace(':', '')}00`;
   };
-  const nowUtcCompact = () => {
-    const d = new Date();
-    return d.getUTCFullYear() + U.pad2(d.getUTCMonth() + 1) + U.pad2(d.getUTCDate()) +
-      'T' + U.pad2(d.getUTCHours()) + U.pad2(d.getUTCMinutes()) + U.pad2(d.getUTCSeconds()) + 'Z';
-  };
+  const nowUtcCompact = () => TZ.toUtcCompact(Date.now());
 
   function rruleOf(ev) {
     if (!ev.recur) return null;
-    const r = ev.recur, p = [];
-    p.push('FREQ=' + ({ D: 'DAILY', W: 'WEEKLY', M: 'MONTHLY', Y: 'YEARLY' })[r.freq]);
-    if (r.interval > 1) p.push('INTERVAL=' + r.interval);
-    if (r.byday && r.byday.length) p.push('BYDAY=' + r.byday.join(','));
-    if (r.count) p.push('COUNT=' + r.count);
-    if (r.until) p.push('UNTIL=' + dtLocal(r.until, 23 * 60 + 59));
-    return p.join(';');
+    return Recur.serialize(ev.recur);
   }
+
+  /* DTSTART line for a timed event, honoring its IANA zone */
+  const dtStartLine = (ev, ymd, min) =>
+    (TZ.isValidZone(ev.tz)
+      ? `DTSTART;TZID=${ev.tz}:` + dtLocal(ymd, min)
+      : 'DTSTART:' + dtLocal(ymd, min));
 
   function veventLines(ev) {
     const L = [];
@@ -61,12 +61,13 @@ const ICS = (() => {
       // timed: effective end datetime (handles spill & multi-day)
       const dur = ev.end - ev.start;
       const lastDay = ev.enddate || (dur > 0 ? ev.date : U.addDays(ev.date, 1));
-      L.push('DTSTART:' + dtLocal(ev.date, ev.start));
-      L.push('DTEND:' + dtLocal(lastDay, ev.end));
+      L.push(dtStartLine(ev, ev.date, ev.start));
+      L.push(dtStartLine(ev, lastDay, ev.end).replace('DTSTART', 'DTEND'));
     }
     const rr = rruleOf(ev);
     if (rr) L.push('RRULE:' + rr);
     if (ev.exdates && ev.exdates.length) L.push('EXDATE;VALUE=DATE:' + ev.exdates.map(dCompact).join(','));
+    if (ev.rdates && ev.rdates.length) L.push('RDATE;VALUE=DATE:' + ev.rdates.map(dCompact).join(','));
     if (ev.title) L.push('SUMMARY:' + esc(ev.title));
     if (ev.location) L.push('LOCATION:' + esc(ev.location));
     if (ev.notes) L.push('DESCRIPTION:' + esc(ev.notes));
@@ -79,15 +80,19 @@ const ICS = (() => {
       L.push('BEGIN:VEVENT');
       L.push('UID:' + (ev.uid || ev.id) + '@solstice.local');
       L.push('DTSTAMP:' + nowUtcCompact());
-      L.push('RECURRENCE-ID;VALUE=DATE:' + dCompact(slot));
+      L.push((TZ.isValidZone(ev.tz)
+        ? `RECURRENCE-ID;TZID=${ev.tz}:` + dtLocal(slot, ev.start || 0)
+        : (ev.start == null
+          ? 'RECURRENCE-ID;VALUE=DATE:' + dCompact(slot)
+          : 'RECURRENCE-ID:' + dtLocal(slot, ev.start))));
       const od = ov.date || slot;
       if (ov.start == null) {
         L.push('DTSTART;VALUE=DATE:' + dCompact(od));
         L.push('DTEND;VALUE=DATE:' + dCompact(U.addDays(ov.enddate || od, 1)));
       } else {
         const dur = (ov.end ?? ov.start + 60) - ov.start;
-        L.push('DTSTART:' + dtLocal(od, ov.start));
-        L.push('DTEND:' + dtLocal(dur > 0 ? od : U.addDays(od, 1), ov.end ?? ov.start + 60));
+        L.push(dtStartLine({ tz: ev.tz }, od, ov.start));
+        L.push(dtStartLine({ tz: ev.tz }, dur > 0 ? od : U.addDays(od, 1), ov.end ?? ov.start + 60).replace('DTSTART', 'DTEND'));
       }
       L.push('SUMMARY:' + esc(ov.title != null ? ov.title : ev.title));
       if (ov.location != null ? ov.location : ev.location) L.push('LOCATION:' + esc(ov.location != null ? ov.location : ev.location));
@@ -98,6 +103,15 @@ const ICS = (() => {
     return L;
   }
 
+  /* VTIMEZONE blocks for every distinct event zone in the store */
+  function vtimezoneBlocks() {
+    const zones = [...new Set(Store.events()
+      .filter(ev => TZ.isValidZone(ev.tz))
+      .map(ev => ev.tz))];
+    const year = new Date().getFullYear();
+    return zones.flatMap(z => TZ.vtimezone(z, year));
+  }
+
   function exportString(calName) {
     const lines = [
       'BEGIN:VCALENDAR', 'VERSION:2.0',
@@ -105,6 +119,7 @@ const ICS = (() => {
       'METHOD:PUBLISH'
     ];
     if (calName) lines.push('X-WR-CALNAME:' + esc(calName));
+    lines.push(...vtimezoneBlocks());
     for (const ev of Store.events()) lines.push(...veventLines(ev));
     lines.push('END:VCALENDAR');
     return lines.flatMap(fold).join(CRLF);
@@ -147,7 +162,7 @@ const ICS = (() => {
     return { name: name.toUpperCase(), params, value };
   }
 
-  /* '20260821', '20260821T140000', '...Z' → { ymd, min, dateOnly } local */
+  /* '20260821', '20260821T140000', '...Z' → { ymd?, min?, dateOnly?, utc? } */
   function parseDt(value, params) {
     value = value.trim();
     if ((params.VALUE || '').toUpperCase() === 'DATE' || /^\d{8}$/.test(value)) {
@@ -156,10 +171,17 @@ const ICS = (() => {
     const m = value.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/);
     if (!m) return null;
     if (m[7] === 'Z') {
-      const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]));
-      return { ymd: U.ymdOf(d), min: d.getHours() * 60 + d.getMinutes(), dateOnly: false };
+      return { utc: Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]), dateOnly: false };
     }
     return { ymd: `${m[1]}-${m[2]}-${m[3]}`, min: (+m[4]) * 60 + (+m[5]), dateOnly: false };
+  }
+
+  /* resolve parsed dt against an IANA zone: UTC instants become wall
+     time there; explicit wall values pass through untouched */
+  function resolveDt(dt, zone) {
+    if (!dt) return null;
+    if (dt.utc != null) return { ...TZ.utcToWall(dt.utc, zone), dateOnly: false };
+    return dt;
   }
 
   /* ISO 8601 duration → minutes (days count as 1440) */
@@ -170,22 +192,7 @@ const ICS = (() => {
     return m[1] === '-' ? -min : min;
   }
 
-  function parseRRule(v) {
-    const out = { interval: 1 };
-    for (const part of v.split(';')) {
-      const eq = part.indexOf('='); if (eq < 0) continue;
-      const k = part.slice(0, eq).toUpperCase(), val = part.slice(eq + 1);
-      if (k === 'FREQ') out.freq = { DAILY: 'D', WEEKLY: 'W', MONTHLY: 'M', YEARLY: 'Y' }[val.toUpperCase()] || null;
-      else if (k === 'INTERVAL') out.interval = Math.max(1, parseInt(val, 10) || 1);
-      else if (k === 'COUNT') out.count = parseInt(val, 10) || null;
-      else if (k === 'UNTIL') { const dt = parseDt(val, {}); if (dt) out.until = dt.ymd; }
-      else if (k === 'BYDAY') {
-        out.byday = val.split(',').map(s => s.trim().slice(-2).toUpperCase())
-          .filter(s => /^[A-Z]{2}$/.test(s));
-      }
-    }
-    return out.freq ? out : null;
-  }
+  const parseRRule = v => Recur.parse(v);
 
   /* → { events: [...solstice models], skipped: n } */
   function parse(text) {
@@ -196,7 +203,7 @@ const ICS = (() => {
       const p = parseProp(line);
       if (!p) continue;
       if (p.name === 'BEGIN') {
-        if (p.value.toUpperCase() === 'VEVENT') cur = { exdates: [], alarms: [] };
+        if (p.value.toUpperCase() === 'VEVENT') cur = { exdates: [], rdates: [], alarms: [] };
         else if (cur && p.value.toUpperCase() === 'VALARM') inAlarm++;
         continue;
       }
@@ -210,11 +217,17 @@ const ICS = (() => {
       if (p.name === 'EXDATE') {
         for (const v of p.value.split(',')) {
           const dt = parseDt(v, p.params);
-          if (dt) cur.exdates.push(dt.ymd);
+          if (dt) cur.exdates.push({ dt, params: p.params });
+        }
+      } else if (p.name === 'RDATE') {
+        for (const v of p.value.split(',')) {
+          const val = v.includes('/') ? v.slice(0, v.indexOf('/')) : v; // PERIOD → start
+          const dt = parseDt(val, p.params);
+          if (dt) cur.rdates.push({ dt, params: p.params });
         }
       } else if (p.name === 'RECURRENCE-ID') {
         const dt = parseDt(p.value, p.params);
-        if (dt) cur.rid = dt.ymd;
+        if (dt) cur.rid = { dt, params: p.params };
       } else if (['DTSTART', 'DTEND', 'DURATION', 'RRULE', 'SUMMARY', 'LOCATION',
                   'DESCRIPTION', 'UID', 'STATUS', 'TRANSP'].includes(p.name)) {
         cur[p.name] = p.value;
@@ -229,9 +242,14 @@ const ICS = (() => {
 
     for (const r of raw) {
       if (r.STATUS === 'CANCELLED') { skipped++; continue; }
-      const ds = r.DTSTART ? parseDt(r.DTSTART, r.dtstartParams || {}) : null;
+      const startParams = r.dtstartParams || {};
+      // event zone: TZID on DTSTART, else floating/UTC → browser-local
+      const evTz = TZ.isValidZone(startParams.TZID) ? startParams.TZID : null;
+      const baseZone = evTz || TZ.localZone;
+      const ds = r.DTSTART ? resolveDt(parseDt(r.DTSTART, startParams), baseZone) : null;
       if (!ds) { skipped++; continue; }
       let de = r.DTEND ? parseDt(r.DTEND, r.dtendParams || {}) : null;
+      if (de && de.utc != null) de = resolveDt(de, baseZone);
       if (!de && r.DURATION) {
         const dmin = parseDuration(r.DURATION);
         if (dmin != null) {
@@ -240,6 +258,7 @@ const ICS = (() => {
           de = { ymd: U.addDays(ds.ymd, dayShift), min: ((endMinTotal % 1440) + 1440) % 1440, dateOnly: ds.dateOnly };
         }
       }
+      const slotOf = e => resolveDt(e.dt, TZ.isValidZone(e.params.TZID) ? e.params.TZID : baseZone).ymd;
       const recur = r.RRULE ? parseRRule(r.RRULE) : null;
       const alarm = r.alarms.find(a => a.name === 'TRIGGER' && /-P/.test(a.value));
       let reminder = null;
@@ -257,9 +276,13 @@ const ICS = (() => {
         date: ds.ymd,
         start: ds.dateOnly ? null : ds.min,
         end: null, enddate: null,
-        recur, exdates: [...new Set(r.exdates)], overrides: {},
+        recur,
+        exdates: [...new Set(r.exdates.map(slotOf))],
+        rdates: [...new Set(r.rdates.map(slotOf))],
+        overrides: {},
         reminder
       };
+      if (evTz) model.tz = evTz;
 
       if (ds.dateOnly) {
         // DTEND is exclusive → inclusive last day = dtend - 1
@@ -277,12 +300,13 @@ const ICS = (() => {
 
       if (r.rid) {
         // edited occurrence of a series already imported?
+        const ridSlot = slotOf(r.rid);
         const parent = byUid.get(uid);
         if (parent) {
           const patch = { date: model.date, start: model.start, end: model.end, title: model.title,
                           location: model.location, notes: model.notes, reminder: model.reminder };
           if (model.start == null && model.enddate) patch.enddate = model.enddate;
-          parent.overrides[r.rid] = patch;
+          parent.overrides[ridSlot] = patch;
           continue;
         }
         // no parent seen (or ordering) — import as standalone
