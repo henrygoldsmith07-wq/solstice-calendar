@@ -34,7 +34,7 @@ const dom = new JSDOM(html, {
 });
 
 const window = dom.window, document = window.document;
-for (const f of ['util.js', 'store.js', 'nlp.js', 'ics.js', 'views.js', 'ui.js', 'app.js']) {
+for (const f of ['util.js', 'tz.js', 'recurrence.js', 'store.js', 'nlp.js', 'ics.js', 'views.js', 'ui.js', 'app.js']) {
   window.eval(fs.readFileSync(path.join(ROOT, 'js', f), 'utf8'));
 }
 
@@ -107,6 +107,7 @@ const fire = (el, type, opts = {}) => {
   /* ---------- E. popover + delete single occurrence ---------- */
   window.Views.setView('week');
   window.Views.goToday();
+  $$('.toast').forEach(t => t.remove()); // stale toasts would steal the Undo click
   const weekEvts = () => $$('#view .evt');
   ok(weekEvts().length > 0, 'week has blocks for popover test');
   const block = weekEvts()[0];
@@ -243,7 +244,8 @@ const fire = (el, type, opts = {}) => {
   eq($$('#view .evt').length, withAll, 'toggling back restores events');
 
   /* ---------- K. edit modal on occurrence + save 'this' ---------- */
-  const anyBlock = $$('#view .evt')[0];
+  // deterministic target: the restored 'Single' event (non-recurring → Save closes directly)
+  const anyBlock = $$('#view .evt').find(b => b.dataset.key.startsWith('sing1')) || $$('#view .evt')[0];
   if (anyBlock) {
     fire(anyBlock, 'pointerdown', { button: 0, clientX: 5, clientY: 5 });
     fire(window, 'pointerup', { clientX: 5, clientY: 5 });

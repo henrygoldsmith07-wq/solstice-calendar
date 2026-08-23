@@ -4,7 +4,10 @@
   "private": true,
   "description": "Local-first calendar web app — no account, no server, no tracking.",
   "scripts": {
-    "test": "node tests/test.js && node tests/integration.js",
+    "test": "node tests/test.js && node tests/recurrence.js && node tests/integration.js",
     "start": "node server.js"
+  },
+  "devDependencies": {
+    "jsdom": "^30.0.1"
   }
 }
