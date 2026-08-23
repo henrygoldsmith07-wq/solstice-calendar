@@ -135,7 +135,10 @@ const fire = (el, type, opts = {}) => {
     await sleep(30);
     ok(!window.Store.findEvent(occ.id), 'non-recurring event deleted');
     ok($$('.toast').length > 0, 'delete toast with undo');
-    $$('.toast button')[0] && $$('.toast button')[0].click();
+    // select by label, not index: any toast raised between the clear above and
+    // here would otherwise put its own action button first
+    const undoBtn = $$('.toast button').find(b => b.textContent === 'Undo');
+    undoBtn && undoBtn.click();
     ok(!!window.Store.findEvent(occ.id), 'undo restored event');
   }
 
