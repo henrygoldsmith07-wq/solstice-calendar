@@ -4,8 +4,12 @@
   "private": true,
   "description": "Local-first calendar web app — no account, no server, no tracking.",
   "scripts": {
+<<<<<<< HEAD
     "build": "echo \"Static site — nothing to build; Vercel serves the repo root.\"",
     "test": "node tests/test.js && node tests/recurrence.js && node tests/integration.js",
+=======
+    "test": "node tests/test.js && node tests/ai.js && node tests/recurrence.js && node tests/integration.js",
+>>>>>>> d898711 (feat: AI quick-add via OpenRouter (CalendarAI))
     "start": "node server.js"
   },
   "devDependencies": {

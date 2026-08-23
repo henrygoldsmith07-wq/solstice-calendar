@@ -278,7 +278,7 @@ const NLP = (() => {
     return bits.join(' ');
   }
 
-  return { parse };
+  return { parse, summarize };
 })();
 
 if (typeof globalThis !== "undefined") globalThis.NLP = NLP;

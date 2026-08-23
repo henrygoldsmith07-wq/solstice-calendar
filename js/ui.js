@@ -585,6 +585,23 @@ const UI = (() => {
       toast(p === 'granted' ? 'Notifications enabled' : 'Notifications blocked');
     });
 
+    /* AI quick-add (OpenRouter) */
+    const aiKeyIn = U.el('input', { type: 'password', placeholder: 'sk-or-v1-…',
+      autocomplete: 'off', spellcheck: 'false', style: 'width:190px' });
+    aiKeyIn.value = AI.getKey() || '';
+    const saveAiKey = () => {
+      AI.setKey(aiKeyIn.value);
+      toast(AI.isEnabled() ? '✨ AI quick-add enabled' : (aiKeyIn.value ? 'That does not look like an OpenRouter key' : 'AI key cleared'));
+      if (!AI.isEnabled()) aiKeyIn.value = '';
+    };
+    aiKeyIn.addEventListener('change', saveAiKey);
+    aiKeyIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveAiKey(); aiKeyIn.blur(); } });
+    const nameOf = id => (Object.keys(AI.ALLOWED).find(k => AI.ALLOWED[k] === id) || id);
+    const aiModelSel = mkSel(AI.chatModels().map(id => [id, nameOf(id)]), AI.selectedModel(),
+      v => { AI.setModel(v); toast('AI model set'); });
+    const aiWrap = U.el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end' },
+      aiModelSel, aiKeyIn);
+
     const actions = U.el('div', { class: 'set-actions' },
       U.el('button', { class: 'btn' }, 'Export .ics'),
       U.el('button', { class: 'btn' }, 'Export backup (JSON)'),
@@ -640,6 +657,7 @@ const UI = (() => {
       row('Default event duration', durSel),
       row('US holidays', U.el('label', { class: 'check-row' }, hol, '')),
       row('Reminders', notifBtn, 'Show a desktop notification'),
+      row('✨ AI quick-add', aiWrap, 'OpenRouter key — stored only in this browser; falls back to offline parsing'),
       actions);
 
     const content = U.el('div', null,
@@ -780,25 +798,57 @@ const UI = (() => {
     const prev = U.$('#qa-preview');
     if (!input) return;
     const ctx = () => ({ today: U.today(), nowMin: U.nowMin(), defaultDur: Store.settings().defaultDur });
+    let aiGen = 0;
+    let aiTimer = null;
 
-    input.addEventListener('input', () => {
-      const txt = input.value.trim();
-      if (!txt) { prev.hidden = true; return; }
+    /* local NLP gives the instant preview; when an OpenRouter key is
+       configured the AI layer refines it asynchronously (stale results
+       are discarded via generation counter) */
+    function aiEnhance(txt, gen) {
+      clearTimeout(aiTimer);
+      if (!AI.isEnabled()) return;
+      aiTimer = setTimeout(async () => {
+        try { await AI._probeLocalKey(); } catch (e) { /* noop */ }
+        if (!AI.isEnabled() || gen !== aiGen || input.value.trim() !== txt) return;
+        try {
+          const p = await AI.parseEvent(txt, ctx());
+          if (gen !== aiGen || input.value.trim() !== txt) return;
+          p.srcText = txt;
+          prev.__parse = p;
+          prev.innerHTML = `<span class="qa-sum">✨ ${U.escapeHtml(p.summary)}</span><kbd>↵ add</kbd>`;
+        } catch (e) { /* silent — local preview already shown */ }
+      }, 350);
+    }
+
+    function render(txt) {
       const p = NLP.parse(txt, ctx());
       prev.hidden = false;
       prev.innerHTML = `<span class="qa-sum">${U.escapeHtml(p.summary)}</span><kbd>↵ add</kbd>`;
       prev.__parse = p;
+      aiEnhance(txt, ++aiGen);
+    }
+
+    const bestParse = () => {
+      const txt = input.value.trim();
+      const cached = prev.__parse;
+      return (cached && cached.ai && cached.srcText === txt && cached.ok) ? cached : NLP.parse(txt, ctx());
+    };
+
+    input.addEventListener('input', () => {
+      const txt = input.value.trim();
+      if (!txt) { prev.hidden = true; aiGen++; clearTimeout(aiTimer); return; }
+      render(txt);
     });
     input.addEventListener('keydown', e => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        const p = NLP.parse(input.value, ctx());
+        const p = bestParse();
         if (!p.title) return;
         const ev = Store.addEvent({
           calId: p.calId || (Store.cals()[0] && Store.cals()[0].id),
           title: p.title, date: p.date, enddate: p.enddate,
           start: p.allDay ? null : p.start, end: p.allDay ? null : p.end,
-          recur: p.recur, location: p.location, notes: p.notes
+          recur: p.recur, location: p.location, notes: p.notes, tz: p.tz
         });
         Views.goTo(ev.date);
         toast(`Added “${ev.title}”`, {
@@ -807,9 +857,11 @@ const UI = (() => {
         });
         input.value = '';
         prev.hidden = true;
+        aiGen++; clearTimeout(aiTimer);
       } else if (e.key === 'Escape') {
         input.value = '';
         prev.hidden = true;
+        aiGen++; clearTimeout(aiTimer);
         input.blur();
       }
     });
