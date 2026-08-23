@@ -81,6 +81,40 @@ const CTX = { today: '2026-08-21', nowMin: 600, defaultDur: 60 }; // Friday
     eq(seen.length, 2, 'exactly one retry after 429');
   }
 
+  /* per-model payment/forbidden blocks skip ahead, not abort */
+  {
+    let calls = 0;
+    AI._setFetch(async () => {
+      calls++;
+      return { ok: false, status: calls === 1 ? 402 : 403 };
+    });
+    let err = null;
+    try { await AI.chat([{ role: 'user', content: 'x' }]); } catch (e) { err = e; }
+    ok(calls > 2, '402/403 keep rotating through the chain');
+    ok(err && /HTTP 403/.test(err.message), 'chain exhaustion surfaces last error');
+  }
+
+  /* fallback chain is the full intelligence-ranked order */
+  eq(AI.chatModels(), [
+    'stealth/ox-alpha',
+    'z-ai/glm-5.2:free',
+    'nvidia/nemotron-3-ultra-550b-a55b:free',
+    'nvidia/nemotron-3-super-120b-a12b:free',
+    'google/gemma-4-31b-it:free',
+    'thinkingmachines/inkling:free',
+    'poolside/laguna-s-2.1:free',
+    'google/gemma-4-26b-a4b-it:free',
+    'nvidia/nemotron-3.5-lightning:free',
+    'thinkingmachines/inkling-small:free',
+    'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+    'nvidia/nemotron-3-nano-30b-a3b:free',
+    'dots-studio/dots-3-note-preview:free',
+    'cohere/north-mini-code:free',
+    'poolside/laguna-xs-2.1:free',
+    'liquid/lfm-2.5-2.6b:free'
+  ], 'fallback chain = intelligence ranking (best first)');
+  eq(AI.DEFAULT_MODEL, 'stealth/ox-alpha', 'default model is top-ranked');
+
   /* hard stop on 401 (bad key) — no pointless retries */
   {
     let calls = 0;

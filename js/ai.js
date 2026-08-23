@@ -21,6 +21,7 @@ const AI = (() => {
     'Inkling Small (free)': 'thinkingmachines/inkling-small:free',
     'S2.1 Pro Free (free)': null,
     'Laguna S 2.1 (free)': 'poolside/laguna-s-2.1:free',
+    'Laguna XS 2.1 (free)': 'poolside/laguna-xs-2.1:free',
     'Inkling (free)': 'thinkingmachines/inkling:free',
     'North Mini Code (free)': 'cohere/north-mini-code:free',
     'GLM 5.2 (free)': 'z-ai/glm-5.2:free',
@@ -33,17 +34,30 @@ const AI = (() => {
     'Nemotron Nano 9B V2 (free)': null,
     'Nemotron 3 Super (free)': 'nvidia/nemotron-3-super-120b-a12b:free'
   };
-  /* free chat models worth trying, best-first (429s rotate down the chain) */
+  /* Chat-capable subset ranked by intelligence (best first).
+     Verified live: ox-alpha answers correctly and isn't bound by the
+     free-pool daily quota; free variants below rotate when their shared
+     50/day allowance is exhausted. Non-chat models (embeddings, rerank,
+     TTS, safety) and unresolvable ids are excluded from the chain. */
   const CHAT_FALLBACKS = [
-    ALLOWED['Nemotron 3 Super (free)'],
-    ALLOWED['GLM 5.2 (free)'],
-    ALLOWED['Nemotron 3 Ultra (free)'],
-    ALLOWED['Gemma 4 31B (free)'],
-    ALLOWED['Laguna S 2.1 (free)'],
+    ALLOWED['Ox Alpha'],                              // stealth frontier preview
+    ALLOWED['GLM 5.2 (free)'],                        // Z.ai flagship line
+    ALLOWED['Nemotron 3 Ultra (free)'],               // 550B MoE flagship
+    ALLOWED['Nemotron 3 Super (free)'],               // 120B mid-flagship
+    ALLOWED['Gemma 4 31B (free)'],                    // dense 31B generalist
+    ALLOWED['Inkling (free)'],                        // Thinking Machines full
+    ALLOWED['Laguna S 2.1 (free)'],                   // Poolside S-tier
+    ALLOWED['Gemma 4 26B A4B (free)'],                // small-active MoE
+    ALLOWED['Nemotron 3.5 Lightning (free)'],         // speed-distilled
     ALLOWED['Inkling Small (free)'],
-    ALLOWED['LFM2.5-2.6B (free)']
+    ALLOWED['Nemotron 3 Nano Omni (free)'],           // reasoning-trained nano
+    ALLOWED['Nemotron 3 Nano 30B A3B (free)'],
+    ALLOWED['Dots3-Note Preview (free)'],             // niche preview
+    ALLOWED['North Mini Code (free)'],                // mini code model
+    ALLOWED['Laguna XS 2.1 (free)'],
+    ALLOWED['LFM2.5-2.6B (free)']                     // edge-size
   ];
-  const DEFAULT_MODEL = ALLOWED['Nemotron 3 Super (free)'];
+  const DEFAULT_MODEL = CHAT_FALLBACKS[0];
 
   const KEY_STORE = 'solstice.aikey';
   const MODEL_STORE = 'solstice.aimodel';
@@ -85,7 +99,8 @@ const AI = (() => {
   /* injectable for tests */
   let _fetch = (typeof fetch === 'function') ? fetch.bind(globalThis) : null;
 
-  /* One completion. Rotates through allowed fallback models on 429/5xx. */
+  /* One completion. Walks the intelligence-ranked chain; only a bad
+     key (401) aborts everything else — per-model failures skip ahead. */
   async function chat(messages, opts = {}) {
     const key = getKey();
     if (!key) throw new Error('ai: no key');
@@ -109,9 +124,9 @@ const AI = (() => {
         });
         if (!res.ok) {
           const e = new Error('ai: HTTP ' + res.status);
-          if (res.status === 429 || res.status >= 500) { lastErr = e; continue; } // rate-limited / upstream → next model
-          e.fatal = true;                                                        // 4xx (bad key etc.) → stop
-          throw e;
+          if (res.status === 401) { e.fatal = true; throw e; }  // bad key → stop everything
+          lastErr = e;                                          // 429/5xx quota/upstream, or
+          continue;                                             // per-model block (402/403/404) → next model
         }
         const j = await res.json();
         const c = j.choices && j.choices[0] && j.choices[0].message;
