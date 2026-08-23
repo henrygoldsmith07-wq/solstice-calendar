@@ -74,7 +74,10 @@ on secure origins: desktop **notifications** for reminders and PWA install.
 - **Multiple color-coded calendars**, show/hide with one click
 - **Search** (`/`) across titles, locations and notes with result jumping
 - **US holidays** built in (computed for any year, incl. Easter)
-- **Reminders** — desktop notifications (opt-in) plus in-app toasts
+- **Reminders** — precise local scheduling, desktop notifications (opt-in)
+  plus in-app toasts, and missed-reminder catch-up. Works while Solstice is
+  open in a tab or installed as a PWA; for OS-level delivery see the
+  reminder ADR (Tauri wrapper is the planned path).
 - **Overlap layout** engine (side-by-side lanes with spanning) for busy days
 - **Current-time indicator**, 12/24-hour clock, week starts Sun/Mon/Sat
 - **Dark mode** (auto via system preference) and a proper light theme

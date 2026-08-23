@@ -695,7 +695,7 @@ const UI = (() => {
       row('Time-grid zoom', hourRange, 'Height of one hour in Day/Week views'),
       row('Default event duration', durSel),
       row('US holidays', U.el('label', { class: 'check-row' }, hol, '')),
-      row('Reminders', notifBtn, 'Show a desktop notification'),
+      row('Reminders', notifBtn, 'Fire while Solstice is open (missed ones surface on return) · desktop notification'),
       row('AI quick-add', aiWrap, discEl),
       row('Planning: cap / break after / break', planWrap,
         'Minutes per day · rest threshold · rest length (0 cap = unlimited)'),

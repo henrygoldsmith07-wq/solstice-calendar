@@ -1,0 +1,132 @@
+'use strict';
+/* ------------------------------------------------------------------ *
+ * Reminders — reliable local reminder scheduling.
+ *
+ * Honest scope (see docs/architecture/solstice-adr-001): reminders fire
+ * while Solstice is open in a tab or installed as a PWA. This module
+ * makes that guarantee as strong as the web allows:
+ *
+ *   - pure `computeDue(occs, now, fired)` classifies occurrences into
+ *     due-now / missed / future and returns the next wake-up instant
+ *   - a self-rescheduling loop wakes exactly when the next reminder is
+ *     due (capped at 60s so late-arriving events are caught quickly)
+ *   - missed reminders (Solstice was closed past their start) surface
+ *     within a 60-minute grace window instead of vanishing silently
+ *   - notifications go through the best available channel: native OS
+ *     via Tauri when wrapped (`window.__TAURI__`), otherwise the Web
+ *     Notification API
+ * ------------------------------------------------------------------ */
+const Reminders = (() => {
+
+  const GRACE_MS = 60 * 60 * 1000;   // report "missed" up to 1h after start
+  const MAX_TICK_MS = 60000;         // re-evaluate at least every minute
+  const MIN_TICK_MS = 250;
+
+  /* Pure classifier.
+     occs : Store.expand(...) results (needs date/start/reminder/key/title)
+     now  : Date
+     fired: Set<string> of already-fired keys
+     → { due:[{occ,key}], missed:[{occ,key}], nextAt:Date|null } */
+  function computeDue(occs, now, fired) {
+    const due = [], missed = [], stale = [];
+    let nextAt = null;
+    for (const o of occs) {
+      if (o.reminder == null || o.start == null) continue;
+      const startDT = new Date(o.date + 'T00:00:00');
+      startDT.setMinutes(startDT.getMinutes() + o.start);
+      const fireAt = new Date(startDT.getTime() - o.reminder * 60000);
+      const key = `${o.key}|${o.reminder}`;
+      if (fired.has(key)) continue;
+      if (now < fireAt) {
+        if (!nextAt || fireAt < nextAt) nextAt = fireAt;
+        continue;
+      }
+      if (now < startDT) { due.push({ occ: o, key }); continue; }       // late but still useful
+      if (now.getTime() - startDT.getTime() <= GRACE_MS) {
+        missed.push({ occ: o, key }); continue;                          // fired while closed
+      }
+      // far in the past → too stale to be useful; reported so the
+      // caller can persist them as fired and they never resurface
+      stale.push(key);
+    }
+    return { due, missed, stale, nextAt };
+  }
+
+  /* ---------------- notification channels ---------------- */
+
+  function tauriAvailable() {
+    return typeof window !== 'undefined' &&
+      !!(window.__TAURI__ && window.__TAURI__.notification);
+  }
+
+  async function notifyDesktop(title, body, tag) {
+    if (tauriAvailable()) {
+      try {
+        await window.__TAURI__.notification.sendNotification({ title, body });
+        return 'tauri';
+      } catch (e) { /* fall through to web */ }
+    }
+    if ('Notification' in window && Notification.permission === 'granted') {
+      try {
+        const n = new Notification(title, { body, tag });
+        n.addEventListener('click', () => { window.focus(); n.close(); });
+        return 'web';
+      } catch (e) { /* some contexts disallow */ }
+    }
+    return null;
+  }
+
+  /* ---------------- runtime loop ---------------- */
+
+  let timer = null;
+  let stopped = false;
+
+  function init(deps) {
+    stopped = false;
+    const ctx = () => {
+      const t = U.today();
+      try { return deps.occs(t); } catch (e) { return []; }
+    };
+    const tick = () => {
+      if (stopped) return;
+      try { runOnce(ctx()); } catch (e) { console.error('reminders tick', e); }
+      scheduleNext();
+    };
+    function scheduleNext() {
+      clearTimeout(timer);
+      let wait = MAX_TICK_MS;
+      try {
+        const { nextAt } = computeDue(ctx(), new Date(), deps.fired());
+        if (nextAt) wait = U.clamp(nextAt.getTime() - Date.now(), MIN_TICK_MS, MAX_TICK_MS);
+      } catch (e) { /* keep default */ }
+      timer = setTimeout(tick, Math.max(MIN_TICK_MS, wait));
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') tick();
+    });
+    tick();
+  }
+
+  function stop() { stopped = true; clearTimeout(timer); }
+
+  /* Fire everything due + report what was missed while closed. */
+  function runOnce(occs) {
+    const firedSet = deps.fired();
+    const { due, missed, stale } = computeDue(occs, new Date(), firedSet);
+    for (const { occ, key } of due) fire(occ, key, '', firedSet);
+    for (const { occ, key } of missed) fire(occ, key, ' (missed)', firedSet);
+    for (const key of stale) deps.markFired(key);
+  }
+
+  function fire(occ, key, suffix, firedSet) {
+    deps.markFired(key);
+    const when = `${U.fmtDayMed(occ.date)} ${U.fmtTime(occ.start)} · ${U.fmtDur(occ.reminder)} reminder`;
+    deps.toast(`⏰ ${occ.title}${suffix} — ${U.fmtTime(occ.start)}`);
+    notifyDesktop(`${occ.title}${suffix}`, when, key);
+  }
+
+  return { computeDue, init, stop, runOnce,
+    _notifyDesktop: notifyDesktop, _tauriAvailable: tauriAvailable, _graceMs: GRACE_MS };
+})();
+
+if (typeof globalThis !== 'undefined') globalThis.Reminders = Reminders;

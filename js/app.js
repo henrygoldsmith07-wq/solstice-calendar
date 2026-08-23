@@ -20,31 +20,18 @@ const App = (() => {
     applyTheme();
   }
 
-  /* ---------------- reminders ---------------- */
+  /* ---------------- reminders ----------------
+     Reliable-while-open scheduling lives in js/reminders.js; here we
+     only wire it to the Store and the toast/notification channels. */
 
-  function checkReminders() {
-    const t = U.today();
-    const occs = Store.expand(U.addDays(t, -1), U.addDays(t, 2), { all: true });
-    const fired = Store.getFired();
-    const now = new Date();
-    for (const o of occs) {
-      if (o.reminder == null || o.start == null) continue;
-      const startDT = U.fromYMD(o.date);
-      startDT.setMinutes(startDT.getMinutes() + o.start);
-      const fireAt = new Date(startDT.getTime() - o.reminder * 60000);
-      if (now < fireAt || now >= startDT) continue;
-      const key = `${o.key}|${o.reminder}`;
-      if (fired.has(key)) continue;
-      Store.markFired(key); // durable, in the reminders object store
-      const when = `${U.fmtDayMed(o.date)} ${U.fmtTime(o.start)} · ${U.fmtDur(o.reminder)} reminder`;
-      UI.toast(`⏰ ${o.title} — ${U.fmtTime(o.start)}`);
-      if ('Notification' in window && Notification.permission === 'granted') {
-        try {
-          const n = new Notification(o.title, { body: when, tag: key });
-          n.addEventListener('click', () => { window.focus(); n.close(); });
-        } catch (e) { /* some contexts disallow */ }
-      }
-    }
+  function initReminders() {
+    if (!globalThis.Reminders) return;
+    Reminders.init({
+      occs: t => Store.expand(U.addDays(t, -1), U.addDays(t, 2), { all: true }),
+      fired: () => Store.getFired(),
+      markFired: id => Store.markFired(id),
+      toast: (msg) => UI.toast(msg)
+    });
   }
 
   /* ---------------- keyboard ---------------- */
@@ -205,10 +192,9 @@ const App = (() => {
 
     setInterval(() => {
       Views.updateNowLine();
-      checkReminders();
       UI.renderUpcoming();
     }, 30000);
-    checkReminders();
+    initReminders();
 
     /* offline shell + installability on HTTPS deploys (Vercel etc.);
        never registered for local dev or file:// */
@@ -221,7 +207,7 @@ const App = (() => {
     ? document.addEventListener('DOMContentLoaded', boot)
     : boot();
 
-  return { applyTheme, toggleTheme, checkReminders };
+  return { applyTheme, toggleTheme };
 })();
 
 if (typeof globalThis !== "undefined") globalThis.App = App;

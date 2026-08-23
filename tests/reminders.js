@@ -1,0 +1,75 @@
+'use strict';
+/* Reminder engine tests: node tests/reminders.js — pure logic only. */
+
+require('../js/util.js');
+require('../js/nlp.js');
+require('../js/reminders.js');
+const U = globalThis.U, Reminders = globalThis.Reminders;
+
+let pass = 0, fail = 0;
+function eq(a, e, label) {
+  if (JSON.stringify(a) === JSON.stringify(e)) pass++;
+  else { fail++; console.error(`✗ ${label}\n   expected: ${JSON.stringify(e)}\n   actual:   ${JSON.stringify(a)}`); }
+}
+const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); } };
+
+const TODAY = U.today();
+function occ(date, startMin, reminderMin, keySuffix = '') {
+  return { key: 'k' + date + '|' + startMin + keySuffix, title: 'e', date,
+    start: startMin, reminder: reminderMin, enddate: date };
+}
+
+/* 09:00 event, 15 min reminder → fires 08:45 */
+const base = [occ(TODAY, 540, 15)];
+
+{
+  const now = new Date(TODAY + 'T08:44:30');
+  const r = Reminders.computeDue(base, now, new Set());
+  eq(r.due.length, 0, 'not yet due');
+  ok(r.nextAt && r.nextAt.getTime() === new Date(TODAY + 'T08:45:00').getTime(),
+    'nextAt is exact fire instant');
+}
+{
+  const now = new Date(TODAY + 'T08:59:00'); // after fire, before start
+  const { due } = Reminders.computeDue(base, now, new Set());
+  eq(due.map(d => d.key), [`${base[0].key}|15`], 'late-but-before-start → due now');
+}
+{
+  const fired = new Set([`${base[0].key}|15`]);
+  const { due } = Reminders.computeDue(base, new Date(TODAY + 'T08:59:00'), fired);
+  eq(due.length, 0, 'fired set suppresses duplicates');
+}
+{
+  // missed: fire moment passed AND start passed within grace
+  const now = new Date(TODAY + 'T09:40:00'); // 40 min past start
+  const { due, missed } = Reminders.computeDue(base, now, new Set());
+  eq(due.length, 0, 'after start → not in due');
+  eq(missed.map(m => m.key), [`${base[0].key}|15`], 'within grace → reported missed');
+}
+{
+  // stale: hours past start → neither due nor missed
+  const now = new Date(TODAY + 'T20:00:00');
+  const r = Reminders.computeDue(base, now, new Set());
+  eq([r.due.length, r.missed.length], [0, 0], 'stale ignored');
+  eq(r.stale.length, 1, 'stale key returned for persistence');
+}
+{
+  // all-day / no-reminder occurrences are skipped
+  const occs = [{ key: 'x1', title: 'allday', date: TODAY, start: null, reminder: 10 },
+                { key: 'x2', title: 'none', date: TODAY, start: 600, reminder: null }];
+  const r = Reminders.computeDue(occs, new Date(TODAY + 'T08:00'), new Set());
+  eq([r.due.length, r.missed.length], [0, 0], 'all-day & reminder-less skipped');
+}
+{
+  // earliest future fire wins
+  const occs = [occ(TODAY, 18 * 60, 60), occ(TODAY, 12 * 60, 30)];
+  const r = Reminders.computeDue(occs, new Date(TODAY + 'T10:00:00'), new Set());
+  const want = new Date(TODAY + 'T11:30:00').getTime(); // 12:00 minus 30m
+  ok(r.nextAt && r.nextAt.getTime() === want, 'nextAt picks earliest pending reminder');
+}
+
+/* adapter availability without a Tauri shell */
+ok(Reminders._tauriAvailable() === false, 'no Tauri → web notification channel');
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
