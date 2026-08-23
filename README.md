@@ -36,8 +36,13 @@ vercel --prod   # production
 ```
 
 Included deploy config:
-- `vercel.json` — security + cache headers (`sw.js` / `index.html` stay
-  fresh so updates land immediately)
+- `vercel.json` — `outputDirectory: "."` (the site *is* the repo root) plus
+  security + cache headers (the app shell `/` and `sw.js` stay fresh so
+  updates land immediately)
+- `package.json` — carries a deliberate **no-op `build` script**. Because a
+  `package.json` exists at the root, Vercel treats this as a Node project and
+  refuses to deploy without one (`missing_build_script`). Keep both it and
+  `outputDirectory` — removing either breaks the deploy.
 - `.vercelignore` — keeps tests and dev files out of the deployment
 - `manifest.webmanifest` + `icon.svg` + `sw.js` — on HTTPS the app becomes an
   **installable PWA** that keeps working offline (the service worker only
