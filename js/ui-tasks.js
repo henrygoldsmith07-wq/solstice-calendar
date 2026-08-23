@@ -83,6 +83,24 @@ const TaskUI = (() => {
   }
 
   function describeChange(c) {
+    if (c.kind === 'note') return { icon: 'i', text: c.text };
+    if (c.kind === 'event_move') {
+      if (c.create) return { icon: '+', text: c.label || `Create “${c.create.title}”` };
+      const ev = Store.findEvent(c.eventId);
+      const name = ev ? ev.title : 'Event';
+      const from = (c.from && c.from.date && c.from.start != null)
+        ? `${U.fmtDayShort(c.from.date)} ${U.fmtTimeShort(c.from.start)} → ` : '';
+      const toTxt = `${U.fmtDayShort(c.to.date)} ${U.fmtTimeShort(c.to.start)}–${U.fmtTimeShort(c.to.end)}`;
+      return { icon: '⇢', text: `${name} · ${from}${toTxt}${c.scope === 'this' ? ' (this occurrence)' : ''}` };
+    }
+    if (c.kind === 'event_exdate') {
+      const ev = Store.findEvent(c.eventId);
+      return { icon: '×', text: `Cancel “${ev ? ev.title : '?'}” on ${U.fmtDayShort(c.date)}` };
+    }
+    if (c.kind === 'event_delete') {
+      const ev = Store.findEvent(c.eventId);
+      return { icon: '×', text: `Delete “${ev ? ev.title : '?'}”` };
+    }
     const t = Store.findTask(c.taskId);
     const name = t ? t.title : 'Task';
     switch (c.kind) {
@@ -97,12 +115,22 @@ const TaskUI = (() => {
     void name;
   }
 
-  function openProposalModal(titleIn, changes) {
-    const state = changes.map(c => ({ c, on: true }));
+  function openProposalModal(titleIn, changes, extraNotes = []) {
+    const actionable = changes.filter(c => c.kind !== 'note');
+    const noteRows = [
+      ...extraNotes.map(t2 => ({ icon: 'i', text: t2 })),
+      ...changes.filter(c => c.kind === 'note').map(c => ({ icon: 'i', text: c.text }))
+    ];
+    const state = actionable.map(c => ({ c, on: true }));
     const listEl = U.el('div', { class: 'prop-list' });
     function renderList() {
       listEl.replaceChildren();
-      state.forEach((s, i) => {
+      for (const n of noteRows) {
+        listEl.append(U.el('div', { class: 'prop-row note' },
+          U.el('span', { class: 'prop-icon' }, 'i'),
+          U.el('span', { class: 'prop-text' }, n.text)));
+      }
+      state.forEach(s => {
         const { icon, text } = describeChange(s.c);
         const row = U.el('div', { class: 'prop-row' + (s.on ? '' : ' off') });
         const check = U.el('button', { class: 'tsk-check on' }, '✓');
@@ -111,7 +139,11 @@ const TaskUI = (() => {
         row.addEventListener('click', () => { s.on = !s.on; renderList(); });
         listEl.append(row);
       });
-      if (!state.some(s => s.on)) listEl.append(U.el('div', { class: 'tsk-empty' }, 'Nothing selected — nothing will change.'));
+      if (!state.length && !noteRows.length) {
+        listEl.append(U.el('div', { class: 'tsk-empty' }, 'Nothing to change.'));
+      } else if (!state.some(s => s.on)) {
+        listEl.append(U.el('div', { class: 'tsk-empty' }, 'Nothing selected — nothing will change.'));
+      }
     }
     renderList();
 
@@ -129,6 +161,7 @@ const TaskUI = (() => {
     function syncBtn() {
       const n = state.filter(s => s.on).length;
       applyBtn.textContent = n ? `Apply ${n} change${n > 1 ? 's' : ''}` : 'Apply';
+      applyBtn.style.display = state.length ? '' : 'none';
       applyBtn.disabled = !n;
     }
     const origRender = renderList;
@@ -137,7 +170,7 @@ const TaskUI = (() => {
 
     const content = U.el('div', null,
       U.el('div', { class: 'modal-head' },
-        U.el('h2', null, `${state.length} proposed change${state.length > 1 ? 's' : ''}`),
+        U.el('h2', null, state.length ? `${state.length} proposed change${state.length > 1 ? 's' : ''}` : 'Answer'),
         U.el('div', { class: 'prop-sub' }, titleIn)),
       U.el('div', { class: 'modal-body' }, listEl),
       U.el('div', { class: 'modal-foot' },

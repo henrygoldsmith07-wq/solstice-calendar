@@ -688,7 +688,13 @@ const Store = (() => {
     return diffPlan(planIn, res);
   }
 
-  /* Apply explicit change records in one undoable transaction. */
+  /* Apply explicit change records in one undoable transaction.
+     Supported kinds:
+       task:  move | resize | add | remove               (taskId, idx)
+       event: event_move   {eventId, from:{date}, to:{date,start,end,enddate},
+                           scope:'this'|'all'}
+              event_exdate {eventId, date}                 (recurring only)
+       note changes are display-only and skipped here. */
   function applyChanges(changes) {
     if (!changes || !changes.length) return 0;
     tx('Schedule updated', () => {
@@ -726,8 +732,39 @@ const Store = (() => {
         }
         t.updatedAt = Date.now();
       }
+      // event operations (assistant + future flows)
+      for (const c of changes) {
+        if (c.kind === 'event_move') {
+          if (c.eventId === '__create__' && c.create) {
+            addEvent({ ...c.create, calId: (db.cals[0] && db.cals[0].id) });
+            continue;
+          }
+          const ev = findEvent(c.eventId);
+          if (!ev) continue;
+          const to = c.to || {};
+          if (ev.recur && c.scope === 'this' && c.from && c.from.date) {
+            addOverride(ev.id, c.from.date, {
+              date: to.date,
+              start: ev.start != null ? to.start : null,
+              end: ev.end != null ? to.end : null
+            });
+          } else {
+            replaceEvent({ ...ev,
+              date: to.date,
+              start: ev.start != null ? to.start : null,
+              end: ev.end != null ? to.end : null,
+              enddate: to.enddate || null
+            });
+          }
+        } else if (c.kind === 'event_exdate') {
+          const ev = findEvent(c.eventId);
+          if (ev && ev.recur && !ev.exdates.includes(c.date)) ev.exdates.push(c.date);
+        } else if (c.kind === 'event_delete') {
+          db.events = db.events.filter(e => e.id !== c.eventId);
+        }
+      }
     });
-    return changes.length;
+    return changes.filter(c => c.kind !== 'note').length;
   }
 
   /* ---- clash detection + repair proposals --------------------------- */

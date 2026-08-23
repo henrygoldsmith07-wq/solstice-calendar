@@ -914,6 +914,24 @@ const UI = (() => {
       render(txt);
     });
 
+    /* ✦ assistant: natural-language requests → reviewed changes */
+    async function askAssistant() {
+      const txt = input.value.trim();
+      if (!txt) return;
+      prev.hidden = false;
+      prev.innerHTML = '<span class="qa-sum">✦ Thinking…</span>';
+      try {
+        const r = await globalThis.Assistant.ask(txt, ctx());
+        input.value = ''; prev.hidden = true; aiGen++; clearTimeout(aiTimer);
+        if (globalThis.TaskUI) TaskUI.openProposalModal('Assistant · ' + r.command, r.changes, r.notes);
+      } catch (err) {
+        prev.hidden = true;
+        toast(err && /cloud mode|no key/.test(err.message)
+          ? '✦ Assistant needs a cloud provider — enable it in Settings'
+          : '✦ Could not interpret that request');
+      }
+    }
+
     /* task-mode preview: local baseline, AI-refined when enabled */
     function renderTaskPreview(txt) {
       const rest = txt.replace(/^(task|todo)\s+/i, '');
@@ -940,9 +958,11 @@ const UI = (() => {
       }
     }
     input.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); askAssistant(); return; }
       if (e.key === 'Enter') {
         e.preventDefault();
         const txt = input.value.trim();
+        if (/^(ai|ask)\s+/i.test(txt)) { input.value = txt.replace(/^(ai|ask)\s+/i, ''); askAssistant(); return; }
         if (/^(task|todo)\s+/i.test(txt)) { createFromTaskInput(txt); return; }
         const p = bestParse();
         if (!p.title) return;

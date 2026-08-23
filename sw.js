@@ -6,7 +6,7 @@ const CACHE = 'solstice-v6';
 const SHELL = [
   './', './index.html', './css/styles.css', './manifest.webmanifest', './icon.svg',
   './js/util.js', './js/tz.js', './js/recurrence.js', './js/scheduler.js', './js/idb.js', './js/store.js', './js/nlp.js', './js/ai.js', './js/ics.js',
-  './js/views.js', './js/ui.js', './js/ui-tasks.js', './js/reminders.js', './js/app.js'
+  './js/views.js', './js/ui.js', './js/ui-tasks.js', './js/reminders.js', './js/assistant.js', './js/app.js'
 ];
 
 self.addEventListener('install', e => {

@@ -83,6 +83,12 @@ on secure origins: desktop **notifications** for reminders and PWA install.
 - **Dark mode** (auto via system preference) and a proper light theme
 
 ### Beyond Google Calendar
+- **✦ Calendar assistant** — type a request (Shift+Enter in quick-add, or
+  prefix `ai`): *"Move my gym session tomorrow to 6"*, *"Find me 90 minutes
+  for physics before Thursday"*, *"Cancel every French revision after my
+  exam"*, *"Plan 5 hours of revision across four days"*, *"What am I doing
+  tomorrow afternoon?"*. Every request becomes a reviewable proposal — the
+  assistant never touches your calendar without explicit confirmation.
 - **Natural-language quick add** — type
   `Lunch with Sam tomorrow 12:30pm for 1h`,
   `Gym every mon/wed/fri 7am`,

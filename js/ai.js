@@ -350,6 +350,7 @@ const AI = (() => {
     getModel, setModel, isAllowedModel,
     cloudModels: pid => (PROVIDERS[pid || getMode()] && PROVIDERS[pid || getMode()].models) || [],
     describeTransmission, viaLabel,
+    askJson,
     chat, parseEvent, parseTask, extractJson,
     _setFetch: f => { _fetch = f; },
     _probeLocalKey: probeLocalKey, _migrate: migrateLegacyKey
