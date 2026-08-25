@@ -16,6 +16,38 @@ const Views = (() => {
   const hourH = () => Store.settings().hourH || 48;
   const snap = m => Math.round(m / 15) * 15;
 
+  /* ---------------- mobile ---------------- */
+
+  const mqMobile = (typeof matchMedia === 'function')
+    ? matchMedia('(max-width: 700px)') : null;
+  const isMobile = () => !!(mqMobile && mqMobile.matches);
+
+  /* long-press (touch): fires fn after 500ms; sets el.__lp so the
+     synthetic click that follows is swallowed by tap handlers */
+  function attachLongPress(el, fn) {
+    let timer = null;
+    el.addEventListener('touchstart', () => {
+      timer = setTimeout(() => { el.__lp = true; fn(); }, 500);
+    }, { passive: true });
+    ['touchmove', 'touchend', 'touchcancel'].forEach(ev =>
+      el.addEventListener(ev, () => clearTimeout(timer), { passive: true }));
+  }
+
+  /* horizontal swipe day-to-day navigation */
+  function attachSwipe(el, onNext, onPrev) {
+    let x0 = null, y0 = null;
+    el.addEventListener('touchstart', e => {
+      x0 = e.touches[0].clientX; y0 = e.touches[0].clientY;
+    }, { passive: true });
+    el.addEventListener('touchend', e => {
+      if (x0 == null) return;
+      const dx = e.changedTouches[0].clientX - x0;
+      const dy = e.changedTouches[0].clientY - y0;
+      x0 = null;
+      if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) (dx < 0 ? onNext : onPrev)();
+    }, { passive: true });
+  }
+
   /* absolute minute span of a timed occ, measured from its start day */
   function absSpan(occ) {
     const off = U.diffDays(occ.date, occ.enddate || occ.date);
@@ -737,8 +769,90 @@ const Views = (() => {
   }
 
   /* ================================================================== *
-   * AGENDA
+   * MOBILE DAY (agenda + task inbox)
    * ================================================================== */
+
+  function schedLabelMobile(t) {
+    const bits = [];
+    if (t.deadline) bits.push('due ' + U.fmtDayShort(t.deadline));
+    if ((t.blocks || []).length) bits.push(`${(t.blocks).filter(b => !b.done).length} block(s)`);
+    else bits.push(`${t.estimatedDuration}m`);
+    return bits.join(' · ');
+  }
+
+  function renderMobileDay(host) {
+    const d = S.anchor;
+    const occs = withTravel(Store.expand(d, d));
+    const timed = occs.filter(o => !o.isHoliday && o.start != null)
+      .sort((a, b) => a.start - b.start);
+    const allday = occs.filter(o => o.isHoliday || o.start == null);
+    const today = U.today();
+    const inbox = Store.tasks().filter(t => !t.completed && (
+      t.deadline === d || (t.deadline && t.deadline < today) ||
+      (t.blocks || []).some(b => b.date === d)))
+      .slice(0, 8);
+
+    const wrap = U.el('div', { class: 'mday' });
+    attachSwipe(wrap, () => nav(1), () => nav(-1));
+
+    const head = U.el('div', { class: 'mday-head' },
+      U.el('div', { class: 'mday-dow' }, U.DOWS[new Date(d + 'T00:00').getDay()]),
+      U.el('div', { class: 'mday-date' },
+        `${U.MONTHS[+d.slice(5, 7) - 1]} ${+d.slice(8)}, ${d.slice(0, 4)}`),
+      d !== today ? U.el('button', { class: 'btn-text mday-today', onclick: () => goToday() }, 'Today') : null);
+    wrap.append(head);
+
+    for (const o of allday) {
+      const c = Store.calById(o.calId);
+      wrap.append(U.el('div', { class: 'mday-allday' },
+        U.el('i', { style: `background:${c.color}` }),
+        U.el('span', null, o.title)));
+    }
+
+    const list = U.el('div', { class: 'mday-list' });
+    if (!timed.length) {
+      list.append(U.el('div', { class: 'mday-empty' }, 'Nothing scheduled — enjoy the open day.'));
+    }
+    for (const o of timed) {
+      const c = Store.calById(o.calId);
+      const item = U.el('button', { class: 'mday-item' + (o.__disp ? ' evt-travel' : '') },
+        U.el('span', { class: 'mday-time' },
+          U.fmtTimeShort(o.start),
+          o.__disp ? U.el('small', null, ' ' + o.__disp.origLabel) : null),
+        U.el('i', { class: 'ag-dot', style: `background:${c.color}` }),
+        U.el('span', { class: 'mday-title' }, o.title),
+        o.location ? U.el('span', { class: 'mday-loc' }, '@ ' + o.location) : null);
+      item.addEventListener('click', () => {
+        if (item.__lp) { item.__lp = false; return; }
+        UI.openEventPopover(o, item);
+      });
+      attachLongPress(item, () => { item.__lp = true; UI.openEventPopover(o, item); });
+      list.append(item);
+    }
+    wrap.append(list);
+
+    if (inbox.length) {
+      const sec = U.el('div', { class: 'mday-inbox' },
+        U.el('div', { class: 'mday-inbox-head' }, 'Tasks'));
+      for (const t of inbox) {
+        const row = U.el('div', { class: 'tsk-row' });
+        const check = U.el('button', { class: 'tsk-check' });
+        check.addEventListener('click', e => {
+          e.stopPropagation();
+          Store.setTaskCompleted(t.id, true);
+          UI.toast(`“${t.title}” done`, { label: 'Undo', onClick: () => Store.undo() });
+        });
+        row.append(check, U.el('span', { class: 'tsk-title' }, t.title),
+          U.el('span', { class: 'tsk-meta' }, schedLabelMobile(t)));
+        row.addEventListener('click', () => globalThis.TaskUI && TaskUI.openTaskModal({ task: t }));
+        sec.append(row);
+      }
+      wrap.append(sec);
+    }
+
+    host.append(wrap);
+  }
+
 
   function renderAgenda(host, f, t) {
     const occs = withTravel(Store.expand(f, t));
@@ -894,7 +1008,7 @@ const Views = (() => {
     const el = U.$('#view-title');
     if (!el) return;
     const [f, t] = range();
-    if (S.view === 'day') el.textContent = U.fmtDayLong(S.anchor);
+    if (S.view === 'day' || S.view === 'mday') el.textContent = U.fmtDayLong(S.anchor);
     else if (S.view === 'week') {
       const ws = Store.settings().weekStart;
       const wf = U.startOfWeek(S.anchor, ws);
@@ -927,7 +1041,9 @@ const Views = (() => {
     renderTitle();
     renderSwitch();
     try {
-      if (S.view === 'day' || S.view === 'week') {
+      const mobileDefault = isMobile() && (S.view === 'day' || S.view === 'agenda');
+      if (S.view === 'mday' || mobileDefault) { renderMobileDay(host); }
+      else if (S.view === 'day' || S.view === 'week') {
         const ws = Store.settings().weekStart;
         renderGrid(host, S.view === 'day' ? 1 : 7, U.startOfWeek(S.anchor, S.view === 'day' ? U.dowOf(S.anchor) : ws));
       }
@@ -946,15 +1062,26 @@ const Views = (() => {
   }
 
   function setView(v) {
-    if (!VIEW_TABS.some(t => t[0] === v)) v = 'week';
+    if (v !== 'mday' && !VIEW_TABS.some(t => t[0] === v)) v = isMobile() ? 'mday' : 'week';
     S.view = v;
-    if (v === 'day' || v === 'week') S.scrollToNow = true;
+    if (v === 'mday' || v === 'day' || v === 'week') S.scrollToNow = true;
     render();
+  }
+
+  // crossing the breakpoint: swap day/agenda <-> mobile day automatically
+  function onBreakpointChange() {
+    if (isMobile() && (S.view === 'agenda' || S.view === 'day')) S.view = 'mday';
+    else if (!isMobile() && S.view === 'mday') S.view = 'day';
+    render();
+  }
+  if (mqMobile) {
+    const h = () => onBreakpointChange();
+    mqMobile.addEventListener ? mqMobile.addEventListener('change', h) : mqMobile.addListener(h);
   }
 
   function nav(dir) {
     switch (S.view) {
-      case 'day': S.anchor = U.addDays(S.anchor, dir); break;
+      case 'mday': case 'day': S.anchor = U.addDays(S.anchor, dir); break;
       case 'week': S.anchor = U.addDays(S.anchor, 7 * dir); break;
       case 'agenda': S.anchor = U.addDays(S.anchor, 14 * dir); break;
       case 'month': {
@@ -994,6 +1121,7 @@ const Views = (() => {
     state: S,
     view: () => S.view,
     anchor: () => S.anchor,
+    isMobile,
     setView, nav, navDays, goTo, goToday,
     render, renderSwitch, flash, updateNowLine, dispInfo,
     absSpan, durOf, applyTime, applyDayMove, applySpan, deleteOccurrence,

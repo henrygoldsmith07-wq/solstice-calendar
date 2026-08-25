@@ -1124,6 +1124,27 @@ const UI = (() => {
     }
     initQuickAdd();
     initSearch();
+    initMobileChrome();
+  }
+
+  /* ---------------- mobile chrome (bottom nav / fab / search) ---------- */
+
+  function initMobileChrome() {
+    const on = (id, fn) => { const el = U.$(id); if (el) el.addEventListener('click', fn); };
+    on('#m-nav-today', () => { Views.setView('mday'); Views.goToday(); });
+    on('#m-nav-cal', () => Views.setView('week'));
+    on('#m-nav-ai', () => {
+      document.body.classList.remove('search-open');
+      U.$('#qa-input') && U.$('#qa-input').focus();
+    });
+    on('#fab-plus', () => {
+      const h = U.clamp(Math.ceil((U.nowMin() + 5) / 60) * 60, 7 * 60, 21 * 60);
+      openEventModal({ date: Views.anchor(), start: h, end: h + (Store.settings().defaultDur || 60) });
+    });
+    on('#btn-search-toggle', () => {
+      const open = document.body.classList.toggle('search-open');
+      if (open) { const q = U.$('#q-input'); q && q.focus(); }
+    });
   }
 
   return {

@@ -740,3 +740,100 @@ kbd {
 .evt-travel { border: 1px dashed var(--accent) !important; }
 .evt-travel .evt-time { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chip.evt-travel { border-style: dashed; }
+
+/* ================= MOBILE (<=700px) ================= */
+.fab, .m-nav, .m-only { display: none; }
+
+@media (max-width: 700px) {
+  .m-only { display: grid; place-items: center; }
+  .m-nav { display: flex; }
+  .fab { display: grid; }
+
+  /* shell */
+  #app { display: block; }
+  .sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: min(84vw, 300px);
+    transform: translateX(-105%); transition: transform .22s ease; z-index: 60;
+    box-shadow: var(--shadow-3); margin: 0 !important; }
+  .app:not(.side-collapsed) .sidebar { transform: none; }
+  .main { margin-left: 0 !important; padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+  .topbar { flex-wrap: wrap; gap: 6px; padding: 8px 10px;
+      position: sticky; top: 0; z-index: 30; background: var(--bg); }
+  #btn-today, .nav-arrows { display: none; }         /* swipe + mday header replace arrows */
+  .view-switch { display: none; }                     /* bottom nav replaces tabs */
+  .view-title { font-size: 15px; flex: 1 1 auto; }
+  .qa-wrap { order: 20; flex-basis: 100%; max-width: none; }
+  #qa-input { font-size: 16px; }                      /* prevent iOS zoom */
+
+  /* collapsed search: icon only until opened */
+  .search-wrap { display: none; order: 21; flex-basis: 100%; max-width: none; }
+  body.search-open .search-wrap { display: block; position: relative; z-index: 35; }
+  #q-results { position: fixed; left: 8px; right: 8px; top: 110px; max-height: 60vh; overflow: auto; z-index: 50; }
+
+  /* large touch targets everywhere */
+  button, .cal-row, .tsk-row { min-height: 44px; }
+  .icon-btn { width: 44px; height: 44px; }
+
+  /* floating action button */
+  .fab {
+    position: fixed; right: 16px;
+    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+    width: 56px; height: 56px; border-radius: 50%;
+    background: var(--accent); color: #fff; border: none;
+    font-size: 28px; line-height: 1; cursor: pointer;
+    box-shadow: var(--shadow-3); z-index: 45;
+    place-items: center;
+  }
+  .fab:active { transform: scale(1.06); }
+
+  /* bottom navigation */
+  .m-nav {
+    position: fixed; left: 0; right: 0;
+    bottom: 0; height: calc(60px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    background: var(--surface); border-top: 1px solid var(--border);
+    z-index: 46; align-items: stretch;
+  }
+  .m-nav button {
+    flex: 1; border: none; background: transparent; color: var(--text-dim);
+    font-size: 13px; font-weight: 600; cursor: pointer;
+    display: grid; place-items: center; min-height: 44px;
+  }
+  .m-nav button:active { background: var(--surface-2); }
+  .m-nav button b { color: var(--text); }
+  .ai-spark { color: var(--accent); margin-right: 4px; }
+
+  /* mobile day view */
+  .mday { padding: 12px 14px calc(90px + env(safe-area-inset-bottom)); max-width: 560px; margin: 0 auto; }
+  .mday-head { display: flex; align-items: baseline; gap: 10px; padding: 4px 2px 10px; }
+  .mday-dow { font-size: 13px; font-weight: 700; letter-spacing: .06em;
+    text-transform: uppercase; color: var(--accent); }
+  .mday-date { font-size: 19px; font-weight: 600; flex: 1; }
+  .mday-allday { display: flex; gap: 8px; align-items: center;
+    padding: 6px 2px; font-size: 13px; color: var(--text-dim); }
+  .mday-allday i { width: 10px; height: 10px; border-radius: 3px; }
+  .mday-list { display: flex; flex-direction: column; gap: 10px; }
+  .mday-item {
+    display: flex; align-items: center; gap: 10px; width: 100%;
+    text-align: left; padding: 14px 12px; min-height: 60px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-left: 4px solid var(--ec, var(--accent));
+    border-radius: 12px; cursor: pointer; touch-action: manipulation;
+  }
+  .mday-item:active { background: var(--surface-2); }
+  .mday-time { font-size: 14px; font-weight: 600; color: var(--text);
+    min-width: 74px; white-space: nowrap; }
+  .mday-time small { display: block; font-weight: 400; font-size: 10.5px; color: var(--text-dim); }
+  .mday-title { font-size: 15px; font-weight: 500; flex: 1; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mday-loc { font-size: 11.5px; color: var(--text-dim); }
+  .mday-empty { padding: 26px 6px; color: var(--text-dim); font-size: 13.5px; text-align: center; }
+
+  /* task inbox */
+  .mday-inbox { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 8px; }
+  .mday-inbox-head { font-size: 12px; font-weight: 700; letter-spacing: .05em;
+    text-transform: uppercase; color: var(--text-dim); padding: 4px 2px 6px; }
+
+  /* touch drag on grid blocks (Calendar nav) */
+  .evt { touch-action: none; -webkit-user-select: none; user-select: none; }
+  .rz { touch-action: none; }
+  .gv-cols, .gv-canvas { overscroll-behavior: contain; }

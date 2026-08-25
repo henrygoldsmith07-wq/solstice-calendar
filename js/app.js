@@ -183,7 +183,9 @@ const App = (() => {
     UI.init();
     if (globalThis.TaskUI) TaskUI.init();
     Store.onChange(() => Views.render());
-    Views.setView(Store.settings().defaultView || 'week');
+    // mobile default view: agenda-style day (desktop keeps saved pref)
+    if (globalThis.Views && Views.isMobile()) Views.setView('mday');
+    else Views.setView(Store.settings().defaultView || 'week');
 
     bindButtons();
     bindKeys();
