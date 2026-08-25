@@ -270,8 +270,24 @@ const TaskUI = (() => {
       const check = U.el('button', { class: 'tsk-check', title: 'Mark complete' }, '');
       check.addEventListener('click', e => {
         e.stopPropagation();
-        Store.setTaskCompleted(t.id, true);
-        UI.toast(`“${t.title}” done`, { label: 'Undo', onClick: () => Store.undo() });
+        // prompt for actual duration — feeds analytics
+        const dur = t.estimatedDuration || 60;
+        const body2 = U.el('div', { class: 'modal-body' },
+          U.el('p', { style: 'margin-bottom:12px;font-size:13px' }, `How long did “${t.title}” actually take?`),
+          U.el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
+            ...[dur, dur + 15, dur + 30].map(m3 =>
+              U.el('button', { class: 'btn actual-btn' }, m3 + 'm')),
+            U.el('button', { class: 'btn actual-btn' }, 'Skip')));
+        const m3 = UI.openModal(body2);
+        body2.querySelectorAll('.actual-btn').forEach((btn, i) => {
+          btn.addEventListener('click', () => {
+            m3.close();
+            const vals = [dur, dur + 15, dur + 30, null];
+            const actual = i < 3 ? vals[i] : null;
+            Store.setTaskCompleted(t.id, true, actual);
+            UI.toast(`“${t.title}” done 🎉`, { label: 'Undo', onClick: () => Store.undo() });
+          });
+        });
       });
       const main = U.el('div', { class: 'tsk-main' },
         U.el('div', { class: 'tsk-title' }, t.title),
@@ -501,13 +517,35 @@ function openTaskModal(opts = {}) {
       meta);
     const actions = U.el('div', { class: 'pop-actions' });
     if (t) {
-      actions.append(U.el('button', {}, occ.done ? 'Reopen' : 'Done'));
-      actions.lastChild.addEventListener('click', () => {
-        closePop(); Store.toggleTaskBlock(occ.id, occ.blockIdx);
-        if (Store.findTask(occ.id) && Store.findTask(occ.id).completed) {
-          UI.toast(`“${t.title}” complete 🎉`, { label: 'Undo', onClick: () => Store.undo() });
-        }
-      });
+      if (!occ.done) {
+        actions.append(U.el('button', {}, 'Done'));
+        actions.lastChild.addEventListener('click', () => {
+          closePop();
+          // prompt for actual duration — feeds analytics only when user reports it
+          const dur = occ.end - occ.start;
+          const body = U.el('div', { class: 'modal-body' },
+            U.el('p', { style: 'margin-bottom:12px;font-size:13px' }, `How long did “${t.title}” actually take?`),
+            U.el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
+              ...[dur, dur + 15, dur + 30].map(m2 =>
+                U.el('button', { class: 'btn actual-btn' }, m2 + 'm')),
+              U.el('button', { class: 'btn actual-btn' }, 'Skip')));
+          const m2 = UI.openModal(body);
+          body.querySelectorAll('.actual-btn').forEach((btn, i) => {
+            btn.addEventListener('click', () => {
+              m2.close();
+              const vals = [dur, dur + 15, dur + 30, null];
+              const actual = i < 3 ? vals[i] : null;
+              Store.setTaskCompleted(occ.id, true, actual);
+              UI.toast(`“${t.title}” done 🎉`, { label: 'Undo', onClick: () => Store.undo() });
+            });
+          });
+        });
+      } else {
+        actions.append(U.el('button', {}, 'Reopen'));
+        actions.lastChild.addEventListener('click', () => {
+          closePop(); Store.toggleTaskBlock(occ.id, occ.blockIdx);
+        });
+      }
       if (!occ.done) {
         actions.append(U.el('button', { title: 'Find another slot before the deadline' }, "Didn't finish"));
         actions.lastChild.addEventListener('click', () => {

@@ -527,7 +527,7 @@ const Store = (() => {
     });
   }
 
-  function setTaskCompleted(id, completed) {
+  function setTaskCompleted(id, completed, actualMin) {
     tx(completed ? 'Task completed' : 'Task reopened', () => {
       const t = findTask(id);
       if (!t) return;
@@ -535,12 +535,13 @@ const Store = (() => {
       t.completedAt = completed ? Date.now() : null;
       for (const b of t.blocks || []) b.done = !!completed;
       // planning analytics: record the outcome
-      if (completed) recordOutcome(t);
+      if (completed) recordOutcome(t, actualMin);
     });
   }
 
-  /* One outcome row per completed run of a task — feeds calibration. */
-  function recordOutcome(t) {
+  /* One outcome row per completed run of a task — feeds calibration.
+     actualMin is only set when the user explicitly reports it. */
+  function recordOutcome(t, actualMin) {
     const blocks = (t.blocks || []).map(b => ({
       start: b.start, end: b.end,
       hour0: b.hour0 != null ? b.hour0 : Math.floor(b.start / 60),
@@ -552,6 +553,7 @@ const Store = (() => {
       taskId: t.id, title: t.title, project: t.project || '',
       plannedMin: t.estimatedDuration || 0,
       placedMin,
+      actualMin: actualMin != null ? Math.max(1, Math.round(actualMin)) : null,
       reschedules: t.rescheduleCount || 0,
       deadlineMet: !t.deadline || U.today() <= t.deadline,
       completedAt: Date.now(),
@@ -625,9 +627,10 @@ const Store = (() => {
       (!ids || ids.includes(t.id)) &&
       !t.completed && t.schedulingMode === 'auto');
 
-    // planning analytics: calibrate estimates from past outcomes
-    const fb = (globalThis["Analytics"] && db.outcomes && db.outcomes.length)
-      ? Analytics.feedback(db.outcomes) : null;
+    // Learned scheduling (calibration, hour preference, chunk preference)
+    // is DISABLED until we have genuine actual-duration data from the user.
+    // placedMin measures allocation, not effort — feeding it back creates
+    // a runaway inflation loop. See Analytics.feedback() for re-enable.
 
     const targetIds = new Set(targets.map(t => t.id));
     const planIn = targets.map(t => {
@@ -645,7 +648,6 @@ const Store = (() => {
         .map((b, i) => ({ ...b, idx: i }))
         .filter(b => !b.done);
       const c = JSON.parse(JSON.stringify(t));
-      if (fb) c.estimatedDuration = Analytics.calibratedMinutes(c, fb);
       c.blocks = []; c.doneMinutes = doneMin; c._kept = kept; c._oldPending = oldPending;
       return c;
     });
@@ -664,9 +666,8 @@ const Store = (() => {
           dailyCap: s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity,
           breakAfter: s.breakAfterMinutes > 0 ? s.breakAfterMinutes : Infinity,
           breakMin: Math.max(0, s.breakMinutes || 0)
-        },
-        hourReliability: fb ? fb.hourReliability : null,
-        prefChunk: fb ? fb.prefChunk : null
+        }
+        // hourReliability / prefChunk disabled until genuine actuals exist
       });
 
     return { planIn, res, days };
@@ -1311,6 +1312,7 @@ const Store = (() => {
     addException, addOverride, splitAt, replaceData,
     normalize, expand, occurrenceOf, holidaysFor,
     TASKS_CAL,
+    outcomes: () => db.outcomes || [],
     outcomes: () => db.outcomes || [],
     tasks, findTask, normalizeTask,
     addTask, updateTask, removeTask, setTaskCompleted,

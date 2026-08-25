@@ -3,20 +3,22 @@
  * Analytics — planning analytics with one job: improve the scheduler.
  * No dashboards. Three signals, three feedback loops.
  *
- * Captured per completed task (Store writes outcome rows):
- *   { plannedMin, placedMin, reschedules, hour0 buckets, moved flags,
- *     deadlineMet, project }
+ * MEASUREMENT MODEL (fixed — see placedMin/actualMin distinction):
  *
- * Fed back into scheduling:
- *   1. underestimation by key (project/title) → inflate estimates
- *   2. hour-of-day reliability (moved rate)   → prefer reliable hours
- *   3. chunk-length consistency               → prefer reliable lengths
+ *   plannedMin  what Solstice allocated (estimatedDuration)
+ *   placedMin   sum of scheduled block durations (allocation ≠ effort)
+ *   actualMin   USER-REPORTED real time taken — the ONLY trustworthy
+ *               signal for calibration. Collected via a lightweight
+ *               post-completion prompt.
  *
- * MIN_SAMPLES gates every insight so we never claim patterns from noise.
+ * Feedback loops are DISABLED until ≥ MIN_ACTUALS genuine actualMin
+ * values exist. This prevents the runaway loop where inflated
+ * allocations become the next "actual" measurement.
  * ------------------------------------------------------------------ */
 const Analytics = (() => {
 
   const MIN_SAMPLES = 5;
+  const MIN_ACTUALS = 3; // genuine user-reported durations needed before calibration activates
 
   const H = m => Math.floor(((m % 1440) + 1440) % 1440 / 60);
   const lenBucket = m => m <= 20 ? '≤20' : m <= 45 ? '21–45' : m <= 60 ? '46–60'
@@ -26,15 +28,23 @@ const Analytics = (() => {
 
   /* aggregate outcome rows */
   function summarize(outcomes) {
-    const byKey = new Map();      // calibration
+    const byKey = new Map();      // calibration (genuine actuals only)
+    const calAll = new Map();     // all outcomes (for insights display)
     const byHour = new Map();     // hour -> {scheduled, moved}
     const byLen = new Map();      // bucket -> {done, total}
 
     for (const o of outcomes) {
       const k = keyFor(o);
       const K = byKey.get(k) || { n: 0, planned: 0, actual: 0 };
-      K.n++; K.planned += o.plannedMin; K.actual += o.placedMin;
-      byKey.set(k, K);
+      const KA = calAll.get(k) || { n: 0, planned: 0, actual: 0 };
+      KA.n++; KA.planned += o.plannedMin; KA.actual += o.placedMin;
+      calAll.set(k, KA);
+
+      // only user-reported actuals count toward calibration
+      if (o.actualMin != null && o.actualMin > 0) {
+        K.n++; K.planned += o.plannedMin; K.actual += o.actualMin;
+        byKey.set(k, K);
+      }
 
       for (const b of (o.blocks || [])) {
         const h = (b.hour0 != null) ? b.hour0 : H(b.start);
@@ -72,7 +82,13 @@ const Analytics = (() => {
       }
     }
 
-    return { n: outcomes.length, calibration, hourReliability, chunkConsistency };
+    const genuineActuals = outcomes.filter(o => o.actualMin != null && o.actualMin > 0).length;
+
+    return {
+      n: outcomes.length, genuineActuals,
+      calibration, hourReliability, chunkConsistency,
+      calAll: [...calAll.entries()].map(([key, v]) => ({ key, ...v }))
+    };
   }
 
   /* Human-readable insights, only when the data supports them. */
@@ -104,12 +120,19 @@ const Analytics = (() => {
     return out;
   }
 
-  /* Scheduler-facing adjustments from outcomes. */
+  /* Scheduler-facing adjustments from outcomes.
+     Returns ready:false until enough GENUINE ACTUALS exist.
+     placedMin is allocation, not effort — never used for calibration. */
   function feedback(outcomes) {
     const s = summarize(outcomes);
+
+    // gate: need ≥ MIN_ACTUALS genuine user-reported durations
+    if (s.genuineActuals < MIN_ACTUALS) {
+      return { calMap: new Map(), prefChunk: null, hourReliability: new Map(), ready: false };
+    }
+
     const calMap = new Map();
     for (const c of s.calibration) {
-      // inflate (or deflate, bounded) future estimates for this key
       calMap.set(c.key.toLowerCase(), Math.min(2, Math.max(0.7, 1 + c.underestPct / 100)));
     }
     const prefChunk = (() => {
@@ -117,13 +140,16 @@ const Analytics = (() => {
         .sort((a, b) => b.rate - a.rate)[0];
       if (!best || best.rate < 0.55) return null;
       const m = parseInt(best.bucket, 10);
-      return Number.isFinite(m) ? m : null; // '≤20' parses to 20 → treat as min-side
+      return Number.isFinite(m) ? m : null;
     })();
-    const hourReliability = s.hourReliability;
-    return { calMap, prefChunk, hourReliability, ready: s.calibration.length > 0 || hourReliability.size > 0 };
+    return {
+      calMap, prefChunk,
+      hourReliability: s.hourReliability,
+      ready: true
+    };
   }
 
-  /* calibration factor for one task (defaults 1) */
+  /* calibration factor for one task — only called when feedback.ready */
   function calibratedMinutes(task, fb) {
     const est = task.estimatedDuration || 60;
     if (!fb || !fb.calMap || !fb.calMap.size) return est;
@@ -135,8 +161,13 @@ const Analytics = (() => {
     return est;
   }
 
-  return { summarize, insights, feedback, calibratedMinutes,
-    MIN_SAMPLES, _keyFor: keyFor, _lenBucket: lenBucket };
+  /* count how many outcomes have genuine user-reported actuals */
+  function genuineActualCount(outcomes) {
+    return (outcomes || []).filter(o => o.actualMin != null && o.actualMin > 0).length;
+  }
+
+  return { summarize, insights, feedback, calibratedMinutes, genuineActualCount,
+    MIN_SAMPLES, MIN_ACTUALS, _keyFor: keyFor, _lenBucket: lenBucket };
 })();
 
 if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Analytics"] = Analytics; }
