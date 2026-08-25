@@ -168,18 +168,31 @@ const TaskUI = (() => {
           U.el('span', { class: 'prop-icon' }, 'i'),
           U.el('span', { class: 'prop-text' }, n.text)));
       }
-      state.forEach(s => {
+      state.forEach((s, i) => {
         const { icon, text } = describeChange(s.c);
         const row = U.el('div', { class: 'prop-row' + (s.on ? '' : ' off') });
-        const check = U.el('button', { class: 'tsk-check on' }, '✓');
-        check.addEventListener('click', () => { s.on = !s.on; syncFn(); });
+        const check = U.el('button', { class: 'tsk-check' + (s.on ? ' on' : '') }, s.on ? '✓' : '');
+        check.addEventListener('click', e => {
+          e.stopPropagation();
+          s.on = !s.on;
+          check.classList.toggle('on', s.on);
+          check.textContent = s.on ? '✓' : '';
+          row.classList.toggle('off', !s.on);
+          syncBtn();
+        });
         row.append(check, U.el('span', { class: 'prop-icon' }, icon), U.el('span', { class: 'prop-text' }, text));
-        row.addEventListener('click', () => { s.on = !s.on; syncFn(); });
+        row.addEventListener('click', () => {
+          s.on = !s.on;
+          check.classList.toggle('on', s.on);
+          check.textContent = s.on ? '✓' : '';
+          row.classList.toggle('off', !s.on);
+          syncBtn();
+        });
         listEl.append(row);
       });
       if (!state.length && !noteRows.length) {
         listEl.append(U.el('div', { class: 'tsk-empty' }, 'Nothing to change.'));
-      } else if (!state.some(s => s.on)) {
+      } else if (!state.some(s2 => s2.on)) {
         listEl.append(U.el('div', { class: 'tsk-empty' }, 'Nothing selected — nothing will change.'));
       }
     };
@@ -224,6 +237,7 @@ const TaskUI = (() => {
           reviewBtn,
           U.el('button', { class: 'btn danger-text', onclick: () => m.close() }, 'Cancel')),
         applyBtn));
+    renderList();
     m = UI.openModal(content);
   }
 
@@ -545,7 +559,7 @@ function openTaskModal(opts = {}) {
 
   render(); // initial paint if DOM already ready (module loads before boot)
 
-  return { init, render, openTaskModal, openBlockPopover, runPlan };
+  return { init, render, openTaskModal, openBlockPopover, openProposalModal, runPlan };
 })();
 
 if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["TaskUI"] = TaskUI; }
