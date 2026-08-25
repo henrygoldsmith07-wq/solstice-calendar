@@ -82,6 +82,33 @@ eq(TZ.convertWall('2026-01-15', 600, 'Europe/London', 'America/Toronto').min, 30
 ok(TZ.COMMON_ZONES.includes('Europe/London') && TZ.COMMON_ZONES.includes('America/Toronto'), 'COMMON_ZONES curated');
 ok(typeof TZ.shortZone('Europe/London') === 'string' && TZ.shortZone('Europe/London').length > 0, 'shortZone returns label');
 
+/* ---------------- task field parser (offline) ---------------- */
+
+const TCTX = { today: '2026-08-25', nowMin: 600, defaultDur: 60 }; // Tuesday
+{
+  // full parse: "Physics homework Thursday 90m high priority"
+  const r = NLP.parseTaskFields('Physics homework Thursday 90m high priority', TCTX);
+  eq(r.title, 'Physics homework', 'task parse: title cleaned');
+  ok(r.deadline !== null && r.deadline > TCTX.today, 'task parse: Thursday deadline');
+  eq(r.estimatedDuration, 90, 'task parse: 90m duration');
+  eq(r.priority, 'high', 'task parse: high priority');
+}
+{
+  // compound duration: "1h30m"
+  const r = NLP.parseTaskFields('Read chapter 1h30m by tomorrow @school', TCTX);
+  eq(r.title, 'Read chapter', 'task parse: title from compound');
+  eq(r.estimatedDuration, 90, 'task parse: 1h30m = 90 min');
+  eq(r.project, 'school', 'task parse: project from @');
+  ok(r.deadline === U.addDays(TCTX.today, 1), 'task parse: tomorrow deadline');
+}
+{
+  // energy + splitting
+  const r = NLP.parseTaskFields('Deep work on proposal 2h non-splittable', TCTX);
+  eq(r.energyLevel, 'high', 'task parse: deep work → high energy');
+  eq(r.splittable, false, 'task parse: non-splittable detected');
+  eq(r.estimatedDuration, 120, 'task parse: 2h = 120 min');
+}
+
 /* ---------------- recurrence ---------------- */
 
 // daily every 2 days, 5 times

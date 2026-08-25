@@ -281,7 +281,111 @@ const NLP = (() => {
     return bits.join(' ');
   }
 
-  return { parse, summarize };
+  return { parse, parseTaskFields, summarize };
+
+  /* ------------------------------------------------------------------ *
+   * parseTaskFields — offline rule-based task field extraction.
+   * No AI needed. Extracts deadline, duration, priority, project,
+   * energy level and splitting hints from natural language.
+   * ------------------------------------------------------------------ */
+  function parseTaskFields(text, ctx = {}) {
+    const today = ctx.today || U.today();
+    const todayDow = U.dowOf(today);
+    const r = {
+      title: text.trim(), project: '', deadline: null,
+      estimatedDuration: ctx.defaultDur || 60,
+      priority: 'med', splittable: true,
+      minimumBlock: 25, maximumBlock: null,
+      energyLevel: 'medium'
+    };
+
+    let s = ' ' + text.trim() + ' ';
+
+    function eat(m) { if (m) s = s.replace(m, ' '); }
+
+    /* ---- project: @word ---- */
+    const pm = s.match(/@([\w][\w-]*)/);
+    if (pm) { r.project = pm[1]; s = s.replace(pm[0], ' '); }
+
+    /* ---- priority ---- */
+    const prioPatterns = [
+      [/\b(?:high[- ]priority|high[- ]prio|urgent|important|critical|asap)\b/i, 'high'],
+      [/\blow[- ]priority\b|\blow[- ]prio\b|\bsomeday\b|\beventually\b/i, 'low']
+    ];
+    for (const [re, p] of prioPatterns) {
+      const m2 = s.match(re);
+      if (m2) { r.priority = p; eat(m2[0]); break; }
+    }
+
+    /* ---- duration: "90m", "90min", "1h", "1h30m", "2 hours", "45 minutes" -- */
+    let dur = null;
+    const comp = s.match(/\b(\d+)\s*h(?:r|rs)?\s*(\d+)\s*m(?:in|ins)?\b/i);
+    if (comp) {
+      dur = parseInt(comp[1], 10) * 60 + parseInt(comp[2], 10);
+      eat(comp[0]);
+    }
+    if (dur == null) {
+      const hm = s.match(/\b(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hours?)\b/i);
+      if (hm && !hm[0].match(/\d+\/\d/)) {
+        dur = Math.round(parseFloat(hm[1]) * 60);
+        eat(hm[0]);
+      }
+    }
+    if (dur == null) {
+      const mm = s.match(/\b(\d+)\s*(?:m|min|mins|minutes)\b/i);
+      if (mm) { dur = parseInt(mm[1], 10); eat(mm[0]); }
+    }
+    if (dur != null) r.estimatedDuration = Math.max(5, Math.min(6000, dur));
+
+    /* ---- deadline: day names / relative dates ---- */
+    const dayNames = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+    const dowMatch =
+      s.match(/\b(?:by\s+|due\s+|before\s+|on\s+)?(next\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i) ||
+      s.match(/\b(?:by\s+|due\s+|before\s+)(next\s+)?(sun|mon|tue|wed|thu|fri|sat)\b/i);
+    if (dowMatch) {
+      const name = dowMatch[2].toLowerCase().slice(0, 3);
+      const idx = dayNames.findIndex(n2 => n2.startsWith(name));
+      let delta = (idx - todayDow + 7) % 7;
+      if (delta === 0) delta = 7;
+      r.deadline = U.addDays(today, delta);
+      eat(dowMatch[0]);
+    } else {
+      let rel = s.match(/\b(?:by\s+)?tomorrow\b/i);
+      if (rel) { r.deadline = U.addDays(today, 1); eat(rel[0]); }
+      else if ((rel = s.match(/\bby\s+(?:today|tonight)\b/i))) { r.deadline = today; eat(rel[0]); }
+      else if ((rel = s.match(/\bin\s+(\d+)\s+days?\b/i))) { r.deadline = U.addDays(today, +rel[1]); eat(rel[0]); }
+      else if ((rel = s.match(/\bnext\s+week\b/i))) { r.deadline = U.addDays(today, 7); eat(rel[0]); }
+    }
+
+    /* ---- energy level ---- */
+    if (/\bdeep(?:\s+work)?\b|\bfocus(?:ed)?(?:\s+session)?\b|\bfresh\b/i.test(s)) {
+      r.energyLevel = 'high';
+      s = s.replace(/\bdeep(?:\s+work)?\b|\bfocus(?:ed)?(?:\s+session)?\b|\bfresh\b/gi, ' ');
+    } else if (/\blow[- ]energy\b|\btired\b|\beasy\b|\badmin\b/i.test(s)) {
+      r.energyLevel = 'low';
+      s = s.replace(/\blow[- ]energy\b|\btired\b|\beasy\b|\badmin\b/gi, ' ');
+    }
+
+    /* ---- splittable hint ---- */
+    if (/\b(?:all[- ]at[- ]once|non[- ]?splittable|one[- ]block|single[- ]block|whole)\b/i.test(s)) {
+      r.splittable = false;
+      s = s.replace(/\b(?:all[- ]at[- ]once|non[- ]?splittable|one[- ]block|single[- ]block|whole)\b/i, ' ');
+    }
+
+    /* ---- minimum block size ---- */
+    const minB = s.match(/\bmin(?:imum)?\s*[:\-]?\s*(\d+)\s*m/i);
+    if (minB) { r.minimumBlock = Math.max(5, parseInt(minB[1], 10)); s = s.replace(minB[0], ' '); }
+    const maxB = s.match(/\bmax(?:imum)?\s*[:\-]?\s*(\d+)\s*m/i);
+    if (maxB) { r.maximumBlock = Math.max(5, parseInt(maxB[1], 10)); s = s.replace(maxB[0], ' '); }
+
+    /* ---- title = remaining text, cleaned up ---- */
+    s = s.replace(/\s{2,}/g, ' ').trim()
+         .replace(/^[\s,;:.–—-]+/, '')
+         .replace(/[\s,;:.–—-]+$/, '');
+    if (s) r.title = s;
+
+    return r;
+  }
 })();
 
 if (typeof globalThis !== "undefined") { const _g = /** @type {any} */ (globalThis); _g["NLP"] = NLP; }

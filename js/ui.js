@@ -972,8 +972,21 @@ const UI = (() => {
     /* task-mode preview: local baseline, AI-refined when enabled */
     function renderTaskPreview(txt) {
       const rest = txt.replace(/^(task|todo)\s+/i, '');
-      const p = { task: true, srcText: txt, title: rest, ok: !!rest,
-        summary: `Task · ${rest}${AI.isEnabled() ? ' …' : ''}` };
+      // offline rule-based parsing — no AI needed
+      const fields = NLP.parseTaskFields(rest, ctx());
+      const p = {
+        task: true, srcText: txt, ok: !!fields.title,
+        title: fields.title,
+        project: fields.project || '',
+        deadline: fields.deadline || null,
+        estimatedDuration: fields.estimatedDuration,
+        priority: fields.priority,
+        energyLevel: fields.energyLevel,
+        splittable: fields.splittable,
+        minimumBlock: fields.minimumBlock,
+        maximumBlock: fields.maximumBlock,
+        summary: taskSummary(fields)
+      };
       prev.hidden = false;
       prev.innerHTML = `<span class="qa-sum">${U.escapeHtml(p.summary)}</span><kbd>↵ add</kbd>`;
       prev.__parse = p;
@@ -985,14 +998,24 @@ const UI = (() => {
           try { await AI._probeLocalKey(); } catch (e) { /* noop */ }
           if (!AI.isEnabled() || gen !== aiGen || input.value.trim() !== t2) return;
           try {
-            const q = await AI.parseTask(t2.replace(/^(task|todo)\s+/i, ''), ctx());
+            const q = await AI.parseTask(rest, ctx());
             if (gen !== aiGen || input.value.trim() !== t2) return;
             q.task = true; q.srcText = t2;
-            prev.__parse = { ...q };
+            prev.__parse = { ...p, ...q };
             prev.innerHTML = `<span class="qa-sum">✨ Task · ${U.escapeHtml(q.title)}</span><kbd>↵ add</kbd>`;
           } catch (e) { /* silent */ }
         }, 350);
       }
+    }
+
+    function taskSummary(f) {
+      const bits = ['Task · ' + f.title];
+      if (f.deadline) bits.push('due ' + U.fmtDayShort(f.deadline));
+      if (f.estimatedDuration !== 60) bits.push(f.estimatedDuration + 'm');
+      else bits.push('60m');
+      if (f.priority !== 'med') bits.push(f.priority);
+      if (f.project) bits.push('@' + f.project);
+      return bits.join(' · ');
     }
     input.addEventListener('keydown', e => {
       if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); askAssistant(); return; }
