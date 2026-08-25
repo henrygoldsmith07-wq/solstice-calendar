@@ -139,6 +139,7 @@ const Scheduler = (() => {
       breakMin: (opts.caps && opts.caps.breakMin) || 0
     };
     const holidays = opts.holidays || null;
+    const globalState = opts.globalState || null;
     const hourRel = opts.hourReliability || null;   // Map<hour, 0..1 reliability>
     const prefChunk = opts.prefChunk || null;        // preferred chunk length (minutes)
 
@@ -171,22 +172,36 @@ const Scheduler = (() => {
       const blockers = [];
       for (const d of t.dependencies || []) {
         const r = placements.get(d);
-        if (!r) continue; // dependency not among tasks being planned
-        if (r.unscheduled > 0) {
-          const depTask = tasksById.get(d);
-          const name = depTask ? depTask.title : d;
-          blockers.push(
-            'Blocked because ' + name + ' still has ' + r.unscheduled + 'm unscheduled'
-          );
+        if (r) {
+          if (r.unscheduled > 0) {
+            const dt = tasksById.get(d);
+            blockers.push('Blocked because ' + (dt ? dt.title : d) +
+              ' still has ' + r.unscheduled + 'm unscheduled');
+            return { satisfied: false, gateDate: null, gateMin: null, blockers };
+          }
+          for (const b of r.blocks) {
+            if (!gateDate || b.date > gateDate ||
+                (b.date === gateDate && b.end > (gateMin ?? 0))) {
+              gateDate = b.date; gateMin = b.end;
+            }
+          }
+          continue;
+        }
+        /* out-of-batch dependency — check global task state */
+        const gs = globalState ? globalState.get(d) : null;
+        if (!gs) {
+          blockers.push('Dependency "' + d + '" not found');
           return { satisfied: false, gateDate: null, gateMin: null, blockers };
         }
-        // fully planned — find latest block end across all deps
-        for (const b of r.blocks) {
-          if (!gateDate || b.date > gateDate ||
-              (b.date === gateDate && b.end > (gateMin ?? 0))) {
-            gateDate = b.date;
-            gateMin = b.end;
-          }
+        if (gs.completed) continue;
+        if (gs.owedMin > 0) {
+          blockers.push('Blocked because ' + (gs.title || d) +
+            ' still has ' + gs.owedMin + 'm unscheduled');
+          return { satisfied: false, gateDate: null, gateMin: null, blockers };
+        }
+        if (gs.lastEnd && (!gateDate || gs.lastEnd.date > gateDate ||
+            (gs.lastEnd.date === gateDate && gs.lastEnd.min > (gateMin ?? 0)))) {
+          gateDate = gs.lastEnd.date; gateMin = gs.lastEnd.min;
         }
       }
       return { satisfied: true, gateDate, gateMin, blockers };
@@ -293,6 +308,11 @@ const Scheduler = (() => {
         if (t.flexibility === 'protected') rp.push('protected');
         const baseReason = rp.join(' \u00b7 ');
 
+        /* dependency temporal gate */
+        const depInfo = dependencyInfo(t);
+        const gateDate = depInfo.satisfied ? depInfo.gateDate : null;
+        const gateMin = depInfo.satisfied ? depInfo.gateMin : null;
+
         const cand = allowedDaysFor(t).filter(d => {
           if (holidays && holidays.has(d)) return false;
           const frees = subtractWindows(allowed, busyByDate.get(d) || []);
@@ -315,9 +335,13 @@ const Scheduler = (() => {
         for (const day of cand) {
           if (res.unscheduled <= 0) break;
           if (caps.dailyCap !== Infinity && taskLoad(day) >= caps.dailyCap) continue;
-          const dayReason = baseReason + ' \u00b7 lightest available day';          const placed = placeOnDay(t, day, allowed, {
+          const dayReason = baseReason + ' \u00b7 lightest available day';
+          /* dependency instant: clamp windows on the dep's final date */
+          const depClampMin = (gateDate === day && gateMin != null) ? gateMin : 0;
+          const placed = placeOnDay(t, day, allowed, {
             owed: res.unscheduled, minB, maxB, splittable,
-            reasonPrefix: dayReason
+            reasonPrefix: dayReason,
+            minStartMinute: depClampMin
           });
           if (placed.length) {
             res.blocks.push(...placed);
@@ -350,8 +374,9 @@ const Scheduler = (() => {
        Returns the blocks placed (possibly none). */
     function placeOnDay(t, day, allowed, lim) {
       let owed = lim.owed;
-      const reasonPrefix = lim.reasonPrefix || '';
       const { minB, maxB, splittable } = lim;
+      const minStartMin = lim.minStartMinute || 0;
+      const reasonPrefix = lim.reasonPrefix || '';
       const capLeft = caps.dailyCap === Infinity ? Infinity :
         caps.dailyCap - taskLoad(day);
       if (capLeft <= 0) return [];
@@ -364,7 +389,7 @@ const Scheduler = (() => {
         const frees = subtractWindows(allowed, busyHere);
 
         for (const [f0, wEnd] of frees) {
-          let cur = f0;
+          let cur = Math.max(f0, minStartMin);
           while (owed > 0 && wEnd - cur >= Math.min(minB, owed)) {
             let len = Math.min(owed, maxB, wEnd - cur);
             if (!splittable) len = Math.min(owed, wEnd - cur);

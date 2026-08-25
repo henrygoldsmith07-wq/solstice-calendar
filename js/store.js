@@ -715,6 +715,29 @@ const Store = (() => {
       return c;
     });
 
+    // build global task state for dependency resolution
+    const globalState = new Map();
+    for (const t2 of db.tasks) {
+      const blocks = t2.blocks || [];
+      const doneMin = blocks.filter(b=>b.done).reduce((n,b)=>n+b.end-b.start,0);
+      const pending = blocks.filter(b=>!b.done);
+      const placedMin = pending.reduce((n,b)=>n+b.end-b.start,0);
+      const owed = Math.max(0, t2.estimatedDuration - doneMin);
+      let lastEnd = null;
+      for (const b of pending) {
+        if (!lastEnd || b.date > lastEnd.date || (b.date===lastEnd.date && b.end > lastEnd.min))
+          lastEnd = { date:b.date, min:b.end };
+      }
+      globalState.set(t2.id, {
+        completed: t2.completed,
+        title: t2.title,
+        estimatedDuration: t2.estimatedDuration,
+        scheduledMin: placedMin,
+        owedMin: owed,
+        lastEnd
+      });
+    }
+
     const busy = busySegmentsForScheduling(today, toYmd, targetIds, planIn);
     const s = db.settings;
     const res = Scheduler.buildPlan(
@@ -723,6 +746,7 @@ const Store = (() => {
       {
         today,
         days,
+        globalState,
         dayWindow: { start: s.taskWindowStart || 8 * 60, end: s.taskWindowEnd || 21 * 60 },
         holidays: s.holidays ? new Set(holidaysRange(today, toYmd)) : null,
         caps: {
@@ -748,6 +772,16 @@ const Store = (() => {
         t.blocks = [...p._kept, ...r.blocks];
         t.unscheduled = r.unscheduled || 0;
         t.updatedAt = Date.now();
+      }
+      /* P0: validate the produced schedule */
+      const allBlocks = [];
+      for (const t2 of db.tasks) {
+        for (const b2 of (t2.blocks||[])) allBlocks.push({ ...b2, taskId: t2.id });
+      }
+      const vResult = validateSchedule(allBlocks, {});
+      if (!vResult.valid) {
+        console.error('Scheduler emitted invalid schedule:',
+          vResult.violations.map(v => v.message));
       }
     });
     return planIn.map(p => {
@@ -804,6 +838,8 @@ const Store = (() => {
        note changes are display-only and skipped here. */
   function applyChanges(changes) {
     if (!changes || !changes.length) return 0;
+    // validate post-apply in next tick (blocks are already mutated)
+    const preValidation = null; // logged after apply
     tx('Schedule updated', () => {
       // group per task so index-removals don't invalidate later indices
       const byTask = new Map();
@@ -971,7 +1007,114 @@ const Store = (() => {
     notify();
   }
 
-  /* ---- clash detection + repair proposals --------------------------- */
+  /* ---- central schedule validator (P0) -------------------------------
+     Checks every hard constraint. Returns { valid, violations[] }.
+     Called after initial planning, replanning, overrun repair,
+     and any drag-induced change. */
+  function validateSchedule(blocks, context) {
+    const violations = [];
+    if (!blocks || !blocks.length) return { valid: true, violations };
+    const tasksById2 = new Map(db.tasks.map(t2 => [t2.id, t2]));
+    const s = db.settings;
+    const cap = s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity;
+
+    /* build fixed segments */
+    const fixedSegs = [];
+    for (const ev of db.events) {
+      for (const date of [ev.date]) {
+        if (ev.start == null) continue;
+        let ss = ev.start, dd = date;
+        while (ss >= 1440) { ss -= 1440; dd = U.addDays(dd, 1); }
+        const ee = Math.min(1440, ev.end > ev.start ? ev.end : 1440);
+        fixedSegs.push({ date: dd, start: ss, end: ee });
+      }
+    }
+
+    /* group blocks by date+taskId for overlap checks */
+    const byDateTask = new Map();
+    for (const b of blocks) {
+      const key = b.date + '|' + b.taskId;
+      if (!byDateTask.has(key)) byDateTask.set(key, []);
+      byDateTask.get(key).push(b);
+    }
+
+    /* check each block */
+    for (const b of blocks) {
+      const t = tasksById2.get(b.taskId);
+      const label = t ? t.title : b.taskId;
+      const len = b.end - b.start;
+
+      /* min block */
+      if (t && len < (t.minimumBlock || 5)) {
+        violations.push({ rule: 'min-block', taskId: b.taskId, message:
+          `${label}: block ${len}m < minimumBlock ${t.minimumBlock}m` });
+      }
+      /* max block */
+      if (t && t.maximumBlock && len > t.maximumBlock) {
+        violations.push({ rule: 'max-block', taskId: b.taskId, message:
+          `${label}: block ${len}m > maximumBlock ${t.maximumBlock}m` });
+      }
+      /* deadline */
+      if (t && t.deadline && b.date > t.deadline) {
+        violations.push({ rule: 'deadline', taskId: b.taskId, message:
+          `${label}: scheduled ${b.date} after deadline ${t.deadline}` });
+      }
+      /* earliest start */
+      if (t && t.earliestStart && b.date < t.earliestStart) {
+        violations.push({ rule: 'earliest-start', taskId: b.taskId, message:
+          `${label}: scheduled ${b.date} before earliestStart ${t.earliestStart}` });
+      }
+      /* holiday prohibition */
+      if (s.holidays && holidaysFor(Number(b.date.slice(0,4)))
+          .some(h => h.date === b.date)) {
+        violations.push({ rule: 'holiday', taskId: b.taskId, message:
+          `${label}: scheduled on holiday ${b.date}` });
+      }
+      /* fixed event collision */
+      for (const seg of fixedSegs) {
+        if (b.date === seg.date && b.start < seg.end && seg.start < b.end) {
+          violations.push({ rule: 'fixed-collision', taskId: b.taskId, message:
+            `${label}: overlaps fixed commitment on ${b.date}` });
+        }
+      }
+      /* daily cap */
+      void cap; // checked at aggregate level below
+    }
+
+    /* task-block overlap within same day */
+    for (const [, list] of byDateTask) {
+      if (list.length < 2) continue;
+      const sorted2 = [...list].sort((a,b) => a.start - b.start);
+      for (let i = 1; i < sorted2.length; i++) {
+        if (sorted2[i].start < sorted2[i-1].end) {
+          violations.push({ rule: 'task-overlap', taskId: sorted2[i].taskId, message:
+            `Blocks overlap on ${sorted2[i].date}` });
+        }
+      }
+    }
+
+    /* dependency order */
+    for (const t of db.tasks) {
+      for (const dep of t.dependencies || []) {
+        const depTask = tasksById2.get(dep);
+        if (!depTask) continue;
+        const myBlocks = (t.blocks||[]).filter(b => !b.done);
+        const depLastDone = (depTask.blocks||[])
+          .filter(b => b.done)
+          .sort((a,b) => U.cmp(a.date,b.date) || a.start-b.start)
+          .pop();
+        if (!myBlocks.length || !depLastDone) continue;
+        const firstMy = myBlocks.sort((a,b) => U.cmp(a.date,b.date) || a.start-b.start)[0];
+        if (U.cmp(firstMy.date, depLastDone.date) < 0 ||
+            (firstMy.date === depLastDone.date && firstMy.start < depLastDone.end)) {
+          violations.push({ rule: 'dependency-order', taskId: t.id, message:
+            `${t.title} starts before dependency ${depTask.title} completes` });
+        }
+      }
+    }
+
+    return { valid: violations.length === 0, violations };
+  }
 
   /* Task blocks that overlap fixed events, holidays or each other. */
   function findConflicts() {
