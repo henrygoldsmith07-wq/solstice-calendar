@@ -731,3 +731,12 @@ kbd {
 .prop-warn:hover { background: rgba(240,140,0,.2); }
 
 .qa-via { opacity:.7; font-weight:400; }
+
+/* secondary timezone gutter */
+.gv-gutter.sec { border-left: 1px dashed var(--border); opacity: .7; }
+.gv-hour.sec { font-size: 10px; color: var(--text-dim); }
+
+/* travel-mode blocks: show original time + dashed accent */
+.evt-travel { border: 1px dashed var(--accent) !important; }
+.evt-travel .evt-time { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip.evt-travel { border-style: dashed; }

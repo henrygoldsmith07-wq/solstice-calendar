@@ -75,6 +75,13 @@ ok(U.readableOn('#f6bf26') === '#1f2328' && U.readableOn('#4263eb') === '#ffffff
   ok(c.col === 0, 'lonely item full width');
 }
 
+/* ---------------- timezone UI helpers ---------------- */
+eq(TZ.convertWall('2026-06-15', 600, 'Europe/London', 'America/Toronto').min, 300, 'convertWall London 10:00 -> Toronto 05:00 summer');
+eq(TZ.convertWall('2026-06-15', 600, 'Europe/London', 'America/Toronto').ymd, '2026-06-15', 'convertWall keeps same date across 5h shift');
+eq(TZ.convertWall('2026-01-15', 600, 'Europe/London', 'America/Toronto').min, 300, 'convertWall winter 10:00 London -> 05:00 Toronto');
+ok(TZ.COMMON_ZONES.includes('Europe/London') && TZ.COMMON_ZONES.includes('America/Toronto'), 'COMMON_ZONES curated');
+ok(typeof TZ.shortZone('Europe/London') === 'string' && TZ.shortZone('Europe/London').length > 0, 'shortZone returns label');
+
 /* ---------------- recurrence ---------------- */
 
 // daily every 2 days, 5 times

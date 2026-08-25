@@ -96,6 +96,7 @@ const fire = (el, type, opts = {}) => {
   ok($('.modal'), 'create modal opened');
   const titleIn = $('.modal input[type="text"]');
   ok(!!titleIn, 'modal has title input');
+  ok(!!$('.modal input[list="solstice-tz-list"]'), 'editor exposes timezone selector');
   titleIn.value = 'Modal made event';
   fire(titleIn, 'input');
   $$('.modal .modal-foot .btn').find(b => b.textContent === 'Create').click();

@@ -25,6 +25,41 @@ const Views = (() => {
   }
   const durOf = occ => { const a = absSpan(occ); return a.e - a.s; };
 
+  /* Travel-mode helper: occurrence times converted into the viewer's
+     display zone when the event carries an explicit IANA zone. */
+  function dispInfo(occ) {
+    if (!occ || !occ.ev || occ.start == null) return null;
+    const src = occ.ev.tz;
+    if (!src || !TZ.isValidZone(src)) return null;
+    const target = TZ.isValidZone(Store.settings().displayTz) ? Store.settings().displayTz : TZ.localZone;
+    if (!target || target === src) return null;
+    const srcS = typeof TZ.convertWall === 'function'
+      ? TZ.convertWall(occ.date, occ.start, src, target)
+      : TZ.utcToWall(TZ.wallToUtc(occ.date, occ.start, src), target);
+    const dur = occ.end != null ? ((occ.end - occ.start + 1440) % 1440) || 1440 : 60;
+    let endMin = srcS.min + dur, endDate = srcS.ymd;
+    while (endMin >= 1440) { endMin -= 1440; endDate = U.addDays(endDate, 1); }
+    const span = occ.enddate ? U.diffDays(occ.date, occ.enddate) : 0;
+    let enddate = endDate;
+    if (span) enddate = U.addDays(srcS.ymd, span);
+    return {
+      date: srcS.ymd, start: srcS.min, end: endMin, enddate,
+      origDate: occ.date, origStart: occ.start, origEnd: occ.end,
+      origZone: src, dispZone: target,
+      origLabel: `${U.fmtTimeShort(occ.start)} ${TZ.shortZone(src)}`,
+      dispLabel: `${U.fmtTimeShort(srcS.min)} ${TZ.shortZone(target)}`
+    };
+  }
+
+  function withTravel(occs) {
+    return occs.map(o => {
+      const di = dispInfo(o);
+      return di ? { ...o, __disp: di,
+        date: di.date, start: di.start, end: di.end, enddate: di.enddate,
+        __orig: { date: o.date, start: o.start } } : o;
+    });
+  }
+
   /* portion of a timed occ visible on day ymd → {s,e,contB,contA} | null */
   function clipToDay(occ, ymd) {
     const k = U.diffDays(occ.date, ymd);
@@ -98,6 +133,15 @@ const Views = (() => {
     const timed = occs.filter(o => o.start != null && !o.isHoliday);
     const allday = occs.filter(o => o.start == null || o.isHoliday);
 
+    // Travel mode: shift timed occurrences into the display zone so a
+    // 10:00 Europe/London flight shows as 05:00 America/Toronto.
+    const dispTimed = timed.map(o => {
+      const di = dispInfo(o);
+      return di ? { ...o, __disp: di,
+        date: di.date, start: di.start, end: di.end, enddate: di.enddate,
+        __orig: { date: o.date, start: o.start } } : o;
+    });
+
     const wrap = U.el('div', { class: 'grid-view', style: `--nd:${nd}` });
     wrap.style.setProperty('--hour-h', hourH() + 'px');
 
@@ -128,6 +172,20 @@ const Views = (() => {
     for (let h = 1; h < 24; h++) {
       gutter.append(U.el('div', { class: 'gv-hour', style: `top:${h * hourH()}px` }, U.fmtTimeShort(h * 60)));
     }
+    // Secondary timezone axis (optional): a second hour column for a
+    // different IANA zone alongside the primary one.
+    const secZone = Store.settings().secondaryTz || '';
+    let secGutter = null;
+    if (TZ.isValidZone(secZone) && secZone !== (Store.settings().displayTz || TZ.localZone)) {
+      secGutter = U.el('div', { class: 'gv-gutter sec', title: secZone });
+      for (let h = 1; h < 24; h++) {
+        const w = TZ.convertWall(days[0], h * 60,
+          TZ.isValidZone(Store.settings().displayTz) ? Store.settings().displayTz : TZ.localZone,
+          secZone);
+        const label = U.fmtTimeShort(w.min) + ' ' + TZ.shortZone(secZone).slice(0, 3);
+        secGutter.append(U.el('div', { class: 'gv-hour sec', style: `top:${h * hourH()}px` }, label));
+      }
+    }
     const cols = U.el('div', { class: 'gv-cols' });
     for (let i = 0; i < nd; i++) {
       cols.append(U.el('div', {
@@ -136,9 +194,9 @@ const Views = (() => {
       }));
     }
 
-    /* timed event blocks */
+    /* timed event blocks (travel-mode: already shifted into display zone) */
     const byDay = new Map(days.map(d => [d, []]));
-    for (const o of timed) {
+    for (const o of dispTimed) {
       for (const d of days) {
         const cl = clipToDay(o, d);
         if (cl) byDay.get(d).push({ occ: o, ...cl });
@@ -152,14 +210,17 @@ const Views = (() => {
         const h = Math.max(15, (it.e - it.s) / 60 * hourH() - 1);
         const total = it.totalCols || 1, col = it.col || 0, span = it.laneCols || 1;
         const block = U.el('div', {
-          class: 'evt' + (h < 34 ? ' tiny-block' : '') + (it.contB ? ' cont-before' : '') + (it.contA ? ' cont-after' : '') + (occ.isTask ? ' evt-task' : '') + (occ.done ? ' done' : ''),
+          class: 'evt' + (h < 34 ? ' tiny-block' : '') + (it.contB ? ' cont-before' : '') + (it.contA ? ' cont-after' : '') + (occ.isTask ? ' evt-task' : '') + (occ.done ? ' done' : '') + (occ.__disp ? ' evt-travel' : ''),
           style: `--ec:${c.color};top:${top}px;height:${h}px;` +
                  `left: calc(100% / ${nd} * ${(i + col / total).toFixed(4)} + 2px);` +
                  `width: calc(100% / ${nd} * ${(span / total).toFixed(4)} - 4px);`,
           'data-key': occ.key,
-          title: `${occ.isTask ? '[task] ' : ''}${occ.title} · ${U.fmtTimeShort(it.s)} – ${U.fmtTimeShort(Math.min(it.e, 1439))}`
+          title: `${occ.isTask ? '[task] ' : ''}${occ.title} · ${U.fmtTimeShort(it.s)} – ${U.fmtTimeShort(Math.min(it.e, 1439))}` +
+                 (occ.__disp ? ` · ${occ.__disp.origLabel}` : '')
         },
-          U.el('div', { class: 'evt-time' }, U.fmtTimeShort(it.s) + (it.e > it.s + 0 ? ' – ' + U.fmtTimeShort(Math.min(it.e, 1439)) : '')),
+          U.el('div', { class: 'evt-time' },
+            U.fmtTimeShort(it.s) + (it.e > it.s + 0 ? ' – ' + U.fmtTimeShort(Math.min(it.e, 1439)) : '') +
+            (occ.__disp ? ` · ${occ.__disp.origLabel}` : '')),
           U.el('div', { class: 'evt-title' }, occ.title),
           U.el('div', { class: 'rz rz-n' }), U.el('div', { class: 'rz rz-s' }));
         attachBlockHandlers(block, occ, days, cols, nd);
@@ -179,7 +240,8 @@ const Views = (() => {
       S.nowRefs = null;
     }
 
-    canvas.append(gutter, cols);
+    if (secGutter) canvas.append(gutter, secGutter, cols);
+    else canvas.append(gutter, cols);
     body.append(canvas);
     wrap.append(body);
     host.append(wrap);
@@ -435,7 +497,7 @@ const Views = (() => {
     const offset = U.diffDays(first, U.startOfMonth(S.anchor));
     const rows = Math.ceil((offset + dim) / 7);
     const days = Array.from({ length: rows * 7 }, (_, i) => U.addDays(first, i));
-    const occs = Store.expand(days[0], days[days.length - 1]);
+    const occs = withTravel(Store.expand(days[0], days[days.length - 1]));
     const banners = occs.filter(o => o.start == null);
     const timed = occs.filter(o => o.start != null);
 
@@ -474,9 +536,10 @@ const Views = (() => {
         const c = Store.calById(occ.calId);
         const showTime = occ.date === d;
         const chip = U.el('div', {
-          class: 'chip' + (occ.isTask ? ' evt-task' : '') + (occ.done ? ' done' : ''),
+          class: 'chip' + (occ.isTask ? ' evt-task' : '') + (occ.done ? ' done' : '') + (occ.__disp ? ' evt-travel' : ''),
           'data-key': occ.key, style: `--ec:${c.color}`,
-          title: `${occ.isTask ? '[task] ' : ''}${occ.title}${showTime ? ' · ' + U.fmtTimeShort(occ.start) : ''}`
+          title: `${occ.isTask ? '[task] ' : ''}${occ.title}${showTime ? ' · ' + U.fmtTimeShort(occ.start) : ''}` +
+                 (occ.__disp ? ` · ${occ.__disp.origLabel}` : '')
         },
           U.el('i', { class: 'chip-dot' }),
           showTime ? U.el('span', { class: 'chip-time' }, U.fmtTimeShort(occ.start)) : null,
@@ -678,7 +741,7 @@ const Views = (() => {
    * ================================================================== */
 
   function renderAgenda(host, f, t) {
-    const occs = Store.expand(f, t);
+    const occs = withTravel(Store.expand(f, t));
     const box = U.el('div', { class: 'agenda' });
     const groups = new Map();
     for (const o of occs) {
@@ -699,9 +762,10 @@ const Views = (() => {
       for (const o of list) {
         const c = Store.calById(o.calId);
         const when = o.start == null ? 'All day' :
-          `${U.fmtTimeShort(o.start)}${o.end != null && o.end !== o.start ? ' – ' + U.fmtTimeShort(o.end <= o.start ? o.end : Math.min(o.end, 1439)) : ''}` +
-          (o.enddate && o.enddate !== o.date ? ' → ' + U.fmtDayShort(o.enddate) : '');
-        const row = U.el('div', { class: 'ag-item', 'data-key': o.key },
+          (`${U.fmtTimeShort(o.start)}${o.end != null && o.end !== o.start ? ' – ' + U.fmtTimeShort(o.end <= o.start ? o.end : Math.min(o.end, 1439)) : ''}` +
+          (o.__disp ? ` · ${o.__disp.origLabel}` : '') +
+          (o.enddate && o.enddate !== o.date ? ' → ' + U.fmtDayShort(o.enddate) : ''));
+        const row = U.el('div', { class: 'ag-item' + (o.__disp ? ' evt-travel' : ''), 'data-key': o.key },
           U.el('span', { class: 'ag-when' }, when),
           U.el('i', { class: 'ag-dot', style: `background:${c.color}` }),
           U.el('div', { class: 'ag-body' },
@@ -723,6 +787,16 @@ const Views = (() => {
     if (occ.isTask) {
       Store.moveTaskBlock(occ.id, occ.blockIdx, { date: newDate, start: newStart, end: newStart + Math.max(5, durMin || 30) });
       return;
+    }
+    // Travel mode: the drop coordinates are in the display zone; convert
+    // back to the event's own zone before persisting.
+    if (occ.__disp) {
+      const src = occ.ev.tz;
+      const target = TZ.isValidZone(Store.settings().displayTz) ? Store.settings().displayTz : TZ.localZone;
+      if (TZ.isValidZone(src) && target !== src) {
+        const back = TZ.convertWall(newDate, newStart, target, src);
+        newDate = back.ymd; newStart = back.min;
+      }
     }
     const ev = Store.findEvent(occ.id);
     if (!ev) return;
@@ -921,7 +995,7 @@ const Views = (() => {
     view: () => S.view,
     anchor: () => S.anchor,
     setView, nav, navDays, goTo, goToday,
-    render, renderSwitch, flash, updateNowLine,
+    render, renderSwitch, flash, updateNowLine, dispInfo,
     absSpan, durOf, applyTime, applyDayMove, applySpan, deleteOccurrence,
     miniMonth, range
   };

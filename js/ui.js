@@ -132,6 +132,12 @@ const UI = (() => {
     meta.append(U.el('div', null,
       iconSvg('clock'),
       U.el('span', { class: 'pm' }, occWhenText(occ) + (occ.start == null && !occ.isHoliday ? ' · All day' : ''))));
+    if (occ.__disp) {
+      meta.append(U.el('div', null, iconSvg('clock'),
+        U.el('span', { class: 'pm' }, `Original · ${occ.__disp.origLabel}`)));
+      meta.append(U.el('div', null, iconSvg('clock'),
+        U.el('span', { class: 'pm' }, `Display locally · ${occ.__disp.dispLabel}`)));
+    }
     if (occ.recur) meta.append(U.el('div', null, iconSvg('repeat'), U.el('span', { class: 'pm' }, recurText(occ.recur))));
     if (occ.location) meta.append(U.el('div', null, iconSvg('pin'), U.el('span', { class: 'pm' }, occ.location)));
     if (occ.notes) meta.append(U.el('div', null, iconSvg('note'), U.el('span', { class: 'pm' }, occ.notes)));
@@ -266,6 +272,7 @@ const UI = (() => {
       end: occ ? (occ.end ?? (occ.start + 60)) : (opts.end ?? (opts.start ?? nowH) + (st.defaultDur || 60)),
       calId: occ ? occ.calId : (opts.calId || (Store.cals()[0] && Store.cals()[0].id)),
       reminder: occ ? occ.reminder : (opts.reminder ?? null),
+      tz: occ ? (occ.ev && occ.ev.tz) : (opts.tz || (ev && ev.tz) || ''),
       recur: (occ && ev && ev.recur) ? JSON.parse(JSON.stringify(ev.recur)) : (opts.recur ? JSON.parse(JSON.stringify(opts.recur)) : null)
     };
     let recipe = recipeOf(v.recur, v.date);
@@ -286,6 +293,12 @@ const UI = (() => {
     for (const c of Store.cals()) calSel.append(U.el('option', { value: c.id }, c.name));
     calSel.value = v.calId;
     const calDot = U.el('i', { style: `width:12px;height:12px;border-radius:50%;background:${(Store.calById(v.calId) || {}).color || '#888'}` });
+
+    ensureTzDatalist();
+    const tzIn = U.el('input', {
+      type: 'text', list: 'solstice-tz-list', placeholder: 'Device timezone',
+      autocomplete: 'off', value: v.tz || ''
+    });
 
     const remSel = U.el('select');
     [[null, 'No reminder'], [0, 'At start time'], [5, '5 minutes before'], [10, '10 minutes before'],
@@ -354,9 +367,10 @@ const UI = (() => {
 
     function syncAllday() {
       const ad = alldayIn.checked;
-      startIn.disabled = ad; endIn.disabled = ad;
+      startIn.disabled = ad; endIn.disabled = ad; tzIn.disabled = ad;
       startIn.parentElement.style.opacity = ad ? .45 : 1;
       endIn.parentElement.style.opacity = ad ? .45 : 1;
+      tzIn.parentElement.parentElement.style.opacity = ad ? .45 : 1;
     }
     alldayIn.addEventListener('change', syncAllday);
     calSel.addEventListener('change', () => {
@@ -388,6 +402,8 @@ const UI = (() => {
         U.el('div', { class: 'field' }, U.el('label', null, 'Start'), U.el('div', { style: 'display:flex;gap:6px' }, dateIn, startIn)),
         U.el('div', { class: 'field' }, U.el('label', null, 'End'), U.el('div', { style: 'display:flex;gap:6px' }, enddateIn, endIn))),
       U.el('label', { class: 'check-row' }, alldayIn, 'All day'),
+      U.el('div', { class: 'frow' },
+        U.el('div', { class: 'field full' }, U.el('label', null, 'Timezone'), tzIn)),
       U.el('div', { class: 'frow c3', style: 'margin-top:10px' },
         U.el('div', { class: 'field' }, U.el('label', null, 'Calendar'),
           U.el('div', { style: 'display:flex;gap:8px;align-items:center' }, calSel, calDot)),
@@ -426,12 +442,14 @@ const UI = (() => {
       const date = dateIn.value || v.date;
       let enddate = enddateIn.value || date;
       if (enddate < date) enddate = date;
+      const rawTz = tzIn.value.trim();
       const fields = {
         title: titleIn.value.trim() || '(untitled)',
         location: locIn.value.trim(),
         notes: notesIn.value.trim(),
         calId: calSel.value,
         reminder: remSel.value === 'null' ? null : +remSel.value,
+        tz: allDay ? '' : (rawTz && TZ.isValidZone(rawTz) ? rawTz : ''),
         date, enddate: enddate > date ? enddate : null,
         start: allDay ? null : U.fromHHMM(startIn.value || '09:00'),
         end: allDay ? null : U.fromHHMM(endIn.value || '10:00')
@@ -688,6 +706,13 @@ const UI = (() => {
       });
     });
 
+    const tzOpts = [['', 'Auto (device)']].concat(
+      (typeof TZ !== 'undefined' && TZ.COMMON_ZONES ? TZ.COMMON_ZONES : []).map(z => [z, z]));
+    const tzDisplaySel = mkSel(tzOpts, s.displayTz || '', v => Store.setSetting('displayTz', v));
+    const secTzOpts = [['', 'None']].concat(
+      (typeof TZ !== 'undefined' && TZ.COMMON_ZONES ? TZ.COMMON_ZONES : []).map(z => [z, z]));
+    const tzSecSel = mkSel(secTzOpts, s.secondaryTz || '', v => Store.setSetting('secondaryTz', v));
+
     const body = U.el('div', { class: 'modal-body' },
       row('Theme', themeSel),
       row('Week starts on', weekSel),
@@ -699,6 +724,8 @@ const UI = (() => {
       row('AI quick-add', aiWrap, discEl),
       row('Planning: cap / break after / break', planWrap,
         'Minutes per day · rest threshold · rest length (0 cap = unlimited)'),
+      row('Display timezone', tzDisplaySel, 'Travel mode: show events in this zone'),
+      row('Secondary axis', tzSecSel, 'Week/Day second time column'),
       actions);
 
     const content = U.el('div', null,
@@ -1070,6 +1097,18 @@ const UI = (() => {
   function iconSvg(name) {
     return U.el('div', { style: 'width:15px;height:15px;flex:none' },
       U.el('div', { html: `<svg viewBox="0 0 24 24" fill="currentColor" style="width:15px;height:15px"><path d="${ICONS[name] || ''}"/></svg>` }));
+  }
+
+  function ensureTzDatalist() {
+    if (document.getElementById('solstice-tz-list')) return;
+    const dl = document.createElement('datalist');
+    dl.id = 'solstice-tz-list';
+    for (const z of (typeof TZ !== 'undefined' && TZ.COMMON_ZONES ? TZ.COMMON_ZONES : [])) {
+      const o = document.createElement('option');
+      o.value = z;
+      dl.append(o);
+    }
+    document.body.append(dl);
   }
 
   /* ---------------- init ---------------- */

@@ -163,9 +163,44 @@ const TZ = (() => {
     return L;
   }
 
+  /* ---------------- display helpers (timezone UI) ---------------- */
+
+  /* Curated IANA list for pickers (editor, display zone, secondary axis). */
+  const COMMON_ZONES = [
+    'UTC',
+    'Europe/London', 'Europe/Paris', 'Europe/Berlin', 'Europe/Madrid', 'Europe/Athens',
+    'America/New_York', 'America/Toronto', 'America/Chicago', 'America/Denver',
+    'America/Los_Angeles', 'America/Vancouver', 'America/Sao_Paulo',
+    'Africa/Cairo', 'Africa/Johannesburg',
+    'Asia/Jerusalem', 'Asia/Dubai', 'Asia/Kolkata', 'Asia/Shanghai',
+    'Asia/Hong_Kong', 'Asia/Singapore', 'Asia/Tokyo', 'Asia/Seoul',
+    'Australia/Sydney', 'Pacific/Auckland'
+  ];
+
+  /* wall time in one zone → wall time in another (same instant) */
+  function convertWall(ymd, min, fromZone, toZone) {
+    const from = isValidZone(fromZone) ? fromZone : localZone;
+    const to = isValidZone(toZone) ? toZone : localZone;
+    if (from === to) return { ymd, min };
+    return utcToWall(wallToUtc(ymd, min, from), to);
+  }
+
+  /* short zone label: 'Europe/London' → 'GMT'/'BST' etc. */
+  function shortZone(zone) {
+    if (!isValidZone(zone)) return '';
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: zone, timeZoneName: 'short'
+      }).formatToParts(new Date());
+      const t = parts.find(p => p.type === 'timeZoneName');
+      return t ? t.value : zone;
+    } catch (e) { return zone; }
+  }
+
   return {
+    COMMON_ZONES,
     localZone, isValidZone, zoneOf,
-    offsetAt, utcToWall, wallToUtc,
+    offsetAt, utcToWall, wallToUtc, convertWall, shortZone,
     toUtcCompact, fromUtcCompact, offsetLabel,
     transitions, vtimezone
   };

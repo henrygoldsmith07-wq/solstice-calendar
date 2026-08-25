@@ -46,6 +46,7 @@ const Store = (() => {
     hourH: 48, defaultView: 'week', showWeekNum: false, holidays: true,
     tasks: true, taskWindowStart: 8 * 60, taskWindowEnd: 21 * 60,
     dailyCapMinutes: 240, breakAfterMinutes: 90, breakMinutes: 15,
+    displayTz: '', secondaryTz: '',
     firstRunDone: false
   };
 

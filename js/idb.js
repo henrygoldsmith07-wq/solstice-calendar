@@ -35,7 +35,7 @@ const IDB = (() => {
   const LEGACY_FIRED = 'solstice.fired';
   const PREFS_KEY = 'solstice.prefs';
 
-  const UI_PREF_KEYS = ['theme', 'time24', 'hourH', 'showWeekNum', 'defaultView'];
+  const UI_PREF_KEYS = ['theme', 'time24', 'hourH', 'showWeekNum', 'defaultView', 'displayTz', 'secondaryTz'];
 
   const hasIDB = () => typeof indexedDB !== 'undefined' && !!indexedDB.open;
 
