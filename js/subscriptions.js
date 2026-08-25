@@ -35,7 +35,7 @@ const Subs = (() => {
         const text = await res.text();
         const etag = res.headers && typeof res.headers.get === 'function'
           ? res.headers.get('ETag') : null;
-        return { status: res.status, events: globalThis.ICS.parse(text).events, etag };
+        return { status: res.status, events: globalThis["ICS"].parse(text).events, etag };
       }
     },
     caldav: { id: 'caldav', label: 'CalDAV', implemented: false, fetchEvents: NOT_IMPLEMENTED },
@@ -84,4 +84,4 @@ const Subs = (() => {
   return { PROVIDERS, syncOne, syncDue, due, _setFetch: f => { _fetch = f; } };
 })();
 
-if (typeof globalThis !== 'undefined') globalThis.Subs = Subs;
+if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Subs"] = Subs; }

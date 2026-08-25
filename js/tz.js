@@ -206,4 +206,4 @@ const TZ = (() => {
   };
 })();
 
-if (typeof globalThis !== 'undefined') globalThis.TZ = TZ;
+if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["TZ"] = TZ; }

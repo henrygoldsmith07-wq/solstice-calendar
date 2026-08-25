@@ -9,7 +9,6 @@
  * ------------------------------------------------------------------ */
 const NLP = (() => {
 
-  const DOW_FULL = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
   const MON_FULL = U.MONTHS.map(m => m.toLowerCase());
 
   function parse(text, ctx = {}) {
@@ -17,7 +16,7 @@ const NLP = (() => {
       ok: false, title: text.trim(), date: null, enddate: null,
       start: null, end: null, allDay: false,
       recur: null, calId: null, location: '', notes: '',
-      summary: '', matched: []
+      summary: '', matched: /** @type {string[]} */ ([]),
     };
     if (!text.trim()) return res;
     let s = ' ' + text.trim() + ' ';
@@ -55,14 +54,18 @@ const NLP = (() => {
       }],
       [/\b(?:on\s+)?(sundays?|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?)\s+recurring\b/i, m => ({ freq: 'W', interval: 1 })]
     ];
-    for (const [re, fn] of recPatterns) {
+    for (const pair of recPatterns) {
+      const re = /** @type {any} */ (pair[0]);
+      const fn = /** @type {(m:any)=>any} */ (pair[1]);
       const m = s.match(re);
       if (m) { res.recur = fn(m); s = s.replace(m[0], ' '); note(m[0].trim()); break; }
     }
 
     /* ---- date ---- */
     const today = ctx.today || U.today();
-    let date = null, endDate = null, hasDate = false, sameDowToday = false;
+    /** @type {any} */ let date = null;
+    /** @type {any} */ let endDate = null;
+    let hasDate = false, sameDowToday = false;
 
     // relative words
     let m;
@@ -132,8 +135,8 @@ const NLP = (() => {
     if (date) { hasDate = true; s = s.replace(m[0], ' '); note(m[0].trim()); }
 
     /* ---- times ---- */
-    let t1 = null, t2 = null, hasTime = false;
-    const tRe = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b(?=\s*(?:-|–|—|to|until|till|\b)|\s|$)/i;
+    /** @type {any} */ let t1 = null;
+    /** @type {any} */ let t2 = null, hasTime = false;
     const timeWord = s.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i) || s.match(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
     const noonMid = s.match(/\b(noon|midnight)\b/i);
 
@@ -281,4 +284,4 @@ const NLP = (() => {
   return { parse, summarize };
 })();
 
-if (typeof globalThis !== "undefined") globalThis.NLP = NLP;
+if (typeof globalThis !== "undefined") { const _g = /** @type {any} */ (globalThis); _g["NLP"] = NLP; }

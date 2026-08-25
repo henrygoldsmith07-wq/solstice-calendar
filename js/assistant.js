@@ -208,7 +208,7 @@ const Assistant = (() => {
     };
     function whenShort(b) { return `${U.fmtTimeShort(b.start)}–${U.fmtTimeShort(b.end)}`; }
 
-    if (type2(cmd) !== 'task') {
+    if (type2() !== 'task') {
       for (const occ of Store.expand(ymd || ctx.today, ymd || ctx.today, { all: true })) {
         if (occ.isTask || occ.isHoliday || !matchesTitle(occ.title, needle)) continue;
         if (occ.start == null) continue;
@@ -220,7 +220,7 @@ const Assistant = (() => {
         });
       }
     }
-    if (!changes.length && type2(cmd) !== 'event') {
+    if (!changes.length && type2() !== 'event') {
       for (const t of Store.tasks()) {
         if (!matchesTitle(t.title, needle)) continue;
         (t.blocks || []).forEach((b, idx) => {
@@ -357,8 +357,7 @@ const Assistant = (() => {
   }
 
   function resolveDistribute(cmd, ctx) {
-    const total = cmd.durationMinutes || 300;
-    const nDays = Math.max(1, cmd.days || 4);
+      const nDays = Math.max(1, cmd.days || 4);
     const needle = (cmd.target && cmd.target.title) || '';
     const candidates = Store.tasks().filter(t => !t.completed && matchesTitle(t.title, needle));
     if (!candidates.length) {
@@ -450,4 +449,4 @@ const Assistant = (() => {
   return { ask, dayToYmd, _slotSearch: slotSearch };
 })();
 
-if (typeof globalThis !== 'undefined') globalThis.Assistant = Assistant;
+if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Assistant"] = Assistant; }

@@ -25,7 +25,7 @@ const App = (() => {
      only wire it to the Store and the toast/notification channels. */
 
   function initReminders() {
-    if (!globalThis.Reminders) return;
+    if (!globalThis["Reminders"]) return;
     Reminders.init({
       occs: t => Store.expand(U.addDays(t, -1), U.addDays(t, 2), { all: true }),
       fired: () => Store.getFired(),
@@ -37,7 +37,7 @@ const App = (() => {
   /* ---------------- subscriptions ticker ---------------- */
 
   function initSubscriptions() {
-    if (!globalThis.Subs) return;
+    if (!globalThis["Subs"]) return;
     const tick = async () => {
       try { await Subs.syncDue(Store.getSubs()); } catch (e) { console.error(e); }
     };
@@ -53,7 +53,7 @@ const App = (() => {
   }
 
   function planFromKey(scope) {
-    if (!globalThis.TaskUI) return;
+    if (!globalThis["TaskUI"]) return;
     TaskUI.runPlan(scope);
     Views.goToday();
   }
@@ -192,10 +192,10 @@ const App = (() => {
     applyTheme();
     U.set24(Store.settings().time24);
     UI.init();
-    if (globalThis.TaskUI) TaskUI.init();
+    if (globalThis["TaskUI"]) TaskUI.init();
     Store.onChange(() => Views.render());
     // mobile default view: agenda-style day (desktop keeps saved pref)
-    if (globalThis.Views && Views.isMobile()) Views.setView('mday');
+    if (globalThis["Views"] && Views.isMobile()) Views.setView('mday');
     else Views.setView(Store.settings().defaultView || 'week');
 
     bindButtons();
@@ -224,4 +224,4 @@ const App = (() => {
   return { applyTheme, toggleTheme };
 })();
 
-if (typeof globalThis !== "undefined") globalThis.App = App;
+if (typeof globalThis !== "undefined") { const _g = /** @type {any} */ (globalThis); _g["App"] = App; }

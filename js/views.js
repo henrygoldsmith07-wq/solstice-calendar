@@ -762,7 +762,8 @@ const Views = (() => {
       }, U.MONTHS[m - 1]));
       card.append(miniMonth(ym, {
         selected: S.anchor, today: U.today(), dotMap,
-        onPick: d => { S.anchor = d; setView('day'); }
+        onPick: d => { S.anchor = d; setView('day'); },
+        onTitle: dir => { S.anchor = U.addMonths(S.anchor, dir); }
       }).querySelector('.minical-grid'));
       grid.append(card);
     }
@@ -845,7 +846,7 @@ const Views = (() => {
         });
         row.append(check, U.el('span', { class: 'tsk-title' }, t.title),
           U.el('span', { class: 'tsk-meta' }, schedLabelMobile(t)));
-        row.addEventListener('click', () => globalThis.TaskUI && TaskUI.openTaskModal({ task: t }));
+        row.addEventListener('click', () => globalThis["TaskUI"] && TaskUI.openTaskModal({ task: t }));
         sec.append(row);
       }
       wrap.append(sec);
@@ -1057,7 +1058,7 @@ const Views = (() => {
       else renderAgenda(host, ...range());
     } catch (err) { console.error(err); }
     if (S.flashKey) {
-      const el = host.querySelector(`[data-key="${CSS.escape(S.flashKey)}"]`);
+      const el = host.querySelector(`[data-key="${(window.CSS && window.CSS.escape ? window.CSS.escape(S.flashKey) : S.flashKey)}"]`);
       if (el) {
         el.classList.add('flash');
         setTimeout(() => { el.classList.remove('flash'); S.flashKey = null; }, 2400);
@@ -1134,4 +1135,4 @@ const Views = (() => {
   };
 })();
 
-if (typeof globalThis !== "undefined") globalThis.Views = Views;
+if (typeof globalThis !== "undefined") { const _g = /** @type {any} */ (globalThis); _g["Views"] = Views; }

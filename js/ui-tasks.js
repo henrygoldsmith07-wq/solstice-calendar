@@ -5,7 +5,6 @@
  * ------------------------------------------------------------------ */
 const TaskUI = (() => {
 
-  const PRIORITY_LABEL = { high: 'High', med: 'Med', low: 'Low' };
 
   const $ = (s, r = document) => r.querySelector(s);
 
@@ -67,8 +66,8 @@ const TaskUI = (() => {
 
   function openInsights() {
     const outcomes = Store.outcomes();
-    const summary = globalThis.Analytics ? Analytics.summarize(outcomes) : { n: 0 };
-    const lines = globalThis.Analytics ? Analytics.insights(summary) : [];
+    const summary = globalThis["Analytics"] ? Analytics.summarize(outcomes) : { n: 0 };
+    const lines = globalThis["Analytics"] ? Analytics.insights(summary) : [];
 
     const body = U.el('div', { class: 'modal-body' });
     for (const line of lines) {
@@ -85,7 +84,7 @@ const TaskUI = (() => {
       ICS.download('solstice-planning-outcomes.json',
         JSON.stringify({ exported: new Date().toISOString(), outcomes }, null, 2),
         'application/json');
-      toast('Outcomes exported');
+      UI.toast('Outcomes exported');
     });
 
     const content = U.el('div', null,
@@ -103,7 +102,7 @@ const TaskUI = (() => {
   function runPlan(scope, ids = null) {
     const changes = Store.proposeSchedule(ids, { scope });
     if (!changes.length) {
-      toast(scope === 'day' ? 'Today is already optimal' : 'Week already planned — nothing to change');
+      UI.toast(scope === 'day' ? 'Today is already optimal' : 'Week already planned — nothing to change');
       return;
     }
     openProposalModal(scope === 'day' ? 'Day plan' : 'Week plan', changes);
@@ -162,7 +161,7 @@ const TaskUI = (() => {
     ];
     const state = actionable.map(c => ({ c, on: true }));
     const listEl = U.el('div', { class: 'prop-list' });
-    function renderList() {
+    const renderListBase = function() {
       listEl.replaceChildren();
       for (const n of noteRows) {
         listEl.append(U.el('div', { class: 'prop-row note' },
@@ -173,9 +172,9 @@ const TaskUI = (() => {
         const { icon, text } = describeChange(s.c);
         const row = U.el('div', { class: 'prop-row' + (s.on ? '' : ' off') });
         const check = U.el('button', { class: 'tsk-check on' }, '✓');
-        check.addEventListener('click', () => { s.on = !s.on; renderList(); });
+        check.addEventListener('click', () => { s.on = !s.on; syncFn(); });
         row.append(check, U.el('span', { class: 'prop-icon' }, icon), U.el('span', { class: 'prop-text' }, text));
-        row.addEventListener('click', () => { s.on = !s.on; renderList(); });
+        row.addEventListener('click', () => { s.on = !s.on; syncFn(); });
         listEl.append(row);
       });
       if (!state.length && !noteRows.length) {
@@ -183,8 +182,12 @@ const TaskUI = (() => {
       } else if (!state.some(s => s.on)) {
         listEl.append(U.el('div', { class: 'tsk-empty' }, 'Nothing selected — nothing will change.'));
       }
-    }
-    renderList();
+    };
+    let syncFn = function() {};
+    let renderList = function() {
+      renderListBase();
+      syncBtn();
+    };
 
     let m;
     const applyBtn = U.el('button', { class: 'btn primary' }, '');
@@ -193,7 +196,7 @@ const TaskUI = (() => {
       m.close();
       if (!chosen.length) return;
       Store.applyChanges(chosen);
-      toast(`Applied ${chosen.length} change${chosen.length > 1 ? 's' : ''}`, {
+      UI.toast(`Applied ${chosen.length} change${chosen.length > 1 ? 's' : ''}`, {
         label: 'Undo', onClick: () => Store.undo()
       });
     });
@@ -204,14 +207,12 @@ const TaskUI = (() => {
       applyBtn.style.display = state.length ? '' : 'none';
       applyBtn.disabled = !n;
     }
-    const origRender = renderList;
-    renderList = function () { origRender(); syncBtn(); };
-    renderList();
+    syncFn = () => { renderList(); syncBtn(); };
 
     const reviewBtn = U.el('button', { class: 'btn' }, 'Review');
     reviewBtn.addEventListener('click', () => {
       listEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      toast('Toggle rows to choose which changes to apply');
+      UI.toast('Toggle rows to choose which changes to apply');
     });
     const content = U.el('div', null,
       U.el('div', { class: 'modal-head' },
@@ -242,7 +243,6 @@ const TaskUI = (() => {
     if (s.tasks === false) { host.style.display = 'none'; return; }
     host.style.display = '';
 
-    const today = U.today();
     const all = [...Store.tasks()];
     const openTasks = all.filter(t => !t.completed)
       .sort((a, b) =>
@@ -291,7 +291,7 @@ const TaskUI = (() => {
       warn.addEventListener('click', () => {
         const changes = Store.proposeConflictFix();
         if (changes.length) openProposalModal(`${changes.length} proposed change${changes.length > 1 ? 's' : ''} — fix clashes`, changes);
-        else toast('No automatic fix found — try moving them manually');
+        else UI.toast('No automatic fix found — try moving them manually');
       });
       host.append(warn);
     }
@@ -327,7 +327,9 @@ const TaskUI = (() => {
     return U.el('div', { class: 'field' + (cls ? ' ' + cls : '') }, U.el('label', null, label), ctrl);
   }
 
-  function openTaskModal(opts = {}) {
+  function wrapFn(...children) { return U.el('div', { style: 'display:flex;gap:6px;align-items:center' }, ...children); }
+
+function openTaskModal(opts = {}) {
     const t = opts.task ? JSON.parse(JSON.stringify(opts.task)) : null;
 
     const titleIn = U.el('input', { type: 'text', value: t ? t.title : '', placeholder: 'What needs doing?' });
@@ -385,7 +387,7 @@ const TaskUI = (() => {
     const body = U.el('div', { class: 'modal-body' },
       U.el('div', { class: 'frow' }, field('Title', titleIn, 'full')),
       U.el('div', { class: 'frow c2' },
-        field('Project', wrap(projIn, dl)),
+        field('Project', wrapFn(projIn, dl)),
         field('Deadline', deadlineIn)),
       U.el('div', { class: 'frow c3' },
         field('Total minutes', estIn),
@@ -546,5 +548,5 @@ const TaskUI = (() => {
   return { init, render, openTaskModal, openBlockPopover, runPlan };
 })();
 
-if (typeof globalThis !== 'undefined') globalThis.TaskUI = TaskUI;
+if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["TaskUI"] = TaskUI; }
 

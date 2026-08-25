@@ -44,7 +44,6 @@ const IDB = (() => {
 
   /* ---------------- tiny promise helpers ---------------- */
 
-  const req = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 
   function openIDB() {
     return new Promise((res, rej) => {
@@ -184,7 +183,8 @@ const IDB = (() => {
     const saveBlob = b => {
       try { localStorage.setItem(LS_FALLBACK, JSON.stringify(b)); } catch (e) { /* quota */ }
     };
-    let blob = loadBlob() || { meta: {}, stores: {} };
+    /** @type {{meta:any, stores:any}} */
+    /** @type {{meta:any, stores:any}} */ let blob = loadBlob() || { meta: {}, stores: {} };
 
     function ensure(name) {
       if (!blob.stores[name]) blob.stores[name] = {};
@@ -272,6 +272,7 @@ const IDB = (() => {
 
   /* ---------------- public init ---------------- */
 
+  /** @type {Promise<any>|null} */
   let driverPromise = null;
 
   function init() {
@@ -297,4 +298,4 @@ const IDB = (() => {
   };
 })();
 
-if (typeof globalThis !== 'undefined') globalThis.IDB = IDB;
+if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["IDB"] = IDB; }

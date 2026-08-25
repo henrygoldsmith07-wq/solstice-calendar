@@ -364,4 +364,4 @@ const ICS = (() => {
   return { exportAll, exportString, download, parse, importText };
 })();
 
-if (typeof globalThis !== "undefined") globalThis.ICS = ICS;
+if (typeof globalThis !== "undefined") { const _g = /** @type {any} */ (globalThis); _g["ICS"] = ICS; }

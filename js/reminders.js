@@ -80,12 +80,14 @@ const Reminders = (() => {
 
   let timer = null;
   let stopped = false;
+  let _deps = null;
 
-  function init(deps) {
+  function init(deps) { _deps = deps;
     stopped = false;
+    _deps = _deps;
     const ctx = () => {
       const t = U.today();
-      try { return deps.occs(t); } catch (e) { return []; }
+      try { return _deps.occs(t); } catch (e) { return []; }
     };
     const tick = () => {
       if (stopped) return;
@@ -96,7 +98,7 @@ const Reminders = (() => {
       clearTimeout(timer);
       let wait = MAX_TICK_MS;
       try {
-        const { nextAt } = computeDue(ctx(), new Date(), deps.fired());
+        const { nextAt } = computeDue(ctx(), new Date(), _deps.fired());
         if (nextAt) wait = U.clamp(nextAt.getTime() - Date.now(), MIN_TICK_MS, MAX_TICK_MS);
       } catch (e) { /* keep default */ }
       timer = setTimeout(tick, Math.max(MIN_TICK_MS, wait));
@@ -111,17 +113,17 @@ const Reminders = (() => {
 
   /* Fire everything due + report what was missed while closed. */
   function runOnce(occs) {
-    const firedSet = deps.fired();
+    const firedSet = (_deps || _deps || { fired: () => new Set() }).fired();
     const { due, missed, stale } = computeDue(occs, new Date(), firedSet);
     for (const { occ, key } of due) fire(occ, key, '', firedSet);
     for (const { occ, key } of missed) fire(occ, key, ' (missed)', firedSet);
-    for (const key of stale) deps.markFired(key);
+    for (const key of stale) if (_deps) _deps.markFired(key);
   }
 
   function fire(occ, key, suffix, firedSet) {
-    deps.markFired(key);
+    _deps.markFired(key);
     const when = `${U.fmtDayMed(occ.date)} ${U.fmtTime(occ.start)} · ${U.fmtDur(occ.reminder)} reminder`;
-    deps.toast(`⏰ ${occ.title}${suffix} — ${U.fmtTime(occ.start)}`);
+    _deps.toast(`⏰ ${occ.title}${suffix} — ${U.fmtTime(occ.start)}`);
     notifyDesktop(`${occ.title}${suffix}`, when, key);
   }
 
@@ -129,4 +131,4 @@ const Reminders = (() => {
     _notifyDesktop: notifyDesktop, _tauriAvailable: tauriAvailable, _graceMs: GRACE_MS };
 })();
 
-if (typeof globalThis !== 'undefined') globalThis.Reminders = Reminders;
+if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Reminders"] = Reminders; }

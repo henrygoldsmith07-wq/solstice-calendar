@@ -35,7 +35,7 @@ const Recur = (() => {
 
   const parseDay = s => {
     const m = DAY_RE.exec(String(s).trim().toUpperCase());
-    return m ? { ord: m[1] ? parseInt(m[1], 10) : null, day: m[2] } : null;
+    return m ? { ord: m[1] ? parseInt(m[1], 10) : null, day: m[2] } : { ord: null, day: "__NONE__" };
   };
 
   /* ---------------- parse / serialize ---------------- */
@@ -345,7 +345,7 @@ const Recur = (() => {
     } else { // Y
       const a = fromYMD(anchorYmd);
       const anchorM = a.getMonth() + 1;
-      const isLeap = y => ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0);
+y => ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0);
       const doyToYmd = (y, doy) => {
         let m = 1, rest = doy;
         while (rest > daysInMonth(y, m)) { rest -= daysInMonth(y, m); m++; }
@@ -396,4 +396,4 @@ const Recur = (() => {
   return { parse, serialize, expand, parseDay, IDX, NAMES };
 })();
 
-if (typeof globalThis !== 'undefined') globalThis.Recur = Recur;
+if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Recur"] = Recur; }

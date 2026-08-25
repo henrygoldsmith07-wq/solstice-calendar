@@ -24,7 +24,7 @@ const U = (() => {
 
   const fromYMD = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
   const addDays = (s, n) => { const d = fromYMD(s); d.setDate(d.getDate() + n); return ymdOf(d); };
-  const diffDays = (a, b) => Math.round((fromYMD(b) - fromYMD(a)) / 86400000);
+  const diffDays = (a, b) => Math.round((fromYMD(b).getTime() - fromYMD(a).getTime()) / 86400000);
   const dowOf = s => fromYMD(s).getDay();
   const addMonths = (s, n) => {
     const d = fromYMD(s), day = d.getDate();
@@ -79,7 +79,7 @@ const U = (() => {
     const t = new Date(d.getFullYear(), d.getMonth(), d.getDate());
     t.setDate(t.getDate() + 3 - ((t.getDay() + 6) % 7));
     const week1 = new Date(t.getFullYear(), 0, 4);
-    return 1 + Math.round(((t - week1) / 86400000 - 3 + ((week1.getDay() + 6) % 7)) / 7);
+    return 1 + Math.round(((t.getTime() - week1.getTime()) / 86400000 - 3 + ((week1.getDay() + 6) % 7)) / 7);
   };
 
   const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g,
@@ -180,4 +180,4 @@ const U = (() => {
   };
 })();
 
-if (typeof globalThis !== "undefined") globalThis.U = U;
+if (typeof globalThis !== "undefined") { const _g = /** @type {any} */ (globalThis); _g["U"] = U; }

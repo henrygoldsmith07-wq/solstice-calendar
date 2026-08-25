@@ -80,7 +80,6 @@ const AI = (() => {
 
   /* ---------------- mode / keys ---------------- */
 
-  const cloudIds = () => Object.keys(PROVIDERS).filter(p => PROVIDERS[p].cloud);
 
   function getMode() {
     const m = lsGet(MODE_STORE);
@@ -227,7 +226,7 @@ const AI = (() => {
   function validYmd(s) {
     if (typeof s !== 'string' || !YMD.test(s)) return false;
     const d = new Date(s + 'T00:00:00');
-    return !isNaN(d) && `${d.getFullYear()}-${U.pad2(d.getMonth() + 1)}-${U.pad2(d.getDate())}` === s;
+    return !isNaN(d.getTime()) && `${d.getFullYear()}-${U.pad2(d.getMonth() + 1)}-${U.pad2(d.getDate())}` === s;
   }
 
   /* validate one field of an AI payload against our schema */
@@ -357,4 +356,4 @@ const AI = (() => {
   };
 })();
 
-if (typeof globalThis !== 'undefined') globalThis.AI = AI;
+if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["AI"] = AI; }

@@ -145,8 +145,10 @@ const Scheduler = (() => {
     // ---- mutable plan state -----------------------------------------
     const busyByDate = new Map();
     for (const b of busy) busyByDate.set(b.date, [...(busyByDate.get(b.date) || []), { s: b.s, e: b.e }]);
-    const oursByDate = new Map();          // segments placed by this plan
-    const load = new Map();                // planned task-minutes per day
+    /** @type {Map<string,{s:number,e:number}[]>} */
+    const oursByDate = new Map(); // segments placed by this plan
+    /** @type {Map<string,number>} */
+    const load = new Map(); // planned task-minutes per day
     const streak = new Map();              // continuous work run per day
     const placements = new Map();
 
@@ -200,6 +202,7 @@ const Scheduler = (() => {
     for (const t of ordered) {
       if (t.schedulingMode === 'manual' || t.completed) continue;
       const owed0 = Math.max(0, (t.estimatedDuration || 0) - (t.doneMinutes || 0));
+      /** @type {{blocks:{date:string,start:number,end:number}[],unscheduled:number}} */
       const res = { blocks: [], unscheduled: owed0 };
       if (owed0 > 0) {
         const minB = Math.max(5, t.minimumBlock || 25);
@@ -308,4 +311,4 @@ const Scheduler = (() => {
   return { buildPlan, windowsFor, orderTasks, nextFreeSlot };
 })();
 
-if (typeof globalThis !== 'undefined') globalThis.Scheduler = Scheduler;
+if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Scheduler"] = Scheduler; }

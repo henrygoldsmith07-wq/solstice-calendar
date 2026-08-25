@@ -139,4 +139,4 @@ const Analytics = (() => {
     MIN_SAMPLES, _keyFor: keyFor, _lenBucket: lenBucket };
 })();
 
-if (typeof globalThis !== 'undefined') globalThis.Analytics = Analytics;
+if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Analytics"] = Analytics; }

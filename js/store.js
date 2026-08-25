@@ -50,9 +50,11 @@ const Store = (() => {
     firstRunDone: false
   };
 
+  /** @type {any} */
   let db = null;               // { events, tasks, cals, settings, subs }
   let prefs = {};              // tiny UI prefs → localStorage solstice.prefs
   let firedReminders = new Set();
+  /** @type {any} */
   let driver = null;           // IDB driver (idb | ls fallback)
   let persistQueued = false;
   let persistChain = Promise.resolve();
@@ -155,6 +157,7 @@ const Store = (() => {
   const rowKey = (store, row) => store === 'scheduleBlocks'
     ? row.taskId + '|' + row.i : String(row[store === 'settings' ? 'key' : 'id']);
 
+/** @type {Map<string,Map<string,string>>} */
   let persisted = new Map(PERSIST_STORES.map(([s]) => [s, new Map()]));
   function snapshotPersisted() {
     persisted = new Map();
@@ -174,7 +177,7 @@ const Store = (() => {
     const ops = [];
     for (const [s] of PERSIST_STORES) {
       if (s === 'history') continue;
-      const prev = persisted.get(s);
+      const prev = persisted.get(s) || new Map();
       const rows = rowsOf(s);
       const cur = new Map();
       const puts = [], dels = [];
@@ -189,7 +192,8 @@ const Store = (() => {
     }
     if (label && historyQueue.length) {
       ops.push({ store: 'history', puts: [...historyQueue] });
-      historyQueue.forEach(e => { persisted.get('history').set(String(e.seq), JSON.stringify(e)); });
+      const histMap = persisted.get('history') || new Map();
+      historyQueue.forEach(e => { histMap.set(String(e.seq), JSON.stringify(e)); });
       historyQueue.length = 0;
     }
     if (ops.length) await driver.write(ops);
@@ -622,7 +626,7 @@ const Store = (() => {
       !t.completed && t.schedulingMode === 'auto');
 
     // planning analytics: calibrate estimates from past outcomes
-    const fb = (globalThis.Analytics && db.outcomes && db.outcomes.length)
+    const fb = (globalThis["Analytics"] && db.outcomes && db.outcomes.length)
       ? Analytics.feedback(db.outcomes) : null;
 
     const targetIds = new Set(targets.map(t => t.id));
@@ -995,7 +999,8 @@ const Store = (() => {
     }
 
     const changes = [];
-    const placedByDate = new Map(); // date -> [{s,e}] of blocks we've kept/placed in order
+    /** @type {Map<string,{s:number,e:number}[]>} */
+    const placedByDate = new Map(); // kept/placed timeline per day
 
     function overlapsBusy(b) {
       for (const seg of busyByDate.get(b.date) || []) if (b.start < seg.e && seg.s < b.end) return true;
@@ -1017,7 +1022,7 @@ const Store = (() => {
         // nextFreeSlot only knew busyByDate; also avoid already-placed blocks on that date
         let probeDate = finalSlot.date, probeStart = finalSlot.start;
         for (let attempts = 0; attempts < 20; attempts++) {
-          let clashSeg = null;
+          let clashSeg = /** @type {any} */ (null);
           for (const seg of placedByDate.get(probeDate) || []) {
             if (probeStart < seg.e && seg.s < probeStart + dur) { clashSeg = seg; break; }
           }
@@ -1186,7 +1191,6 @@ const Store = (() => {
       const y0 = Number(fromYmd.slice(0, 4)), y1 = Number(toYmd.slice(0, 4));
       const hol = [];
       for (let y = y0; y <= y1; y++) hol.push(...holidaysFor(y));
-      const cal = HOLIDAY_CAL;
       for (const h of hol) {
         if (h.date < fromYmd || h.date > toYmd) continue;
         out.push({
@@ -1292,48 +1296,8 @@ const Store = (() => {
     return list;
   }
 
-  /* ---------------- sample data ---------------- */
-
-  function loadSample() {
-    const t = U.today();
-    const ws = U.startOfWeek(t, 0);
-    const personal = db.cals[0] ? db.cals[0].id : 'x';
-    const work = db.cals[1] ? db.cals[1].id : personal;
-    const fam = db.cals[2] ? db.cals[2].id : personal;
-    const mk = o => {
-      const ev = Object.assign({
-        id: U.uid(), uid: U.uid(), calId: personal, title: '', location: '', notes: '',
-        enddate: null, start: null, end: null, recur: null, exdates: [], overrides: {},
-        reminder: null
-      }, o);
-      ev.created = ev.updated = Date.now();
-      db.events.push(normalize(ev));
-    };
-    tx('Sample data loaded', () => {
-      mk({ calId: work, title: 'Team standup', date: ws, start: 9 * 60 + 15, end: 9 * 60 + 30,
-           recur: { freq: 'W', interval: 1, byday: ['MO','TU','WE','TH','FR'] }, reminder: 5 });
-      mk({ calId: work, title: 'Sprint planning', date: U.addDays(ws, 1), start: 11 * 60, end: 12 * 60 + 30,
-           location: 'Room 4 / Zoom', notes: 'Bring board estimates.' });
-      mk({ calId: work, title: '1:1 with Maya', date: U.addDays(ws, 2), start: 14 * 60, end: 14 * 60 + 30 });
-      mk({ calId: work, title: 'Design review', date: U.addDays(ws, 3), start: 10 * 60, end: 11 * 60 });
-      mk({ calId: personal, title: 'Gym', date: U.addDays(ws, 1), start: 18 * 60 + 30, end: 19 * 60 + 30,
-           recur: { freq: 'W', interval: 1, byday: ['TU','TH'] } });
-      mk({ calId: personal, title: 'Lunch with Sam', date: U.addDays(t, 1), start: 12 * 60 + 30, end: 13 * 60 + 30,
-           location: 'Blue Bottle', reminder: 15 });
-      mk({ calId: fam, title: 'Camping trip', date: U.addDays(ws, 5), enddate: U.addDays(ws, 6), start: null, end: null });
-      mk({ calId: personal, title: 'Dentist', date: U.addDays(t, 9), start: 8 * 60, end: 9 * 60, reminder: 60 });
-      mk({ calId: personal, title: 'Pay rent', date: U.addDays(t, 6), start: null, end: null,
-           recur: { freq: 'M', interval: 1 } });
-    });
-  }
-
-  /* async boot: hydrate from IndexedDB (or LS fallback), then first-run */
+  /* async boot: hydrate from IndexedDB (or LS fallback) */
   const ready = init().then(async () => {
-    if (!db.settings.firstRunDone) {
-      db.settings.firstRunDone = true;
-      loadSample();
-      await flush();
-    }
     notify();
   });
 
@@ -1345,7 +1309,7 @@ const Store = (() => {
     addCal, updateCal, setCalVisible, deleteCal,
     addEvent, updateEvent, replaceEvent, removeEvent,
     addException, addOverride, splitAt, replaceData,
-    normalize, expand, occurrenceOf, holidaysFor, loadSample,
+    normalize, expand, occurrenceOf, holidaysFor,
     TASKS_CAL,
     outcomes: () => db.outcomes || [],
     tasks, findTask, normalizeTask,
@@ -1358,4 +1322,4 @@ const Store = (() => {
   };
 })();
 
-if (typeof globalThis !== "undefined") globalThis.Store = Store;
+if (typeof globalThis !== "undefined") { const _g = /** @type {any} */ (globalThis); _g["Store"] = Store; }

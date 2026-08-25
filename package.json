@@ -9,7 +9,12 @@
     "start": "node server.js"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.62.1",
+    "eslint": "^10.9.1",
     "fake-indexeddb": "^6.2.5",
-    "jsdom": "^30.0.1"
+    "globals": "^17.11.0",
+    "jsdom": "^30.0.1",
+    "typescript": "^7.0.2"
   }
 }

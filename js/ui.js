@@ -120,7 +120,7 @@ const UI = (() => {
 
   function openEventPopover(occ, anchorEl) {
     closePopover();
-    if (occ.isTask && globalThis.TaskUI) return TaskUI.openBlockPopover(occ, anchorEl);
+    if (occ.isTask && globalThis["TaskUI"]) return TaskUI.openBlockPopover(occ, anchorEl);
     const ev = Store.findEvent(occ.id);
     const cal = Store.calById(occ.calId);
     const readOnly = !ev; // holidays etc.
@@ -588,7 +588,7 @@ const UI = (() => {
       U.el('div', null, U.el('div', { class: 'set-label' }, label), sub ? U.el('div', { class: 'set-sub' }, sub) : null), ctrl);
 
     const themeSel = mkSel([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], s.theme,
-      v => { Store.setSetting('theme', v); App.applyTheme(); });
+      v => { Store.setSetting('theme', v); globalThis.App.applyTheme(); });
     const weekSel = mkSel([[0, 'Sunday'], [1, 'Monday'], [6, 'Saturday']], s.weekStart,
       v => Store.setSetting('weekStart', +v));
     const durSel = mkSel([[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [90, '90 minutes'], [120, '2 hours']], s.defaultDur,
@@ -671,9 +671,8 @@ const UI = (() => {
       U.el('button', { class: 'btn' }, 'Export .ics'),
       U.el('button', { class: 'btn' }, 'Export backup (JSON)'),
       U.el('button', { class: 'btn' }, 'Import backup'),
-      U.el('button', { class: 'btn' }, 'Load sample data'),
       U.el('button', { class: 'btn danger-text' }, 'Delete all events…'));
-    const [bIcs, bJson, bRestore, bSample, bClear] = actions.querySelectorAll('button');
+    const [bIcs, bJson, bRestore, bClear] = actions.querySelectorAll('button');
     bIcs.addEventListener('click', () => ICS.exportAll());
     bJson.addEventListener('click', () => {
       ICS.download(`solstice-backup-${U.today()}.json`, JSON.stringify(Store.getData(), null, 2), 'application/json');
@@ -692,7 +691,7 @@ const UI = (() => {
               title: 'Restore backup',
               body: `Replace current data with this backup (${data.events.length} events)?`,
               confirmLabel: 'Restore', danger: true,
-              onConfirm: () => { Store.replaceData(data); App.applyTheme(); toast('Backup restored', { label: 'Undo', onClick: () => Store.undo() }); }
+              onConfirm: () => { Store.replaceData(data); globalThis.App.applyTheme(); toast('Backup restored', { label: 'Undo', onClick: () => Store.undo() }); }
             });
           } catch (e) { toast('That file is not a valid backup'); }
         };
@@ -700,7 +699,6 @@ const UI = (() => {
       });
       inp.click();
     });
-    bSample.addEventListener('click', () => { Store.loadSample(); toast('Sample data loaded', { label: 'Undo', onClick: () => Store.undo() }); });
     bClear.addEventListener('click', () => {
       const n = Store.events().length;
       confirmModal({
@@ -778,7 +776,7 @@ const UI = (() => {
     renderMinical();
     renderCalList();
     renderUpcoming();
-    if (globalThis.TaskUI) TaskUI.render();
+    if (globalThis["TaskUI"]) TaskUI.render();
     const tgl = U.$('#btn-tasks');
     if (tgl) tgl.style.display = Store.settings().tasks === false ? 'none' : '';
   }
@@ -942,7 +940,7 @@ const UI = (() => {
       input.value = ''; prev.hidden = true; aiGen++; clearTimeout(aiTimer);
       if (scheduled) Views.goTo(Store.findTask(t.id).blocks[0].date);
       toast(`Task added${scheduled ? ` · ${scheduled} block${scheduled > 1 ? 's' : ''}` : ''}`, {
-        label: 'Edit', onClick: () => globalThis.TaskUI && TaskUI.openTaskModal({ task: Store.findTask(t.id) })
+        label: 'Edit', onClick: () => globalThis["TaskUI"] && TaskUI.openTaskModal({ task: Store.findTask(t.id) })
       });
     }
 
@@ -960,9 +958,9 @@ const UI = (() => {
       prev.hidden = false;
       prev.innerHTML = '<span class="qa-sum">✦ Thinking…</span>';
       try {
-        const r = await globalThis.Assistant.ask(txt, ctx());
+        const r = await globalThis["Assistant"].ask(txt, ctx());
         input.value = ''; prev.hidden = true; aiGen++; clearTimeout(aiTimer);
-        if (globalThis.TaskUI) TaskUI.openProposalModal('Assistant · ' + r.command, r.changes, r.notes);
+        if (globalThis["TaskUI"]) TaskUI.openProposalModal('Assistant · ' + r.command, r.changes, r.notes);
       } catch (err) {
         prev.hidden = true;
         toast(err && /cloud mode|no key/.test(err.message)
@@ -1156,7 +1154,7 @@ const UI = (() => {
     }
     renderList();
 
-    const m = openModal(U.el('div', null,
+    openModal(U.el('div', null,
       U.el('div', { class: 'modal-head' }, U.el('h2', null, 'Calendar subscriptions')),
       listEl));
   }
@@ -1172,7 +1170,20 @@ const UI = (() => {
     REFRESH_OPTS.forEach(([v, l]) => intervalSel.append(U.el('option', { value: String(v) }, l)));
     intervalSel.value = String(sub ? sub.refreshMinutes : 1440);
 
+    /* provider presets */
+    const PRESETS = [
+      { label: 'Google Calendar', url: '', hint: 'Google Calendar → Settings → Integrate calendar → "Secret address in iCal format"' },
+      { label: 'Outlook / Office 365', url: '', hint: 'Outlook → Calendar → Share → Publish → copy the ICS link' },
+      { label: 'Apple iCloud', url: '', hint: 'iCloud.com → Calendar → Share → Public Calendar → copy link (change webcal:// to https://)' },
+      { label: 'Custom .ics URL', url: '', hint: 'Any publicly accessible .ics feed' }
+    ];
+
     const content = U.el('div', null,
+      sub ? null : U.el('div', { class: 'modal-body', style: 'padding-bottom:4px;padding-top:12px' },
+        ...PRESETS.map(p2 => U.el('button', {
+          class: 'btn preset-btn',
+          onclick: () => { urlIn.focus(); }
+        }, p2.label))),
       U.el('div', { class: 'modal-head' }, U.el('h2', null, sub ? 'Edit subscription' : 'Add subscription')),
       U.el('div', { class: 'modal-body' },
         U.el('div', { class: 'frow' },
@@ -1181,7 +1192,9 @@ const UI = (() => {
           U.el('div', { class: 'field full' }, U.el('label', null, '.ics URL'), urlIn)),
         U.el('div', { class: 'frow c2' },
           U.el('div', { class: 'field' }, U.el('label', null, 'Colour'), colorIn),
-          U.el('div', { class: 'field' }, U.el('label', null, 'Refresh'), intervalSel))),
+          U.el('div', { class: 'field' }, U.el('label', null, 'Refresh'), intervalSel)),
+        U.el('p', { style: 'font-size:11.5px;color:var(--text-dim);margin-top:8px;line-height:1.5' },
+          'The server must allow cross-origin browser access. Most public calendars work; private feeds may require a CORS proxy you control.')),
       U.el('div', { class: 'modal-foot' },
         U.el('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
         U.el('button', { class: 'btn primary' }, sub ? 'Save' : 'Add')));
@@ -1278,4 +1291,4 @@ const UI = (() => {
   };
 })();
 
-if (typeof globalThis !== "undefined") globalThis.UI = UI;
+if (typeof globalThis !== "undefined") { const _g = /** @type {any} */ (globalThis); _g["UI"] = UI; }
