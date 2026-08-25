@@ -564,20 +564,82 @@ const Store = (() => {
   }
 
   function toggleTaskBlock(id, idx) {
+    return completeBlock(id, idx, null);
+  }
+
+  /* Complete a specific block, optionally with a user-reported actual
+     duration. If actualMin > planned duration, the caller can then
+     call proposeOverrunRepair() to get cascade move proposals.
+     One undoable transaction for the completion itself. */
+  function completeBlock(id, idx, actualMin) {
     const t = findTask(id);
     if (!t || !t.blocks[idx]) return null;
-    const nowDone = !t.blocks[idx].done;
+    const b = t.blocks[idx];
+    const nowDone = !b.done;
+    const planned = b.end - b.start;
+    const actual = actualMin != null ? Math.max(1, Math.round(actualMin)) : planned;
     tx(nowDone ? 'Block completed' : 'Block reopened', () => {
-      t.blocks[idx].done = nowDone;
-      if ((t.blocks || []).length && t.blocks.every(b => b.done)) {
+      b.done = nowDone;
+      if (actualMin != null) b.actualMin = actual;
+      if ((t.blocks || []).length && t.blocks.every(x => x.done)) {
         t.completed = true;
         t.completedAt = Date.now();
-      } else {
-        t.completed = false;
-        t.completedAt = null;
+        recordOutcome(t, actual);
+      } else if (t.completed) {
+        t.completed = false; t.completedAt = null;
       }
     });
-    return nowDone;
+    return {
+      done: nowDone,
+      plannedDur: planned,
+      actualDur: actual,
+      overrun: nowDone ? Math.max(0, actual - planned) : 0,
+      taskCompleted: t.completed
+    };
+  }
+
+  /* Self-repair: given that a block overran by `overrun` minutes,
+     propose minimal shifts for downstream blocks on the same day.
+     Pure — returns changes without mutating anything.
+     The initiating block's own resize is included as the first change. */
+  function proposeOverrunRepair(taskId, blockIdx, overrun) {
+    if (overrun <= 0) return [];
+    const t = findTask(taskId);
+    if (!t || !t.blocks[blockIdx]) return [];
+    const b = t.blocks[blockIdx];
+    const newEnd = b.start + overrun + (b.end - b.start);
+
+    /* collect all pending blocks on same date, sorted by start time */
+    const dayBlocks = [];
+    for (const other of db.tasks) {
+      (other.blocks || []).forEach((ob, oidx) => {
+        if (ob.done || ob.date !== b.date) return;
+        if (other.id === taskId && oidx === blockIdx) return; // skip self
+        dayBlocks.push({ taskId: other.id, idx: oidx, title: other.title,
+          start: ob.start, end: ob.end });
+      });
+    }
+    dayBlocks.push({ taskId, idx: blockIdx, title: t.title,
+      start: b.start, end: newEnd }); // extended version of self
+    dayBlocks.sort((a, b2) => a.start - b2.start);
+
+    /* walk chronologically and push overlapping blocks forward */
+    const changes = [];
+    let cursor = 0;
+    for (const blk of dayBlocks) {
+      const st = Math.max(blk.start, cursor);
+      if (st > blk.start) {
+        changes.push({
+          kind: blk.taskId === taskId && blk.idx === blockIdx ? 'resize' : 'move',
+          taskId: blk.taskId, idx: blk.idx,
+          from: { date: blk.date, start: blk.start, end: blk.end },
+          to: { date: blk.date, start: st, end: st + (blk.end - blk.start) },
+          label: `${blk.title} · ${U.fmtTimeShort(blk.start)} → ${U.fmtTimeShort(st)}`
+        });
+      }
+      cursor = st + (blk.end - blk.start);
+    }
+    return changes;
   }
 
   function moveTaskBlock(id, idx, patch) {
@@ -1317,7 +1379,7 @@ const Store = (() => {
     outcomes: () => db.outcomes || [],
     tasks, findTask, normalizeTask,
     addTask, updateTask, removeTask, setTaskCompleted,
-    toggleTaskBlock, moveTaskBlock, removeTaskBlock, scheduleTasks, recordOutcome,
+    toggleTaskBlock, completeBlock, proposeOverrunRepair, moveTaskBlock, removeTaskBlock, scheduleTasks, recordOutcome,
     computePlan, proposeSchedule, applyChanges, findConflicts, proposeConflictFix, proposeNotFinished,
     getSubs, getSub, addSub, updateSub, removeSub, replaceSubscriptionEvents,
     setSubStatus, isReadOnlyEvent, isReadOnlyCal, subCalId,

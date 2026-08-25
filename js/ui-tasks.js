@@ -527,22 +527,36 @@ function openTaskModal(opts = {}) {
         actions.append(U.el('button', {}, 'Done'));
         actions.lastChild.addEventListener('click', () => {
           closePop();
-          // prompt for actual duration — feeds analytics only when user reports it
           const dur = occ.end - occ.start;
-          const body = U.el('div', { class: 'modal-body' },
-            U.el('p', { style: 'margin-bottom:12px;font-size:13px' }, `How long did “${t.title}” actually take?`),
+          const promptBody = U.el('div', { class: 'modal-body' },
+            U.el('p', { style: 'margin-bottom:12px;font-size:13px' },
+              `How long did \u201C${t.title}\u201D actually take?`),
             U.el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
               ...[dur, dur + 15, dur + 30].map(m2 =>
                 U.el('button', { class: 'btn actual-btn' }, m2 + 'm')),
               U.el('button', { class: 'btn actual-btn' }, 'Skip')));
-          const m2 = UI.openModal(body);
-          body.querySelectorAll('.actual-btn').forEach((btn, i) => {
+          const pm = UI.openModal(promptBody);
+          promptBody.querySelectorAll('.actual-btn').forEach((btn, i) => {
             btn.addEventListener('click', () => {
-              m2.close();
-              const vals = [dur, dur + 15, dur + 30, null];
+              pm.close();
+              const vals = [dur, dur + 15, dur + 30];
               const actual = i < 3 ? vals[i] : null;
-              Store.setTaskCompleted(occ.id, true, actual);
-              UI.toast(`“${t.title}” done 🎉`, { label: 'Undo', onClick: () => Store.undo() });
+              const result = Store.completeBlock(occ.id, occ.blockIdx, actual);
+              // self-repair: if the block overran, propose cascade moves
+              if (result && result.overrun > 0) {
+                const repairChanges = Store.proposeOverrunRepair(occ.id, occ.blockIdx, result.overrun);
+                if (repairChanges.length > 1) {
+                  openProposalModal(
+                    `${t.title} ran ${result.overrun}m over — ${repairChanges.length - 1} downstream block${repairChanges.length > 2 ? 's' : ''} affected`,
+                    repairChanges);
+                  return;
+                }
+              }
+              if (result && result.taskCompleted) {
+                UI.toast(`\u201C${t.title}\u201D complete \u{1F389}`, { label: 'Undo', onClick: () => Store.undo() });
+              } else {
+                UI.toast(`Block done${result && result.overrun ? ' (+${result.overrun}m over)' : ''}`);
+              }
             });
           });
         });
