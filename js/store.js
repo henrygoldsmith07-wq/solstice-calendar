@@ -1376,7 +1376,6 @@ const Store = (() => {
     normalize, expand, occurrenceOf, holidaysFor,
     TASKS_CAL,
     outcomes: () => db.outcomes || [],
-    outcomes: () => db.outcomes || [],
     tasks, findTask, normalizeTask,
     addTask, updateTask, removeTask, setTaskCompleted,
     toggleTaskBlock, completeBlock, proposeOverrunRepair, moveTaskBlock, removeTaskBlock, scheduleTasks, recordOutcome,

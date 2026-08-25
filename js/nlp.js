@@ -301,6 +301,7 @@ const NLP = (() => {
 
     let s = ' ' + text.trim() + ' ';
 
+    /** @param {any} m */
     function eat(m) { if (m) s = s.replace(m, ' '); }
 
     /* ---- project: @word ---- */
@@ -312,6 +313,7 @@ const NLP = (() => {
     if (lm) { r.location = lm[1].trim(); s = s.replace(lm[0], ' '); }
 
     /* ---- priority ---- */
+    /** @type {[RegExp, string][]} */
     const prioPatterns = [
       [/\b(?:high[- ]priority|high[- ]prio|urgent|important|critical|asap)\b/i, 'high'],
       [/\blow[- ]priority\b|\blow[- ]prio\b|\bsomeday\b|\beventually\b/i, 'low']

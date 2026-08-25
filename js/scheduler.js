@@ -151,6 +151,7 @@ const Scheduler = (() => {
     const load = new Map(); // planned task-minutes per day
     const streak = new Map();              // continuous work run per day
     const placements = new Map();
+    let planFeasibility = { possible: true, blockers: [] };
 
     const committedLoad = d =>
       (busyByDate.get(d) || []).reduce((n, s) => n + (s.e - s.s), 0);
@@ -202,17 +203,25 @@ const Scheduler = (() => {
       cmpStr(String(a.id), String(b.id)));
     const ordered = orderTasks(ranked);
 
-    // ---- place each task ---------------------------------------------
+    // ---- place each task (with explainability) --------------------
     for (const t of ordered) {
       if (t.schedulingMode === 'manual' || t.completed) continue;
       const owed0 = Math.max(0, (t.estimatedDuration || 0) - (t.doneMinutes || 0));
-      /** @type {{blocks:{date:string,start:number,end:number}[],unscheduled:number}} */
-      const res = { blocks: [], unscheduled: owed0 };
+      const res = { blocks: [], unscheduled: owed0, _blockers: [] };
       if (owed0 > 0) {
         const minB = Math.max(5, t.minimumBlock || 25);
         const maxB = Math.max(minB, t.maximumBlock || t.estimatedDuration || minB);
         const splittable = t.splittable !== false;
         const allowed = windowsFor(t, dayWindow);
+
+        /* deterministic reason prefix */
+        const rp = [];
+        if (t.deadline) rp.push('due ' + U.fmtDayShort(t.deadline));
+        rp.push((owed0 !== (t.estimatedDuration||60)) ? owed0 + 'm remaining' : 'needs ' + owed0 + 'm');
+        if (allowed.length === 1 && allowed[0][1] - allowed[0][0] <= 300)
+          rp.push(allowed[0][0] < 720 ? 'morning window' : allowed[0][0] >= 1020 ? 'evening slot' : 'afternoon window');
+        if (t.flexibility === 'protected') rp.push('protected');
+        const baseReason = rp.join(' \u00b7 ');
 
         const cand = allowedDaysFor(t).filter(d => {
           if (holidays && holidays.has(d)) return false;
@@ -225,27 +234,48 @@ const Scheduler = (() => {
           committedLoad(d1) - committedLoad(d2) ||
           cmpStr(d1, d2));
 
+        if (!cand.length)
+          res._blockers.push(t.title + ': no free ' + minB + 'm block before deadline');
+
         for (const day of cand) {
           if (res.unscheduled <= 0) break;
-          if (caps.dailyCap !== Infinity &&
-              taskLoad(day) >= caps.dailyCap) continue;
-          const placed = placeOnDay(t, day, allowed, {
-            owed: res.unscheduled, minB, maxB, splittable
+          if (caps.dailyCap !== Infinity && taskLoad(day) >= caps.dailyCap) continue;
+          const dayReason = baseReason + ' \u00b7 lightest available day';          const placed = placeOnDay(t, day, allowed, {
+            owed: res.unscheduled, minB, maxB, splittable,
+            reasonPrefix: dayReason
           });
           if (placed.length) {
             res.blocks.push(...placed);
             res.unscheduled -= placed.reduce((n, b) => n + (b.end - b.start), 0);
           }
         }
+        if (res.unscheduled > 0 && !res._blockers.length) {
+          res._blockers.push(t.title + ': ' + res.unscheduled + 'm could not fit in scope');
+        }
       }
       placements.set(t.id, res);
     }
+
+    /* feasibility summary */
+    let totalUnsched = 0;
+    const allBlockers = [];
+    for (const [, r] of placements) {
+      totalUnsched += r.unscheduled;
+      allBlockers.push(...(r._blockers || []));
+    }
+    planFeasibility = { possible: totalUnsched === 0, blockers: allBlockers };
+
+        Object.defineProperty(placements, '_feasibility', {
+      value: planFeasibility, enumerable: false
+    });
     return placements;
+
 
     /* Place as much of the remaining owed time on one day as legal.
        Returns the blocks placed (possibly none). */
     function placeOnDay(t, day, allowed, lim) {
       let owed = lim.owed;
+      const reasonPrefix = lim.reasonPrefix || '';
       const { minB, maxB, splittable } = lim;
       const capLeft = caps.dailyCap === Infinity ? Infinity :
         caps.dailyCap - taskLoad(day);
@@ -290,10 +320,8 @@ const Scheduler = (() => {
               }
             }
 
-            placed.push({
-              date: day, start: st, end: st + len,
-              hour0: H(st)          // analytics: original scheduled hour
-            });
+            placed.push({ date: day, start: st, end: st + len, hour0: H(st),
+              reason: reasonPrefix });
             oursByDate.set(day, [...(oursByDate.get(day) || []), { s: st, e: st + len }]);
             load.set(day, (load.get(day) || 0) + len);
             owed -= len;
@@ -313,6 +341,7 @@ const Scheduler = (() => {
   }
 
   return { buildPlan, windowsFor, orderTasks, nextFreeSlot };
+  // NOTE: buildPlan returns Map plus sets module-level planFeasibility
 })();
 
 if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Scheduler"] = Scheduler; }
