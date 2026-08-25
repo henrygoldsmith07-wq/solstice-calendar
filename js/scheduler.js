@@ -28,6 +28,7 @@ const Scheduler = (() => {
 
   const PRIORITY_W = { high: 0, med: 1, low: 2 };
   const FLEX_W = { protected: 0, movable: 1 };
+  const H = m => Math.floor((((m % 1440) + 1440) % 1440) / 60);
 
   const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -138,6 +139,8 @@ const Scheduler = (() => {
       breakMin: (opts.caps && opts.caps.breakMin) || 0
     };
     const holidays = opts.holidays || null;
+    const hourRel = opts.hourReliability || null;   // Map<hour, 0..1 reliability>
+    const prefChunk = opts.prefChunk || null;        // preferred chunk length (minutes)
 
     // ---- mutable plan state -----------------------------------------
     const busyByDate = new Map();
@@ -253,6 +256,9 @@ const Scheduler = (() => {
           while (owed > 0 && wEnd - cur >= Math.min(minB, owed)) {
             let len = Math.min(owed, maxB, wEnd - cur);
             if (!splittable) len = Math.min(owed, wEnd - cur);
+            // analytics: prefer historically reliable chunk lengths
+            if (prefChunk && splittable && len > prefChunk &&
+                len - prefChunk >= minB) len = Math.max(minB, prefChunk);
             const roomCap = capLeft === Infinity ? Infinity : capLeft - placed.reduce((n, b) => n + (b.end - b.start), 0);
             if (splittable) {
               len = Math.min(len, roomCap);
@@ -262,10 +268,25 @@ const Scheduler = (() => {
 
             let gapNeed = 0;
             if (streakHere > 0 && streakHere + len > caps.breakAfter) gapNeed = caps.breakMin;
-            const st = cur + gapNeed;
+            let st = cur + gapNeed;
             if (st + len > wEnd) break;
 
-            placed.push({ date: day, start: st, end: st + len });
+            // analytics: nudge start into a reliably-completing hour when
+            // the same window offers an alternative of equal length
+            if (hourRel && hourRel.size) {
+              const hCur = H(st);
+              const rCur = hourRel.get(hCur);
+              for (let off = 15; off + len <= wEnd - st && off <= 120; off += 15) {
+                const cand = st + off;
+                const rCand = hourRel.get(H(cand));
+                if ((rCand ?? 1) > (rCur ?? 0.5) + 0.05) { st = cand; break; }
+              }
+            }
+
+            placed.push({
+              date: day, start: st, end: st + len,
+              hour0: H(st)          // analytics: original scheduled hour
+            });
             oursByDate.set(day, [...(oursByDate.get(day) || []), { s: st, e: st + len }]);
             load.set(day, (load.get(day) || 0) + len);
             owed -= len;

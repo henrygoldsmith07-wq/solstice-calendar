@@ -47,6 +47,7 @@ const TaskUI = (() => {
     const sec = U.el('div', { class: 'sb-section', id: 'tasks-panel' },
       U.el('div', { class: 'sb-section-head' },
         U.el('span', null, 'Tasks'),
+        U.el('button', { class: 'icon-btn', id: 'btn-insights', title: 'Planning insights' }, '📈'),
         U.el('button', { class: 'icon-btn', id: 'btn-add-task', title: 'New task' }, '+')),
       U.el('div', { class: 'plan-row' },
         U.el('button', { class: 'btn plan-btn', id: 'btn-plan-day', title: 'Fill today with the most pressing work (P)' }, 'Plan my day'),
@@ -56,9 +57,47 @@ const TaskUI = (() => {
     if (up && up.closest('.sb-section')) up.closest('.sb-section').before(sec);
     else calSection.after(sec);
     $('#btn-add-task').addEventListener('click', () => openTaskModal());
+    $('#btn-insights').addEventListener('click', () => openInsights());
     $('#btn-plan-day').addEventListener('click', () => runPlan('day'));
     $('#btn-plan-week').addEventListener('click', () => runPlan('week'));
     render();
+  }
+
+  /* ---------------- planning insights (small, scheduler-focused) -------- */
+
+  function openInsights() {
+    const outcomes = Store.outcomes();
+    const summary = globalThis.Analytics ? Analytics.summarize(outcomes) : { n: 0 };
+    const lines = globalThis.Analytics ? Analytics.insights(summary) : [];
+
+    const body = U.el('div', { class: 'modal-body' });
+    for (const line of lines) {
+      body.append(U.el('div', { class: 'ins-row' }, line));
+    }
+    const stats = U.el('div', { class: 'ins-stats' },
+      `${summary.n} completed session${summary.n === 1 ? '' : 's'} tracked` +
+      ` · calibration keys: ${summary.calibration.length}` +
+      ` · hour buckets: ${summary.hourReliability.size}`);
+    body.append(stats);
+
+    const exportBtn = U.el('button', { class: 'btn' }, 'Export for Pulse');
+    exportBtn.addEventListener('click', () => {
+      ICS.download('solstice-planning-outcomes.json',
+        JSON.stringify({ exported: new Date().toISOString(), outcomes }, null, 2),
+        'application/json');
+      toast('Outcomes exported');
+    });
+
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' },
+        U.el('h2', null, 'Planning insights'),
+        U.el('div', { class: 'prop-sub' },
+          'Only patterns that improve scheduling. Fed back automatically.')),
+      body,
+      U.el('div', { class: 'modal-foot' },
+        U.el('div', { class: 'left' }, exportBtn),
+        U.el('button', { class: 'btn primary', onclick: () => m.close() }, 'Done')));
+    const m = UI.openModal(content);
   }
 
   function runPlan(scope, ids = null) {

@@ -97,7 +97,7 @@ async function rawOpen(version, onUpgrade) {
   eq(metaA.schemaVersion, IDB.VERSION, 'fresh/import path stamps latest schemaVersion');
   drvA.close && drvA.close();
 
-  /* ---------------- scenario B: v2 → v3 → v4 → v5 upgrades ---------------- */
+  /* ---------------- scenario B: v2 → v3 → v4 → v5 → v6 upgrades ---------------- */
 
   await wipeDB();
   // hand-craft a "v2" database: core stores only, no indexes/stores from v3+
@@ -164,6 +164,18 @@ async function rawOpen(version, onUpgrade) {
     rq.onerror = () => res(false);
   });
   ok(hasSubs, 'v5: subscriptions store added');
+
+  // v6 structural: analytics store exists
+  const hasAnalytics = await new Promise(res => {
+    const rq = indexedDB.open(IDB.NAME);
+    rq.onsuccess = () => {
+      const dbx = rq.result;
+      res(dbx.objectStoreNames.contains('analytics'));
+      dbx.close();
+    };
+    rq.onerror = () => res(false);
+  });
+  ok(hasAnalytics, 'v6: analytics store added');
 
   // history write round-trip through the driver
   await drvB.write([{ store: 'history', puts: [{ seq: 1, label: 'x', state: '{}' }] }]);

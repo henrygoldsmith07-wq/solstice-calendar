@@ -25,12 +25,14 @@
  *   v3 → v4  syncState store added; history compaction capped at 200;
  *            meta.schemaVersion stamped.
  *   v4 → v5  subscriptions store for read-only ICS URL feeds.
+ *   v5 → v6  analytics store: per-task planning outcomes feeding
+ *            scheduler calibration (estimates, hours, chunk lengths).
  * Fresh databases run every step sequentially on empty stores.
  * ------------------------------------------------------------------ */
 const IDB = (() => {
 
   const NAME = 'solstice';
-  const VERSION = 5;
+  const VERSION = 6;
   const LS_FALLBACK = 'solstice.idb';
   const LEGACY_BLOB = 'solstice.v1';
   const LEGACY_FIRED = 'solstice.fired';
@@ -101,9 +103,10 @@ const IDB = (() => {
       compactHistory(tx);
     }
     // v4 → v5 : subscriptions store (read-only ICS URL feeds)
-    if (oldVersion < 4 || !db.objectStoreNames.contains('subscriptions')) {
-      if (!db.objectStoreNames.contains('subscriptions')) db.createObjectStore('subscriptions', { keyPath: 'id' });
-    }
+    if (!db.objectStoreNames.contains('subscriptions'))
+      db.createObjectStore('subscriptions', { keyPath: 'id' });
+    if (!db.objectStoreNames.contains('analytics'))
+      db.createObjectStore('analytics', { keyPath: 'id' });
     tx.objectStore('settings').put({ key: 'meta', value: { schemaVersion: VERSION } });
   }
 

@@ -90,9 +90,9 @@ const Store = (() => {
 
   async function init() {
     driver = await IDB.init();
-    const [ev, tk, ca, st, sb, rm] = await Promise.all(
-      ['events', 'tasks', 'calendars', 'settings', 'scheduleBlocks', 'reminders']
-        .map(s => driver.getAll(s)));
+    const [ev, tk, ca, st, sb, rm, oc] = await Promise.all(
+      ['events', 'tasks', 'calendars', 'settings', 'scheduleBlocks', 'reminders', 'analytics']
+        .map(s2 => driver.getAll(s2)));
 
     const blocksByTask = new Map();
     for (const b of sb) {
@@ -109,6 +109,7 @@ const Store = (() => {
         return { ...row, blocks };
       }),
       cals: ca.length ? ca : seed().cals,
+      outcomes: Array.isArray(oc) ? oc : [],
       settings: {},
       subs: Array.isArray(subs) ? subs : []
     };
@@ -133,7 +134,7 @@ const Store = (() => {
     ['events', 'id'], ['tasks', 'id'], ['calendars', 'id'],
     ['settings', 'key'], ['reminders', 'id'],
     ['scheduleBlocks', 'taskId|i'], ['history', 'seq'],
-    ['subscriptions', 'id']
+    ['subscriptions', 'id'], ['analytics', 'id']
   ];
 
   function rowsOf(store) {
@@ -143,6 +144,7 @@ const Store = (() => {
       case 'calendars': return db.cals;
       case 'reminders': return [...firedReminders].map(id => ({ id }));
       case 'subscriptions': return db.subs || [];
+      case 'analytics': return db.outcomes || [];
       case 'settings':
         return Object.entries(db.settings)
           .filter(([k]) => !IDB.UI_PREF_KEYS.includes(k))
@@ -528,6 +530,29 @@ const Store = (() => {
       t.completed = !!completed;
       t.completedAt = completed ? Date.now() : null;
       for (const b of t.blocks || []) b.done = !!completed;
+      // planning analytics: record the outcome
+      if (completed) recordOutcome(t);
+    });
+  }
+
+  /* One outcome row per completed run of a task — feeds calibration. */
+  function recordOutcome(t) {
+    const blocks = (t.blocks || []).map(b => ({
+      start: b.start, end: b.end,
+      hour0: b.hour0 != null ? b.hour0 : Math.floor(b.start / 60),
+      moved: !!b.moved
+    }));
+    const placedMin = blocks.reduce((n, b) => n + (b.end - b.start), 0);
+    db.outcomes.push({
+      id: 'out:' + t.id + ':' + (t.completedAt || Date.now()),
+      taskId: t.id, title: t.title, project: t.project || '',
+      plannedMin: t.estimatedDuration || 0,
+      placedMin,
+      reschedules: t.rescheduleCount || 0,
+      deadlineMet: !t.deadline || U.today() <= t.deadline,
+      completedAt: Date.now(),
+      completed: true,
+      blocks
     });
   }
 
@@ -556,7 +581,9 @@ const Store = (() => {
       const date = /^\d{4}-\d{2}-\d{2}$/.test(patch.date) ? patch.date : b.date;
       const start = Math.max(0, Math.min(1439, parseInt(patch.start, 10)));
       const end = Math.max(start + 5, Math.min(1439, parseInt(patch.end, 10)));
-      Object.assign(b, { date, start, end, done: false });
+      Object.assign(b, { date, start, end, done: false, moved: true });
+      if (b.hour0 == null) b.hour0 = Math.floor(start / 60);
+      t.rescheduleCount = (t.rescheduleCount || 0) + 1;
       t.completed = false; t.completedAt = null;
       t.updatedAt = Date.now();
     });
@@ -585,14 +612,18 @@ const Store = (() => {
 
   function computePlan(ids, opts = {}) {
     const today = U.today();
-    const days = opts.scope === 'day'
+    const days = opts.days || (opts.scope === 'day'
       ? [today]
-      : Array.from({ length: 7 }, (_, i) => U.addDays(today, i));
+      : Array.from({ length: 7 }, (_, i) => U.addDays(today, i)));
     const toYmd = days[days.length - 1];
 
     const targets = db.tasks.filter(t =>
       (!ids || ids.includes(t.id)) &&
       !t.completed && t.schedulingMode === 'auto');
+
+    // planning analytics: calibrate estimates from past outcomes
+    const fb = (globalThis.Analytics && db.outcomes && db.outcomes.length)
+      ? Analytics.feedback(db.outcomes) : null;
 
     const targetIds = new Set(targets.map(t => t.id));
     const planIn = targets.map(t => {
@@ -610,6 +641,7 @@ const Store = (() => {
         .map((b, i) => ({ ...b, idx: i }))
         .filter(b => !b.done);
       const c = JSON.parse(JSON.stringify(t));
+      if (fb) c.estimatedDuration = Analytics.calibratedMinutes(c, fb);
       c.blocks = []; c.doneMinutes = doneMin; c._kept = kept; c._oldPending = oldPending;
       return c;
     });
@@ -628,7 +660,9 @@ const Store = (() => {
           dailyCap: s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity,
           breakAfter: s.breakAfterMinutes > 0 ? s.breakAfterMinutes : Infinity,
           breakMin: Math.max(0, s.breakMinutes || 0)
-        }
+        },
+        hourReliability: fb ? fb.hourReliability : null,
+        prefChunk: fb ? fb.prefChunk : null
       });
 
     return { planIn, res, days };
@@ -718,10 +752,12 @@ const Store = (() => {
           switch (c.kind) {
             case 'remove':
               if (t.blocks[c.idx]) t.blocks.splice(c.idx, 1);
+              t.rescheduleCount = (t.rescheduleCount || 0) + 1; // analytics
               break;
             case 'move': case 'resize': {
               const b = t.blocks[c.idx];
-              if (b) { Object.assign(b, c.to); b.done = false; }
+              if (b) { Object.assign(b, c.to, { moved: true }); b.done = false; }
+              t.rescheduleCount = (t.rescheduleCount || 0) + 1; // analytics
               break;
             }
             case 'add':
@@ -1311,9 +1347,10 @@ const Store = (() => {
     addException, addOverride, splitAt, replaceData,
     normalize, expand, occurrenceOf, holidaysFor, loadSample,
     TASKS_CAL,
+    outcomes: () => db.outcomes || [],
     tasks, findTask, normalizeTask,
     addTask, updateTask, removeTask, setTaskCompleted,
-    toggleTaskBlock, moveTaskBlock, removeTaskBlock, scheduleTasks,
+    toggleTaskBlock, moveTaskBlock, removeTaskBlock, scheduleTasks, recordOutcome,
     computePlan, proposeSchedule, applyChanges, findConflicts, proposeConflictFix, proposeNotFinished,
     getSubs, getSub, addSub, updateSub, removeSub, replaceSubscriptionEvents,
     setSubStatus, isReadOnlyEvent, isReadOnlyCal, subCalId,
