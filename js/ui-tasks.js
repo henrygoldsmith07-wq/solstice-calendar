@@ -220,8 +220,7 @@ const TaskUI = (() => {
       applyBtn.style.display = state.length ? '' : 'none';
       applyBtn.disabled = !n;
     }
-    syncFn = () => { renderList(); syncBtn(); };
-
+    renderList(); syncBtn();
     const reviewBtn = U.el('button', { class: 'btn' }, 'Review');
     reviewBtn.addEventListener('click', () => {
       listEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
