@@ -151,6 +151,7 @@ const Scheduler = (() => {
     const load = new Map(); // planned task-minutes per day
     const streak = new Map();              // continuous work run per day
     const placements = new Map();
+    const tasksById = new Map((tasksIn || []).map(t => [t.id, t]));
     let planFeasibility = { possible: true, blockers: [] };
 
     const committedLoad = d =>
@@ -160,31 +161,56 @@ const Scheduler = (() => {
        block windows via subtraction. */
     const taskLoad = d => (load.get(d) || 0);
 
-    function allowedDaysFor(t) {
-      const gate = depGate(t);
-      const startDay = t.earliestStart && t.earliestStart > today ? t.earliestStart : today;
-      let first = startDay;
-      if (gate && gate >= startDay) first = U.addDays(gate, 1); // day after last dep block
-      const inScope = scopeDays.filter(d => cmpStr(d, first) >= 0);
-      const extra = [];
-      if (t.flexibility === 'protected' && t.deadline &&
-          cmpStr(t.deadline, scopeDays[scopeDays.length - 1]) > 0) {
-        for (let d = U.addDays(scopeDays[scopeDays.length - 1], 1);
-             cmpStr(d, t.deadline) <= 0 && extra.length < 14; d = U.addDays(d, 1)) extra.push(d);
-      }
-      return [...inScope, ...extra].filter(d => !t.deadline || cmpStr(d, t.deadline) <= 0);
-    }
-
-    function depGate(t) {
-      let gate = null;
+    /* ---- dependency satisfaction (hard constraint) ------------------
+       A dependency is SATISFIED when its placement result shows
+       unscheduled === 0 (all estimated minutes placed).
+       A dependency is PARTIALLY PLACED when it has blocks but still owes.
+       Partially placed dependencies BLOCK their dependents. */
+    function dependencyInfo(t) {
+      let gateDate = null, gateMin = null;
+      const blockers = [];
       for (const d of t.dependencies || []) {
         const r = placements.get(d);
-        if (r && r.blocks.length) {
-          const last = r.blocks[r.blocks.length - 1].date;
-          if (!gate || cmpStr(last, gate) > 0) gate = last;
+        if (!r) continue; // dependency not among tasks being planned
+        if (r.unscheduled > 0) {
+          const depTask = tasksById.get(d);
+          const name = depTask ? depTask.title : d;
+          blockers.push(
+            'Blocked because ' + name + ' still has ' + r.unscheduled + 'm unscheduled'
+          );
+          return { satisfied: false, gateDate: null, gateMin: null, blockers };
+        }
+        // fully planned — find latest block end across all deps
+        for (const b of r.blocks) {
+          if (!gateDate || b.date > gateDate ||
+              (b.date === gateDate && b.end > (gateMin ?? 0))) {
+            gateDate = b.date;
+            gateMin = b.end;
+          }
         }
       }
-      return gate;
+      return { satisfied: true, gateDate, gateMin, blockers };
+    }
+
+    function allowedDaysFor(t) {
+      const info = dependencyInfo(t);
+      t._depBlockers = info.satisfied ? [] : [...info.blockers];
+      if (!info.satisfied) return [];
+      const startDay = t.earliestStart && t.earliestStart > today ? t.earliestStart : today;
+      let first = startDay;
+      if (info.gateDate && info.gateMin != null) {
+        // same-day scheduling: dependent may start on the dependency's
+        // last block date, but only after that block's end time
+        first = startDay > info.gateDate ? startDay : info.gateDate;
+      }
+      const inScope = scopeDays.filter(d => d >= first);
+      const extra = [];
+      if (t.flexibility === 'protected' && t.deadline &&
+          t.deadline > scopeDays[scopeDays.length - 1]) {
+        for (let d = U.addDays(scopeDays[scopeDays.length - 1], 1);
+             d <= t.deadline && extra.length < 14; d = U.addDays(d, 1)) extra.push(d);
+      }
+      return [...inScope, ...extra].filter(d => !t.deadline || d <= t.deadline);
     }
 
     function demandOf(t) {
@@ -192,6 +218,50 @@ const Scheduler = (() => {
       if (!owed) return 0;
       const daysLeft = t.deadline ? Math.max(1, U.diffDays(today, t.deadline)) : 30;
       return owed / daysLeft;
+    }
+
+    // ---- cycle detection (P0: never silently fall through) ----------
+    function detectCycle(id, stack, color) {
+      color.set(id, 'gray');
+      stack.push(id);
+      const t = tasksById.get(id);
+      if (t) {
+        for (const d of t.dependencies || []) {
+          if (!tasksById.has(d)) continue;
+          const c = color.get(d);
+          if (c === 'gray') {
+            const start = stack.indexOf(d);
+            return stack.slice(start).concat(d);
+          }
+          if (!c) {
+            stack.push(id); // restore for correct path slice
+            const cyc = detectCycle(d, stack, color);
+            if (cyc) return cyc;
+            stack.pop();
+          }
+        }
+      }
+      stack.pop();
+      color.set(id, 'black');
+      return null;
+    }
+    const cycleColors = new Map();
+    let foundCycle = null;
+    for (const t of tasksIn) {
+      if (!cycleColors.get(t.id)) {
+        foundCycle = detectCycle(t.id, [], cycleColors);
+        if (foundCycle) break;
+      }
+    }
+    if (foundCycle) {
+      const pathStr = foundCycle.join(' \u2192 ');
+      const err = { possible: false, blockers: ['Dependency cycle detected: ' + pathStr] };
+      for (const id of foundCycle) {
+        const t = tasksById.get(id);
+        if (t) placements.set(id, { blocks: [], unscheduled: t.estimatedDuration || 0, _blockers: ['dependency cycle: ' + pathStr] });
+      }
+      Object.defineProperty(placements, '_feasibility', { value: err, enumerable: false });
+      return placements;
     }
 
     // ---- ordering: dependencies first, then pressure/flex/priority ---
@@ -234,7 +304,12 @@ const Scheduler = (() => {
           committedLoad(d1) - committedLoad(d2) ||
           cmpStr(d1, d2));
 
-        if (!cand.length)
+        /* propagate dependency blockers (set by allowedDaysFor) */
+        for (const db2 of (t._depBlockers || [])) {
+          res._blockers.push(db2);
+        }
+
+        if (!cand.length && !res._blockers.length)
           res._blockers.push(t.title + ': no free ' + minB + 'm block before deadline');
 
         for (const day of cand) {
