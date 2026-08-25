@@ -294,6 +294,7 @@ const TaskUI = (() => {
         U.el('div', { class: 'tsk-meta' },
           [
             t.project ? '@' + t.project : '',
+            t.location ? '\u{1F4CD} ' + t.location : '',
             dueLabel(t),
             schedLabel(t),
             t.schedulingMode === 'manual' ? 'manual'
@@ -392,6 +393,8 @@ function openTaskModal(opts = {}) {
         : (t.flexibility === 'protected' ? 'protected' : 'movable'))
       : 'movable';
     const notesIn = U.el('textarea', { rows: 2 }, t ? (t.notes || '') : '');
+    const locIn = U.el('input', { type: 'text', value: t ? (t.location || '') : '',
+      placeholder: 'Optional', autocomplete: 'off' });
 
     const depWrap = U.el('div', { class: 'field full' });
     const depBox = U.el('div', { class: 'dep-chips' });
@@ -432,6 +435,8 @@ function openTaskModal(opts = {}) {
         field('Minimum block', minIn),
         field('Maximum block', maxIn)),
       depWrap,
+      U.el('div', { class: 'frow' },
+        field('Location', locIn, 'full')),
       U.el('div', { class: 'frow' }, field('Notes', notesIn, 'full')));
 
     const foot = U.el('div', { class: 'modal-foot' });
@@ -461,6 +466,7 @@ function openTaskModal(opts = {}) {
       return {
         title: titleIn.value.trim() || '(untitled task)',
         project: projIn.value.trim(),
+        location: locIn.value.trim(),
         deadline: deadlineIn.value || null,
         earliestStart: earliestIn.value || null,
         estimatedDuration: Math.max(5, parseInt(estIn.value, 10) || 60),

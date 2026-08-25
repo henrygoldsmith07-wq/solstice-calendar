@@ -292,7 +292,7 @@ const NLP = (() => {
     const today = ctx.today || U.today();
     const todayDow = U.dowOf(today);
     const r = {
-      title: text.trim(), project: '', deadline: null,
+      title: text.trim(), project: '', location: '', deadline: null,
       estimatedDuration: ctx.defaultDur || 60,
       priority: 'med', splittable: true,
       minimumBlock: 25, maximumBlock: null,
@@ -306,6 +306,10 @@ const NLP = (() => {
     /* ---- project: @word ---- */
     const pm = s.match(/@([\w][\w-]*)/);
     if (pm) { r.project = pm[1]; s = s.replace(pm[0], ' '); }
+
+    /* ---- location: "at <place>" or "in <place>" (after project removal) -- */
+    const lm = s.match(/\b(?:at|in)\s+((?:[A-Z][\w'&.-]*(?:\s+)?){1,4})\s*$/);
+    if (lm) { r.location = lm[1].trim(); s = s.replace(lm[0], ' '); }
 
     /* ---- priority ---- */
     const prioPatterns = [

@@ -473,6 +473,7 @@ const Store = (() => {
     t.uid = t.uid || t.id;
     t.title = (t.title || '').trim() || '(untitled task)';
     t.project = (t.project || '').trim();
+    t.location = (t.location || '').trim();
     const ymd = s => /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
     t.deadline = ymd(t.deadline);
     t.earliestStart = ymd(t.earliestStart) || null;
