@@ -677,8 +677,8 @@ const Store = (() => {
     }
     return changes;
 
-    function cmpBlock(a, b) {
-      return cmpStr(a.date, b.date) || (a.start - b.start) || (a.end - b.end);
+  function cmpBlock(a, b) {
+    return U.cmp(a.date, b.date) || (a.start - b.start) || (a.end - b.end);
     }
     function blk(b) { return { date: b.date, start: b.start, end: b.end }; }
   }
@@ -817,6 +817,97 @@ const Store = (() => {
       }
     }
     return out;
+  }
+
+  /* Minimal-shift fix for the "Maths overruns → cascade" case.
+     Keeps the earliest block in each overlapping chain, shifts later
+     ones to the next free window. Returns move changes only. */
+  function proposeConflictFix() {
+    const pending = [];
+    for (const t of db.tasks) {
+      (t.blocks || []).forEach((b, idx) => {
+        if (!b.done) pending.push({ taskId: t.id, idx, title: t.title, block: b, task: t });
+      });
+    }
+    pending.sort((a, b) => U.cmp(a.block.date, b.block.date) || a.block.start - b.block.start);
+    if (!pending.length) return [];
+
+    const s = db.settings;
+    const dayWindow = { start: s.taskWindowStart || 480, end: s.taskWindowEnd || 1260 };
+    const caps = {
+      dailyCap: s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity,
+      breakAfter: s.breakAfterMinutes > 0 ? s.breakAfterMinutes : Infinity,
+      breakMin: Math.max(0, s.breakMinutes || 0)
+    };
+    const holidays = s.holidays ? new Set(holidaysRange(U.today(), U.addDays(U.today(), 365))) : null;
+
+    // busy from fixed events/holidays (no task blocks yet)
+    const busyByDate = new Map();
+    for (const occ of expand(U.addDays(U.today(), -1), U.addDays(U.today(), 365), { all: true })) {
+      if (occ.isTask) continue;
+      if (occ.isHoliday) {
+        busyByDate.set(occ.date, [...(busyByDate.get(occ.date) || []), { s: 0, e: 1440 }]);
+        continue;
+      }
+      if (occ.start == null) continue;
+      let ss = occ.start, d = occ.date;
+      while (ss >= 1440) { ss -= 1440; d = U.addDays(d, 1); }
+      busyByDate.set(d, [...(busyByDate.get(d) || []), { s: ss, e: Math.min(1440, occ.end > occ.start ? occ.end : 1440) }]);
+      if (occ.end <= occ.start) {
+        const d2 = U.addDays(occ.date, 1);
+        busyByDate.set(d2, [...(busyByDate.get(d2) || []), { s: 0, e: Math.min(1440, occ.end) }]);
+      }
+    }
+
+    const changes = [];
+    const placedByDate = new Map(); // date -> [{s,e}] of blocks we've kept/placed in order
+
+    function overlapsBusy(b) {
+      for (const seg of busyByDate.get(b.date) || []) if (b.start < seg.e && seg.s < b.end) return true;
+      for (const seg of placedByDate.get(b.date) || []) if (b.start < seg.e && seg.s < b.end) return true;
+      return false;
+    }
+
+    for (const p of pending) {
+      const b = p.block;
+      const dur = b.end - b.start;
+      if (!overlapsBusy(b)) {
+        // keep as-is, add to placed timeline
+        placedByDate.set(b.date, [...(placedByDate.get(b.date) || []), { s: b.start, e: b.end }]);
+        continue;
+      }
+      // find next free slot at or after original start, cascading to later days
+      let finalSlot = Scheduler.nextFreeSlot(p.task, dur, b.date, b.start, busyByDate, dayWindow, holidays, caps);
+      if (finalSlot) {
+        // nextFreeSlot only knew busyByDate; also avoid already-placed blocks on that date
+        let probeDate = finalSlot.date, probeStart = finalSlot.start;
+        for (let attempts = 0; attempts < 20; attempts++) {
+          let clashSeg = null;
+          for (const seg of placedByDate.get(probeDate) || []) {
+            if (probeStart < seg.e && seg.s < probeStart + dur) { clashSeg = seg; break; }
+          }
+          if (!clashSeg) break;
+          probeStart = clashSeg.e;
+          // find next free window at or after the clash end on same or later days
+          const nxt = Scheduler.nextFreeSlot(p.task, dur, probeDate, probeStart, busyByDate, dayWindow, holidays, caps);
+          if (!nxt) { finalSlot = null; break; }
+          probeDate = nxt.date; probeStart = nxt.start;
+          finalSlot = nxt;
+        }
+      }
+      if (finalSlot) {
+        changes.push({
+          kind: 'move', taskId: p.taskId, idx: p.idx,
+          from: { date: b.date, start: b.start, end: b.end },
+          to: { date: finalSlot.date, start: finalSlot.start, end: finalSlot.end },
+          label: `${p.title} · ${U.fmtTimeShort(b.start)} → ${U.fmtTimeShort(finalSlot.start)}`
+        });
+        placedByDate.set(finalSlot.date, [...(placedByDate.get(finalSlot.date) || []), { s: finalSlot.start, e: finalSlot.end }]);
+        // also keep the moved block's new position as busy for subsequent blocks
+        busyByDate.set(finalSlot.date, [...(busyByDate.get(finalSlot.date) || []), { s: finalSlot.start, e: finalSlot.end }]);
+      }
+    }
+    return changes;
   }
 
   /* "I didn't finish this" → drop that block's minutes back into debt
@@ -1124,7 +1215,7 @@ const Store = (() => {
     tasks, findTask, normalizeTask,
     addTask, updateTask, removeTask, setTaskCompleted,
     toggleTaskBlock, moveTaskBlock, removeTaskBlock, scheduleTasks,
-    computePlan, proposeSchedule, applyChanges, findConflicts, proposeNotFinished,
+    computePlan, proposeSchedule, applyChanges, findConflicts, proposeConflictFix, proposeNotFinished,
     init, ready, flush, getFired, markFired
   };
 })();

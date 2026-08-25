@@ -76,6 +76,31 @@ const Scheduler = (() => {
     }
   }
 
+  /* Next free slot of `duration` at or after fromDate/fromMin. */
+  function nextFreeSlot(task, duration, fromDate, fromMin, busyByDate, dayWindow, holidays, caps) {
+    const allowed = windowsFor(task, dayWindow);
+    const cap = caps && caps.dailyCap != null ? caps.dailyCap : Infinity;
+    const maxDays = task.deadline ? Math.max(0, U.diffDays(fromDate, task.deadline)) + 14 : 30;
+    for (let d = fromDate, i = 0; i <= maxDays; d = U.addDays(d, 1), i++) {
+      if (holidays && holidays.has(d)) continue;
+      if (cap !== Infinity) {
+        const dayLoad = (busyByDate.get(d) || []).reduce((n, s) => n + (s.e - s.s), 0);
+        if (dayLoad + duration > cap) continue;
+      }
+      let frees = subtractWindows(allowed, busyByDate.get(d) || []);
+      if (d === fromDate) {
+        const filtered = [];
+        for (const [f, t] of frees) {
+          if (t <= fromMin) continue;
+          filtered.push([Math.max(f, fromMin), t]);
+        }
+        frees = filtered;
+      }
+      for (const [f, t] of frees) if (t - f >= duration) return { date: d, start: f, end: f + duration };
+    }
+    return null;
+  }
+
   /* Dependency-first traversal (cycles fall back to caller's order). */
   function orderTasks(tasks) {
     const byId = new Map(tasks.map(t => [t.id, t]));
@@ -259,7 +284,7 @@ const Scheduler = (() => {
     }
   }
 
-  return { buildPlan, windowsFor, orderTasks };
+  return { buildPlan, windowsFor, orderTasks, nextFreeSlot };
 })();
 
 if (typeof globalThis !== 'undefined') globalThis.Scheduler = Scheduler;

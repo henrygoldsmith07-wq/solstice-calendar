@@ -160,7 +160,8 @@ const TaskUI = (() => {
     });
     function syncBtn() {
       const n = state.filter(s => s.on).length;
-      applyBtn.textContent = n ? `Apply ${n} change${n > 1 ? 's' : ''}` : 'Apply';
+      const all = n === state.length && n > 0;
+      applyBtn.textContent = all ? 'Apply all' : (n ? `Apply ${n} change${n > 1 ? 's' : ''}` : 'Apply');
       applyBtn.style.display = state.length ? '' : 'none';
       applyBtn.disabled = !n;
     }
@@ -168,6 +169,11 @@ const TaskUI = (() => {
     renderList = function () { origRender(); syncBtn(); };
     renderList();
 
+    const reviewBtn = U.el('button', { class: 'btn' }, 'Review');
+    reviewBtn.addEventListener('click', () => {
+      listEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      toast('Toggle rows to choose which changes to apply');
+    });
     const content = U.el('div', null,
       U.el('div', { class: 'modal-head' },
         U.el('h2', null, state.length ? `${state.length} proposed change${state.length > 1 ? 's' : ''}` : 'Answer'),
@@ -175,6 +181,7 @@ const TaskUI = (() => {
       U.el('div', { class: 'modal-body' }, listEl),
       U.el('div', { class: 'modal-foot' },
         U.el('div', { class: 'left' },
+          reviewBtn,
           U.el('button', { class: 'btn danger-text', onclick: () => m.close() }, 'Cancel')),
         applyBtn));
     m = UI.openModal(content);
@@ -243,9 +250,8 @@ const TaskUI = (() => {
       const warn = U.el('button', { class: 'prop-warn' },
         `⚠ ${clashes.length} block${clashes.length > 1 ? 's' : ''} clash with events — review`);
       warn.addEventListener('click', () => {
-        const ids = [...new Set(clashes.map(c => c.taskId))];
-        const changes = Store.proposeSchedule(ids, { scope: 'week' });
-        if (changes.length) openProposalModal('Fix clashes', changes);
+        const changes = Store.proposeConflictFix();
+        if (changes.length) openProposalModal(`${changes.length} proposed change${changes.length > 1 ? 's' : ''} — fix clashes`, changes);
         else toast('No automatic fix found — try moving them manually');
       });
       host.append(warn);

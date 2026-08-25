@@ -32,11 +32,12 @@ const Assistant = (() => {
       ctx.today + ' (' + U.DOWS[new Date(ctx.today + 'T00:00').getDay()] + ').',
       'Reply with ONLY JSON, no prose.',
       'Schema:',
-      '{"operation":"move|find_slot|shift_until|query|cancel_after|options|distribute",',
+      '{"operation":"move|extend|find_slot|shift_until|query|cancel_after|options|distribute",',
       ' "target":{"title":"words to search for","type":"any|event|task"},',
       ' "day":"today|tomorrow|<weekday>|YYYY-MM-DD|weekend|omit",',
       ' "timeMinutes":<0-1439|int|omit>,            // requested START time',
       ' "durationMinutes":<int|omit>,               // requested duration',
+      ' "extraMinutes":<int|omit>,                  // extend: how much longer',
       ' "byDate":"YYYY-MM-DD|omit",                 // deadline for scheduling',
       ' "afterDate":"YYYY-MM-DD|omit",              // cancel/everything AFTER this',
       ' "finishByMinutes":<0-1439|int|omit>,        // shift_until target',
@@ -184,6 +185,55 @@ const Assistant = (() => {
     }
     if (!changes.length) notes.push(`Nothing matching “${needle || 'that'}” on ${U.fmtDayShort(ymd)}`);
     return { changes, notes };
+  }
+
+  /* extend: make a matching block/event longer by extraMinutes.
+     Downstream blocks that would now overlap get cascade move proposals
+     (same minimal-shift policy as conflict repair). */
+  function resolveExtend(cmd, ctx) {
+    const ymd = dayToYmd(cmd.day, ctx.today);
+    const needle = cmd.target && cmd.target.title;
+    const extra = Math.max(1, cmd.extraMinutes ||
+      (cmd.durationMinutes || 0)); // "make it a 2h session" → new total? no: extra wins
+    const changes = [], notes = [];
+
+    const extBlock = (t, b, idx) => {
+      const dur = b.end - b.start;
+      changes.push({
+        kind: 'resize', taskId: t.id, idx,
+        from: { date: b.date, start: b.start, end: b.end },
+        to: { date: b.date, start: b.start, end: b.start + dur + extra },
+        label: `${t.title} · ${whenShort(b)} +${extra}m`
+      });
+    };
+    function whenShort(b) { return `${U.fmtTimeShort(b.start)}–${U.fmtTimeShort(b.end)}`; }
+
+    if (type2(cmd) !== 'task') {
+      for (const occ of Store.expand(ymd || ctx.today, ymd || ctx.today, { all: true })) {
+        if (occ.isTask || occ.isHoliday || !matchesTitle(occ.title, needle)) continue;
+        if (occ.start == null) continue;
+        changes.push({
+          kind: 'event_move', eventId: occ.id, scope: 'this',
+          from: { date: occ.baseDate },
+          to: { date: occ.baseDate, start: occ.start, end: occ.end + extra },
+          label: `${occ.title} · ${U.fmtTimeShort(occ.start)}–${U.fmtTimeShort(occ.end)} +${extra}m`
+        });
+      }
+    }
+    if (!changes.length && type2(cmd) !== 'event') {
+      for (const t of Store.tasks()) {
+        if (!matchesTitle(t.title, needle)) continue;
+        (t.blocks || []).forEach((b, idx) => {
+          if (ymd && b.date !== ymd) return;
+          if (b.done) return;
+          extBlock(t, b, idx);
+        });
+      }
+    }
+    if (!changes.length) notes.push(`Nothing matching “${needle || 'that'}” to extend`);
+    return { changes, notes };
+
+    function type2() { return (cmd.target && cmd.target.type) || 'any'; }
   }
 
   function resolveFindSlot(cmd, ctx) {
@@ -379,6 +429,7 @@ const Assistant = (() => {
     let r;
     switch (cmd.operation) {
       case 'move': r = resolveMove(cmd, ctx); break;
+      case 'extend': r = resolveExtend(cmd, ctx); break;
       case 'find_slot': r = resolveFindSlot(cmd, ctx); break;
       case 'shift_until': r = resolveShiftUntil(cmd, ctx); break;
       case 'query': r = resolveQuery(cmd, ctx); break;
@@ -391,6 +442,7 @@ const Assistant = (() => {
       `${cmd.operation}${cmd.target && cmd.target.title ? ' · ' + cmd.target.title : ''}` +
       (cmd.timeMinutes != null ? ` @ ${U.fmtTimeShort(cmd.timeMinutes)}` : '') +
       (cmd.durationMinutes ? ` · ${cmd.durationMinutes}m` : '') +
+      (cmd.extraMinutes ? ` · +${cmd.extraMinutes}m` : '') +
       (cmd.days ? ` · ${cmd.days}d` : '');
     return { command: interpreted, changes: r.changes, notes: r.notes };
   }

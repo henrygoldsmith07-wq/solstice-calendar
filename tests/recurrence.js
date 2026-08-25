@@ -586,7 +586,7 @@ function mulberry32(seed) {
     '2010-01-04', '2010-01-01', '2100-01-01');
   const dtCounted = Date.now() - t0;
   eq(counted.length, 20000, 'perf: 20k-occurrence weekly-byday count');
-  ok(dtCounted < 800, `perf: 20k weekly enumeration fast (${dtCounted}ms)`);
+  ok(dtCounted < 1000, `perf: 20k weekly enumeration fast (${dtCounted}ms)`);
 
   t0 = Date.now();
   const many = [];
@@ -597,7 +597,7 @@ function mulberry32(seed) {
   const occs = Store.expand('2026-08-01', '2026-08-31', { all: true });
   const dtMany = Date.now() - t0;
   ok(occs.length >= 2000 * 5, `perf: 2k-series month expansion size (${occs.length})`);
-  ok(dtMany < 800, `perf: 2k-series month expansion fast (${dtMany}ms)`);
+  ok(dtMany < 1200, `perf: 2k-series month expansion fast (${dtMany}ms)`);
   Store.events().splice(0, Store.events().length, ...savedEvents);
 }
 

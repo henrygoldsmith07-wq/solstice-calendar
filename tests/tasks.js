@@ -359,6 +359,18 @@ sandbox();
   const clashes = Store.findConflicts();
   ok(clashes.some(c => c.taskId === wo.id), 'overrun detected as clash on Workout');
 
+  // minimal-shift conflict fix: cascade without touching the maths block
+  const fix = Store.proposeConflictFix();
+  ok(fix.every(c => c.kind === 'move'), 'conflict fix proposes only moves');
+  ok(fix.some(c => c.taskId === wo.id && c.to.start >= 1060), 'Workout moved to/after 17:40');
+  ok(!fix.some(c => Store.findTask(c.taskId) && Store.findTask(c.taskId).title === 'Maths revision'),
+    'initiating task untouched');
+  // applying the fix resolves the clashes
+  Store.applyChanges(fix);
+  eq(Store.findConflicts().length, 0, 'after apply: no clashes remain');
+  Store.undo();
+  ok(Store.findConflicts().length >= 1, 'undo restores clashes');
+
   const changes = Store.proposeSchedule([wo.id, fr.id], { scope: 'day' });
   const moves = changes.filter(c => c.kind === 'move');
   ok(moves.length >= 1, 'cascade proposes at least one move');
