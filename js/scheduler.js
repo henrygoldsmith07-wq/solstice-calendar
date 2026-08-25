@@ -153,7 +153,11 @@ const Scheduler = (() => {
     const placements = new Map();
 
     const committedLoad = d =>
-      (busyByDate.get(d) || []).reduce((n, s) => n + (s.e - s.s), 0) + (load.get(d) || 0);
+      (busyByDate.get(d) || []).reduce((n, s) => n + (s.e - s.s), 0);
+    /* taskLoad = only minutes placed by THIS plan — used for daily cap.
+       Fixed events don't count toward the task-work budget; they already
+       block windows via subtraction. */
+    const taskLoad = d => (load.get(d) || 0);
 
     function allowedDaysFor(t) {
       const gate = depGate(t);
@@ -217,14 +221,14 @@ const Scheduler = (() => {
           const room = frees.reduce((n, [f, t2]) => n + (t2 - f), 0);
           return room >= Math.min(minB, res.unscheduled);
         }).sort((d1, d2) =>
-          (committedLoad(d1) + (load.get(d1) || 0)) -
-          (committedLoad(d2) + (load.get(d2) || 0)) ||
+          taskLoad(d1) - taskLoad(d2) ||
+          committedLoad(d1) - committedLoad(d2) ||
           cmpStr(d1, d2));
 
         for (const day of cand) {
           if (res.unscheduled <= 0) break;
           if (caps.dailyCap !== Infinity &&
-              committedLoad(day) + (load.get(day) || 0) >= caps.dailyCap) continue;
+              taskLoad(day) >= caps.dailyCap) continue;
           const placed = placeOnDay(t, day, allowed, {
             owed: res.unscheduled, minB, maxB, splittable
           });
@@ -244,7 +248,7 @@ const Scheduler = (() => {
       let owed = lim.owed;
       const { minB, maxB, splittable } = lim;
       const capLeft = caps.dailyCap === Infinity ? Infinity :
-        caps.dailyCap - committedLoad(day) - (load.get(day) || 0);
+        caps.dailyCap - taskLoad(day);
       if (capLeft <= 0) return [];
 
       const placed = [];
