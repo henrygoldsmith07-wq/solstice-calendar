@@ -12,7 +12,7 @@
  * Object stores
  *   events(id) · tasks(id) · calendars(id) · settings(key)
  *   reminders(id) · scheduleBlocks([taskId,i]) · syncState(key)
- *   history(seq, autoIncrement)
+ *   history(seq, autoIncrement) · subscriptions(id)
  *
  * Version ladder (real migrations, each step idempotent):
  *   v1 → v2  legacy localStorage import: solstice.v1 blob split into
@@ -24,12 +24,13 @@
  *            backfilled (planner caps/breaks).
  *   v3 → v4  syncState store added; history compaction capped at 200;
  *            meta.schemaVersion stamped.
+ *   v4 → v5  subscriptions store for read-only ICS URL feeds.
  * Fresh databases run every step sequentially on empty stores.
  * ------------------------------------------------------------------ */
 const IDB = (() => {
 
   const NAME = 'solstice';
-  const VERSION = 4;
+  const VERSION = 5;
   const LS_FALLBACK = 'solstice.idb';
   const LEGACY_BLOB = 'solstice.v1';
   const LEGACY_FIRED = 'solstice.fired';
@@ -98,6 +99,10 @@ const IDB = (() => {
       if (!db.objectStoreNames.contains('history'))
         db.createObjectStore('history', { keyPath: 'seq', autoIncrement: true });
       compactHistory(tx);
+    }
+    // v4 → v5 : subscriptions store (read-only ICS URL feeds)
+    if (oldVersion < 4 || !db.objectStoreNames.contains('subscriptions')) {
+      if (!db.objectStoreNames.contains('subscriptions')) db.createObjectStore('subscriptions', { keyPath: 'id' });
     }
     tx.objectStore('settings').put({ key: 'meta', value: { schemaVersion: VERSION } });
   }

@@ -97,7 +97,7 @@ async function rawOpen(version, onUpgrade) {
   eq(metaA.schemaVersion, IDB.VERSION, 'fresh/import path stamps latest schemaVersion');
   drvA.close && drvA.close();
 
-  /* ---------------- scenario B: v2 → v3 → v4 upgrades ---------------- */
+  /* ---------------- scenario B: v2 → v3 → v4 → v5 upgrades ---------------- */
 
   await wipeDB();
   // hand-craft a "v2" database: core stores only, no indexes/stores from v3+
@@ -117,7 +117,7 @@ async function rawOpen(version, onUpgrade) {
   const drvB = await IDB.init();
 
   const metaB = await drvB.getMeta();
-  eq(metaB.schemaVersion, 4, 'upgrade ladder lands at v4');
+  eq(metaB.schemaVersion, IDB.VERSION, 'upgrade ladder lands at latest version');
 
   // v3 structural: byDate index exists and is queryable
   const idxOk = await new Promise(res => {
@@ -152,6 +152,18 @@ async function rawOpen(version, onUpgrade) {
     rq.onerror = () => res({});
   });
   ok(storesV4.sync && storesV4.hist, 'v4: syncState + history stores added');
+
+  // v5 structural: subscriptions store exists
+  const hasSubs = await new Promise(res => {
+    const rq = indexedDB.open(IDB.NAME);
+    rq.onsuccess = () => {
+      const dbx = rq.result;
+      res(dbx.objectStoreNames.contains('subscriptions'));
+      dbx.close();
+    };
+    rq.onerror = () => res(false);
+  });
+  ok(hasSubs, 'v5: subscriptions store added');
 
   // history write round-trip through the driver
   await drvB.write([{ store: 'history', puts: [{ seq: 1, label: 'x', state: '{}' }] }]);

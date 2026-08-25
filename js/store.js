@@ -50,7 +50,7 @@ const Store = (() => {
     firstRunDone: false
   };
 
-  let db = null;               // { events, tasks, cals, settings }
+  let db = null;               // { events, tasks, cals, settings, subs }
   let prefs = {};              // tiny UI prefs → localStorage solstice.prefs
   let firedReminders = new Set();
   let driver = null;           // IDB driver (idb | ls fallback)
@@ -99,6 +99,7 @@ const Store = (() => {
       if (!blocksByTask.has(b.taskId)) blocksByTask.set(b.taskId, []);
       blocksByTask.get(b.taskId).push(b);
     }
+    const subs = await driver.getAll('subscriptions');
     db = {
       events: ev.map(e => normalize(e)),
       tasks: tk.map(row => {
@@ -108,7 +109,8 @@ const Store = (() => {
         return { ...row, blocks };
       }),
       cals: ca.length ? ca : seed().cals,
-      settings: {}
+      settings: {},
+      subs: Array.isArray(subs) ? subs : []
     };
     for (const row of st) {
       if (row.key === 'meta' || row.key === 'legacyImported') continue;
@@ -130,7 +132,8 @@ const Store = (() => {
   const PERSIST_STORES = [
     ['events', 'id'], ['tasks', 'id'], ['calendars', 'id'],
     ['settings', 'key'], ['reminders', 'id'],
-    ['scheduleBlocks', 'taskId|i'], ['history', 'seq']
+    ['scheduleBlocks', 'taskId|i'], ['history', 'seq'],
+    ['subscriptions', 'id']
   ];
 
   function rowsOf(store) {
@@ -139,6 +142,7 @@ const Store = (() => {
       case 'tasks': return db.tasks.map(({ blocks, ...rest }) => rest); // blocks live in scheduleBlocks
       case 'calendars': return db.cals;
       case 'reminders': return [...firedReminders].map(id => ({ id }));
+      case 'subscriptions': return db.subs || [];
       case 'settings':
         return Object.entries(db.settings)
           .filter(([k]) => !IDB.UI_PREF_KEYS.includes(k))
@@ -768,6 +772,101 @@ const Store = (() => {
     return changes.filter(c => c.kind !== 'note').length;
   }
 
+  /* ---------------- subscriptions (read-only ICS feeds) ---------------- */
+
+  function normalizeSub(s) {
+    s.id = s.id || U.uid();
+    s.name = (s.name || '').trim() || 'Subscribed calendar';
+    s.url = String(s.url || '').trim();
+    if (!/^https?:\/\//i.test(s.url) && !s.url.startsWith('/')) s.url = '';
+    s.color = /^#[0-9a-fA-F]{6}$/.test(s.color || '') ? s.color : '#5c6773';
+    const allowed = [15, 60, 360, 720, 1440, 10080, 0]; // minutes; 0 = manual only
+    s.refreshMinutes = allowed.includes(parseInt(s.refreshMinutes, 10))
+      ? parseInt(s.refreshMinutes, 10) : 1440;
+    s.enabled = s.enabled !== false;
+    s.lastFetched = s.lastFetched || 0;
+    s.lastStatus = s.lastStatus || '';
+    s.etag = s.etag || null;
+    return s;
+  }
+
+  const subCalId = subId2 => 'sub:' + subId2;
+  function isReadOnlyEvent(id) {
+    const ev = findEvent(id);
+    return !!(ev && ev.subId);
+  }
+  const isReadOnlyCal = calId => String(calId || '').startsWith('sub:');
+
+  function getSubs() { return db.subs; }
+  function getSub(id) { return (db.subs || []).find(s3 => s3.id === id); }
+
+  function addSub(fields) {
+    const s3 = normalizeSub({ ...fields, id: U.uid() });
+    db.subs.push(s3);
+    if (!db.cals.some(c2 => c2.id === subCalId(s3.id))) {
+      db.cals.push({ id: subCalId(s3.id), name: s3.name, color: s3.color,
+        visible: true, system: true, readOnly: true });
+    }
+    save('Subscription added');
+    notify();
+    return s3;
+  }
+
+  function updateSub(id, patch) {
+    let out = null;
+    tx('Subscription updated', () => {
+      const s3 = getSub(id);
+      if (!s3) return;
+      Object.assign(s3, normalizeSub({ ...s3, ...patch, id }));
+      const cal = db.cals.find(c2 => c2.id === subCalId(id));
+      if (cal) { cal.name = s3.name; cal.color = s3.color; cal.readOnly = true; }
+      out = s3;
+    });
+    return out;
+  }
+
+  function removeSub(id) {
+    tx('Subscription removed', () => {
+      db.subs = db.subs.filter(s3 => s3.id !== id);
+      db.events = db.events.filter(e => e.subId !== id);
+      db.cals = db.cals.filter(c2 => c2.id !== subCalId(id));
+    });
+  }
+
+  /* Replace all events of a subscription with a freshly parsed set.
+     One undoable transaction. statusInfo: {etag,lastStatus}. */
+  function replaceSubscriptionEvents(subId, parsedEvents, statusInfo) {
+    const s3 = getSub(subId);
+    if (!s3) return 0;
+    tx('Subscription refreshed', () => {
+      db.events = db.events.filter(e => e.subId !== subId);
+      const calId = subCalId(subId);
+      parsedEvents.forEach((e, i) => {
+        e.id = subId + ':' + (e.uid || i);
+        e.uid = e.id;
+        e.calId = calId;
+        e.subId = subId;
+        db.events.push(normalize(e));
+      });
+      Object.assign(s3, statusInfo || {});
+      s3.lastFetched = Date.now();
+      if (!s3.lastStatus || statusInfo && statusInfo.lastStatus) {
+        s3.lastStatus = (statusInfo && statusInfo.lastStatus) || 'ok';
+      } else {
+        s3.lastStatus = 'ok';
+      }
+    });
+    return parsedEvents.length;
+  }
+
+  function setSubStatus(subId, patch) {
+    const s3 = getSub(subId);
+    if (!s3) return;
+    Object.assign(s3, patch, { lastFetched: Date.now() });
+    save();
+    notify();
+  }
+
   /* ---- clash detection + repair proposals --------------------------- */
 
   /* Task blocks that overlap fixed events, holidays or each other. */
@@ -1216,6 +1315,8 @@ const Store = (() => {
     addTask, updateTask, removeTask, setTaskCompleted,
     toggleTaskBlock, moveTaskBlock, removeTaskBlock, scheduleTasks,
     computePlan, proposeSchedule, applyChanges, findConflicts, proposeConflictFix, proposeNotFinished,
+    getSubs, getSub, addSub, updateSub, removeSub, replaceSubscriptionEvents,
+    setSubStatus, isReadOnlyEvent, isReadOnlyCal, subCalId,
     init, ready, flush, getFired, markFired
   };
 })();

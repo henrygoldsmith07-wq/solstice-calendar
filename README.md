@@ -78,6 +78,12 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   plus in-app toasts, and missed-reminder catch-up. Works while Solstice is
   open in a tab or installed as a PWA; for OS-level delivery see the
   reminder ADR (Tauri wrapper is the planned path).
+- **Calendar subscriptions** *(Phase 1)* — subscribe to read-only `.ics`
+  URLs (school timetables, sports fixtures, holiday calendars) with a
+  configurable refresh interval, ETag-based delta fetches and a manual
+  mode. Imported events are read-only and clearly badged. CalDAV / Google /
+  Outlook connectors are planned as optional client-side integrations —
+  still no server, no account.
 - **Overlap layout** engine (side-by-side lanes with spanning) for busy days
 - **Current-time indicator**, 12/24-hour clock, week starts Sun/Mon/Sat
 - **Dark mode** (auto via system preference) and a proper light theme

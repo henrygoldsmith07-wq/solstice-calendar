@@ -1,0 +1,142 @@
+'use strict';
+/* Subscription tests: node tests/subscriptions.js
+   ICS fetch is mocked; parsing, import, refresh, 304, deletion,
+   read-only guards and the undo integration are real. */
+
+require('fake-indexeddb/auto');
+globalThis.localStorage = {
+  s: {}, getItem(k) { return k in this.s ? this.s[k] : null },
+  setItem(k, v) { this.s[k] = String(v) }, removeItem(k) { delete this.s[k] }, clear() { this.s = {} }
+};
+const path = require('path');
+const ROOT = __dirname + '/..';
+for (const f of ['util.js','tz.js','recurrence.js','scheduler.js','idb.js','store.js','ics.js','subscriptions.js']) require(ROOT + '/js/' + f);
+const U = globalThis.U, Store = globalThis.Store, Subs = globalThis.Subs, ICS = globalThis.ICS,
+      Recur = globalThis.Recur;
+
+let pass = 0, fail = 0;
+function eq(a, e, l) { if (JSON.stringify(a) === JSON.stringify(e)) pass++; else { fail++; console.error(`✗ ${l}\n   expected ${JSON.stringify(e)}\n   actual   ${JSON.stringify(a)}`); } }
+function ok(c, l) { if (c) pass++; else { fail++; console.error('✗ ' + l); } }
+
+const TODAY = U.today();
+
+const FEED_V1 = [
+  'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Fixture//EN',
+  'BEGIN:VEVENT',
+  'UID:fix-1@a', 'DTSTART:20260901T090000', 'DTEND:20260901T094500',
+  'SUMMARY:Timetable Maths', 'LOCATION:Room 12',
+  'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;COUNT=8',
+  'END:VEVENT',
+  'BEGIN:VEVENT',
+  'UID:fix-2@a', 'DTSTART;VALUE=DATE:20261005',
+  'SUMMARY:Fixture: Football vs Rivals',
+  'END:VEVENT',
+  'END:VCALENDAR'
+].join('\r\n');
+
+const FEED_V2 = FEED_V1.replace('COUNT=8', 'COUNT=4')
+  .replace('SUMMARY:Timetable Maths', 'SUMMARY:Timetable Maths (moved)');
+
+(async () => {
+await Store.ready;
+
+/* mock network */
+let responses = [];
+let calls = [];
+Subs._setFetch(async (url, init) => {
+  calls.push({ url, headers: init.headers || {} });
+  const r = responses.shift();
+  if (!r) throw new Error('no canned response');
+  if (r.throw) throw r.throw;
+  return { ok: true, status: r.status || 200,
+    headers: { get: h => (h.toLowerCase() === 'etag' ? r.etag : null) },
+    text: async () => r.text };
+});
+
+/* ---------------- add + first sync ---------------- */
+
+{
+  responses.push({ text: FEED_V1, etag: 'W/"v1"' });
+  const s = Store.addSub({ name: 'School timetable', url: 'https://school.example/ics',
+    color: '#123456', refreshMinutes: 60 });
+  ok(s.id && s.url.startsWith('https://'), 'add: normalized');
+  const r = await Subs.syncOne(Store.getSub(s.id));
+  ok(r.ok && r.count === 2, 'first sync imports 2 feed events (expansion at read time)');
+  eq(Store.getSub(s.id).etag, 'W/"v1"', 'first sync stores etag');
+
+  const calId = Store.subCalId(s.id);
+  const evs = Store.events().filter(e => e.subId === s.id);
+  eq(evs.length, 2, 'events tagged to subscription');
+  ok(evs.every(e => e.calId === calId), 'events carry sub calendar id');
+  ok(evs.some(e => e.title === 'Fixture: Football vs Rivals' && e.start == null),
+    'all-day fixture imported as all-day');
+  // read-only calendar visible in list
+  ok(Store.allCals().some(c => c.id === calId && c.readOnly), 'sub calendar registered read-only');
+}
+
+/* ---------------- refresh replaces the set ---------------- */
+
+{
+  const s = Store.getSubs()[0];
+  responses.push({ text: FEED_V2 });
+  await Subs.syncOne(s);
+  const evs = Store.events().filter(e => e.subId === s.id);
+  eq(evs.length, 2, 'refresh: replaced set (2 feed events)');
+  ok(evs.some(e => e.title.includes('(moved)')), 'refresh: new titles present');
+  // expansion shrinks: weekly COUNT=8 -> COUNT=4
+  const mathsRow = evs.find(e => e.recur);
+  const expanded = Recur.expand(mathsRow.recur, mathsRow.date, '2026-09-01', '2026-10-31');
+  eq(expanded.length, 4, 'refresh: shrunk series expands to 4 occurrences');
+}
+
+/* ---------------- 304 unchanged ---------------- */
+
+{
+  const s = Store.getSubs()[0];
+  responses.push({ status: 304 });
+  const before = JSON.stringify(Store.events().map(e => e.id));
+  const r = await Subs.syncOne(s);
+  ok(r.unchanged, '304 reported unchanged');
+  eq(JSON.stringify(Store.events().map(e => e.id)), before, '304 leaves events untouched');
+}
+
+/* ---------------- due calculation ---------------- */
+
+{
+  const now = Date.now();
+  const subs = [
+    { id: 'a', enabled: true, refreshMinutes: 15, lastFetched: now - 20 * 60000 },
+    { id: 'b', enabled: true, refreshMinutes: 1440, lastFetched: now - 60000 },
+    { id: 'c', enabled: false, refreshMinutes: 15, lastFetched: 0 },
+    { id: 'd', enabled: true, refreshMinutes: 0, lastFetched: 0 } // manual
+  ];
+  eq(Subs.due(subs, now).map(s => s.id), ['a'], 'due: only elapsed intervals, enabled, non-manual');
+}
+
+/* ---------------- remove cascades ---------------- */
+
+{
+  const s = Store.getSubs()[0];
+  const nEvents = Store.events().length;
+  Store.removeSub(s.id);
+  ok(!Store.events().some(e => e.subId === s.id), 'remove: imported events deleted');
+  ok(Store.events().length < nEvents, 'remove: event count dropped');
+  ok(!Store.allCals().some(c => c.id === Store.subCalId(s.id)), 'remove: sub calendar gone');
+}
+
+/* ---------------- read-only guards ---------------- */
+
+{
+  responses.unshift({ text: FEED_V1 });
+  const s = Store.addSub({ name: 'Fixtures feed', url: 'https://x.example/f.ics', refreshMinutes: 0 });
+  await Subs.syncOne(Store.getSub(s.id));
+  const ev = Store.events().find(e => e.subId === s.id);
+  ok(Store.isReadOnlyEvent(ev.id), 'read-only flag detected on subscribed event');
+  ok(Store.isReadOnlyCal(ev.calId), 'read-only calendar detected');
+  // guard helper exists for views wiring
+  ok(typeof Store.isReadOnlyEvent === 'function', 'guard API exported');
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });

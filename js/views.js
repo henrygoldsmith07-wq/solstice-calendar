@@ -149,6 +149,7 @@ const Views = (() => {
     calHintEl = null;
   }
   function changeCalendar(occ, calId) {
+    if (Store.isReadOnlyEvent(occ.id)) { UI.toast("Read-only — this event comes from a subscription"); return; }
     if (!calId || occ.calId === calId || !Store.findEvent(occ.id)) return;
     Store.updateEvent(occ.id, { calId });
     const c = Store.calById(calId);
@@ -912,6 +913,7 @@ const Views = (() => {
         newDate = back.ymd; newStart = back.min;
       }
     }
+    if (Store.isReadOnlyEvent(occ.id)) { UI.toast("Read-only — this event comes from a subscription"); return; }
     const ev = Store.findEvent(occ.id);
     if (!ev) return;
     durMin = Math.max(15, durMin || 60);
@@ -945,6 +947,7 @@ const Views = (() => {
   }
 
   function applyDayMove(occ, newStart, newEnd) {
+    if (Store.isReadOnlyEvent(occ.id)) { UI.toast("Read-only — this event comes from a subscription"); return; }
     const ev = Store.findEvent(occ.id);
     if (!ev) return;
     const patch = { date: newStart, enddate: newEnd !== newStart ? newEnd : null };
@@ -962,6 +965,7 @@ const Views = (() => {
   }
 
   function applySpan(occ, newStart, newEnd) {
+    if (Store.isReadOnlyEvent(occ.id)) { UI.toast("Read-only — this event comes from a subscription"); return; }
     const ev = Store.findEvent(occ.id);
     if (!ev) return;
     const patch = { date: newStart, enddate: newEnd !== newStart ? newEnd : null };
@@ -970,6 +974,7 @@ const Views = (() => {
   }
 
   function deleteOccurrence(occ) {
+    if (Store.isReadOnlyEvent(occ.id)) { UI.toast("Read-only — this event comes from a subscription"); return; }
     const ev = Store.findEvent(occ.id);
     if (!ev) return;
     const undoToast = () => UI.toast('Deleted', { label: 'Undo', onClick: () => Store.undo() });

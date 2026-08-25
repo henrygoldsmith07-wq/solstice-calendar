@@ -34,6 +34,17 @@ const App = (() => {
     });
   }
 
+  /* ---------------- subscriptions ticker ---------------- */
+
+  function initSubscriptions() {
+    if (!globalThis.Subs) return;
+    const tick = async () => {
+      try { await Subs.syncDue(Store.getSubs()); } catch (e) { console.error(e); }
+    };
+    setTimeout(tick, 4000);            // after boot settles
+    setInterval(tick, 5 * 60000);      // check due every 5 min while open
+  }
+
   /* ---------------- keyboard ---------------- */
 
   function typing(e) {
@@ -197,6 +208,7 @@ const App = (() => {
       UI.renderUpcoming();
     }, 30000);
     initReminders();
+    initSubscriptions();
 
     /* offline shell + installability on HTTPS deploys (Vercel etc.);
        never registered for local dev or file:// */

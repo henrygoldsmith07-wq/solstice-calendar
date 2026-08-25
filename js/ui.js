@@ -145,13 +145,14 @@ const UI = (() => {
       U.el('span', { class: 'pm' }, `${cal.name}${occ.reminder != null ? ` · reminder ${occ.reminder === 0 ? 'at start' : U.fmtDur(occ.reminder) + ' before'}` : ''}`)));
 
     const actions = U.el('div', { class: 'pop-actions' });
+    const roEvent = !readOnly && Store.isReadOnlyEvent(occ.id);
     if (!readOnly) {
       actions.append(
-        U.el('button', { title: 'Edit (E)' }, 'Edit'),
+        U.el('button', { title: 'Edit (E)' }, roEvent ? 'View' : 'Edit'),
         U.el('button', { title: 'Duplicate' }, 'Duplicate'),
         U.el('button', { class: 'danger', title: 'Delete (Del)' }, 'Delete'));
       const [bEdit, bDup, bDel] = actions.querySelectorAll('button');
-      bEdit.addEventListener('click', () => { closePopover(); openEventModal({ occ }); });
+      bEdit.addEventListener('click', () => { closePopover(); openEventModal({ occ, readOnly: roEvent }); });
       bDup.addEventListener('click', () => {
         closePopover();
         const copy = JSON.parse(JSON.stringify(ev));
@@ -159,7 +160,10 @@ const UI = (() => {
         Store.addEvent(copy);
         toast(`Duplicated “${ev.title}”`, { label: 'Undo', onClick: () => Store.undo() });
       });
-      bDel.addEventListener('click', () => { closePopover(); Views.deleteOccurrence(occ); });
+      bDel.addEventListener('click', () => {
+        if (roEvent) { toast('Read-only — this event comes from a subscription'); return; }
+        closePopover(); Views.deleteOccurrence(occ);
+      });
     }
 
     pop.append(
@@ -259,6 +263,10 @@ const UI = (() => {
     const ev = occ ? Store.findEvent(occ.id) : null;
     const st = Store.settings();
     const nowH = U.clamp(Math.ceil((U.nowMin() + 5) / 60) * 60, 0, 23 * 60);
+    if (ev && ev.subId && !opts.forceRead) {
+      toast('Read-only — this event comes from a subscription');
+      return null;
+    }
 
     const v = {
       title: occ ? occ.title : (opts.title || ''),
@@ -713,6 +721,9 @@ const UI = (() => {
       (typeof TZ !== 'undefined' && TZ.COMMON_ZONES ? TZ.COMMON_ZONES : []).map(z => [z, z]));
     const tzSecSel = mkSel(secTzOpts, s.secondaryTz || '', v => Store.setSetting('secondaryTz', v));
 
+    const subBtn = U.el('button', { class: 'btn' }, 'Manage…');
+    subBtn.addEventListener('click', () => openSubManager());
+
     const body = U.el('div', { class: 'modal-body' },
       row('Theme', themeSel),
       row('Week starts on', weekSel),
@@ -726,6 +737,7 @@ const UI = (() => {
         'Minutes per day · rest threshold · rest length (0 cap = unlimited)'),
       row('Display timezone', tzDisplaySel, 'Travel mode: show events in this zone'),
       row('Secondary axis', tzSecSel, 'Week/Day second time column'),
+      row('Subscriptions', subBtn, 'Read-only .ics feeds — refresh on interval'),
       actions);
 
     const content = U.el('div', null,
@@ -1080,6 +1092,115 @@ const UI = (() => {
     document.addEventListener('pointerdown', e => {
       if (!e.target.closest('.search-wrap')) res.hidden = true;
     }, true);
+  }
+
+  /* ---------------- subscriptions manager ---------------- */
+
+  const REFRESH_OPTS = [[15, 'Every 15 min'], [60, 'Hourly'], [360, 'Every 6 h'],
+    [720, 'Every 12 h'], [1440, 'Daily'], [10080, 'Weekly'], [0, 'Manual only']];
+
+  function openSubManager() {
+    const listEl = U.el('div', { class: 'modal-body' });
+
+    function renderList() {
+      listEl.replaceChildren();
+      const subs = Store.getSubs();
+      if (!subs.length) {
+        listEl.append(U.el('div', { class: 'tsk-empty' },
+          'No subscriptions yet. Add a read-only .ics URL (school timetable, sports fixtures, holidays…).'));
+      }
+      for (const s2 of subs) {
+        const status = s2.lastStatus === 'ok' ? '' :
+          s2.lastStatus ? ` · ${s2.lastStatus}` : '';
+        const when = s2.lastFetched
+          ? new Date(s2.lastFetched).toLocaleString(undefined,
+              { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+          : 'never';
+        const row = U.el('div', { class: 'tsk-row' });
+        row.append(
+          U.el('i', { style: `width:10px;height:10px;border-radius:3px;background:${s2.color};flex:none` }),
+          U.el('div', { class: 'tsk-main' },
+            U.el('div', { class: 'tsk-title' }, s2.name),
+            U.el('div', { class: 'tsk-meta' },
+              `${s2.url.replace(/^https?:\/\//, '').slice(0, 42)} · refreshed ${when}${status}`)));
+        const refresh = U.el('button', { class: 'icon-btn', title: 'Refresh now' }, '⟳');
+        refresh.addEventListener('click', async e => {
+          e.stopPropagation();
+          refresh.textContent = '…';
+          const r = await Subs.syncOne(Store.getSub(s2.id));
+          refresh.textContent = '⟳';
+          toast(r.ok ? `Refreshed · ${r.unchanged ? 'unchanged' : r.count + ' events'}`
+                     : 'Refresh failed — check URL/CORS');
+          renderList();
+        });
+        const del = U.el('button', { class: 'icon-btn danger-text', title: 'Remove' }, '×');
+        del.addEventListener('click', e => {
+          e.stopPropagation();
+          confirmModal({
+            title: 'Remove subscription',
+            body: `Remove “${s2.name}” and its imported events?`,
+            confirmLabel: 'Remove', danger: true,
+            onConfirm: () => { Store.removeSub(s2.id); renderList(); }
+          });
+        });
+        row.append(refresh, del);
+        row.addEventListener('click', () => openSubForm(s2, renderList));
+        listEl.append(row);
+      }
+
+      const add = U.el('button', { class: 'btn plan-btn', style: 'margin:8px 0;flex:1' }, '+ Add .ics URL');
+      add.addEventListener('click', () => openSubForm(null, renderList));
+      listEl.append(add);
+      listEl.append(U.el('div', { class: 'tsk-empty' },
+        'The server must allow browser access (CORS). Coming soon: CalDAV, Google, Outlook.'));
+    }
+    renderList();
+
+    const m = openModal(U.el('div', null,
+      U.el('div', { class: 'modal-head' }, U.el('h2', null, 'Calendar subscriptions')),
+      listEl));
+  }
+
+  function openSubForm(sub, onDone) {
+    const nameIn = U.el('input', { type: 'text', value: sub ? sub.name : '',
+      placeholder: 'School timetable', autocomplete: 'off' });
+    const urlIn = U.el('input', { type: 'url', value: sub ? sub.url : '',
+      placeholder: 'https://…/calendar.ics', autocomplete: 'off', spellcheck: 'false' });
+    const colorIn = U.el('input', { type: 'color', value: sub ? sub.color : '#5c6773',
+      style: 'width:52px;height:32px;padding:0' });
+    const intervalSel = U.el('select');
+    REFRESH_OPTS.forEach(([v, l]) => intervalSel.append(U.el('option', { value: String(v) }, l)));
+    intervalSel.value = String(sub ? sub.refreshMinutes : 1440);
+
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' }, U.el('h2', null, sub ? 'Edit subscription' : 'Add subscription')),
+      U.el('div', { class: 'modal-body' },
+        U.el('div', { class: 'frow' },
+          U.el('div', { class: 'field full' }, U.el('label', null, 'Name'), nameIn)),
+        U.el('div', { class: 'frow' },
+          U.el('div', { class: 'field full' }, U.el('label', null, '.ics URL'), urlIn)),
+        U.el('div', { class: 'frow c2' },
+          U.el('div', { class: 'field' }, U.el('label', null, 'Colour'), colorIn),
+          U.el('div', { class: 'field' }, U.el('label', null, 'Refresh'), intervalSel))),
+      U.el('div', { class: 'modal-foot' },
+        U.el('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
+        U.el('button', { class: 'btn primary' }, sub ? 'Save' : 'Add')));
+
+    const m = openModal(content);
+    const saveBtn = content.querySelector('.primary');
+    saveBtn.addEventListener('click', async () => {
+      if (!/^https?:\/\//i.test(urlIn.value.trim())) { toast('Enter an http(s) .ics URL'); return; }
+      const fields = { name: nameIn.value, url: urlIn.value.trim(),
+        color: colorIn.value, refreshMinutes: parseInt(intervalSel.value, 10) };
+      let s2;
+      if (sub) s2 = Store.updateSub(sub.id, fields);
+      else s2 = Store.addSub(fields);
+      m.close();
+      toast(sub ? 'Subscription saved' : 'Fetching first events…');
+      await Subs.syncOne(Store.getSub(s2.id));
+      toast('Subscription ready', { label: 'Undo', onClick: () => Store.undo() });
+      onDone && onDone();
+    });
   }
 
   /* ---------------- icons ---------------- */
