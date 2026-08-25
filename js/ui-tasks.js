@@ -196,7 +196,6 @@ const TaskUI = (() => {
         listEl.append(U.el('div', { class: 'tsk-empty' }, 'Nothing selected — nothing will change.'));
       }
     };
-    let syncFn = function() { renderList(); syncBtn(); };
     let renderList = function() {
       renderListBase();
       syncBtn();
