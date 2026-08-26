@@ -394,7 +394,15 @@ const SimUI = (() => {
 
   function addLaunchButton() {
     const topbar = U.$('.topbar');
-    if (!topbar || U.$('#btn-simulator')) return;
+    if (!topbar) return;
+    const existing = U.$('#btn-simulator');
+    if (existing) {
+      if (!existing.__simBound) {
+        existing.addEventListener('click', open);
+        existing.__simBound = true;
+      }
+      return;
+    }
     const button = U.el('button', { id: 'btn-simulator', class: 'sim-launch', title: 'Schedule simulator (S)' },
       U.el('span', { class: 'sim-launch-mark' }, '✦'),
       U.el('span', { class: 'sim-launch-label' }, 'Survival'));
