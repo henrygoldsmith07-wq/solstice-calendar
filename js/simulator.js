@@ -34,6 +34,7 @@ const SimUI = (() => {
   const state = {
     modal: null,
     root: null,
+    observer: null,
     selected: 'balanced',
     run: 0,
     controls: { deadline: '', buffer: 18, history: true, context: true },
@@ -360,11 +361,11 @@ const SimUI = (() => {
     state.root.addEventListener('click', event => {
       const card = event.target.closest('[data-sim-scenario]');
       if (card) { state.selected = card.dataset.simScenario; render(); return; }
-      if (event.target.closest('.sim-close')) { state.modal.close(); state.modal = null; state.root = null; return; }
+      if (event.target.closest('.sim-close')) { close(); return; }
       if (event.target.closest('.sim-rerun')) { state.run++; render(); return; }
       if (event.target.closest('.sim-reset')) { reset(); return; }
       if (event.target.closest('.sim-planner')) {
-        state.modal.close(); state.modal = null; state.root = null;
+        close();
         if (globalThis.TaskUI && TaskUI.runPlan) TaskUI.runPlan('week');
         else if (globalThis.UI && UI.toast) UI.toast('Open the Tasks panel to review the current plan.');
       }
@@ -385,15 +386,26 @@ const SimUI = (() => {
     });
   }
 
+  function close() {
+    if (state.modal) state.modal.close();
+    if (state.observer) { state.observer.disconnect(); state.observer = null; }
+    state.modal = null; state.root = null;
+  }
+
   function open() {
     if (!globalThis.UI || !globalThis.U) return;
-    if (state.modal) { state.modal.close(); state.modal = null; state.root = null; return; }
+    if (state.modal && !document.body.contains(state.modal.scrim)) close();
+    if (state.modal) { close(); return; }
     const root = U.el('div', { class: 'simulator-wrap' });
     root.innerHTML = shell();
     const modal = UI.openModal(root);
     modal.modal.classList.add('sim-modal');
     modal.scrim.classList.add('sim-scrim');
     state.modal = modal; state.root = root;
+    state.observer = new MutationObserver(() => {
+      if (state.modal === modal && !document.body.contains(modal.scrim)) close();
+    });
+    state.observer.observe(document.body, { childList: true });
     bind(); render();
     setTimeout(() => $('.sim-close', root)?.focus(), 30);
   }
