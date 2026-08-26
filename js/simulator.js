@@ -236,7 +236,9 @@ const SimUI = (() => {
     const baseBias = useHistory ? history.bias : 0.03;
     const sd = Math.max(0.08, (useHistory && history.actualCount ? history.spread : 0.18) * scenario.volatility);
     const transitions = useContext ? scenario.transition * Math.max(0, model.tasks.length - 1) : 0;
-    const allowance = Math.max(20, model.freeSlack * scenario.slack + model.total * scenario.buffer + model.total * scenario.extra - transitions);
+    const userBuffer = (state.controls.buffer - 18) / 100 * 0.65;
+    const bufferAllowance = Math.max(0, scenario.buffer + userBuffer);
+    const allowance = Math.max(20, model.freeSlack * scenario.slack + model.total * bufferAllowance + model.total * scenario.extra - transitions);
     const iterations = 500;
     const rng = seeded(hash(`${model.deadline}|${scenario.id}|${state.run}|${state.controls.buffer}`));
     let survived = 0, sumActual = 0;
