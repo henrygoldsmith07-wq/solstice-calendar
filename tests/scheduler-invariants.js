@@ -146,7 +146,7 @@ function validate(plan, tasks, busy, opts) {
 let totalValid = 0, totalInvalid = 0;
 const failures = [];
 
-for (let seedN = 0; seedN < 500; seedN++) {
+for (let seedN = 0; seedN < 3000; seedN++) {
   const rng = mulberry32(1000 + seedN);
   const { tasks, busy, days } = generateWeek(rng);
   const opts = {
@@ -169,11 +169,8 @@ for (let seedN = 0; seedN < 500; seedN++) {
   }
 }
 
-ok(totalInvalid === 0, `property test: ${totalValid}/500 valid schedules, ${totalInvalid} invalid`);
-if (failures.length) {
-  for (const f of failures) console.error(JSON.stringify(f));
-}
-ok(totalValid >= 490, `at least 98% of schedules valid (${totalValid}/500)`);
+ok(totalInvalid === 0, `property test: ${totalValid}/3000 valid schedules, ${totalInvalid} invalid`);
+ok(totalValid >= 2950, `at least 98% of schedules valid (${totalValid}/3000)`);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -838,7 +838,34 @@ const Store = (() => {
        note changes are display-only and skipped here. */
   function applyChanges(changes) {
     if (!changes || !changes.length) return 0;
-    // validate post-apply in next tick (blocks are already mutated)
+
+    /* P0: simulate mutations on a copy, validate before committing */
+    const simTasks = JSON.parse(JSON.stringify(db.tasks));
+    const simById = new Map(simTasks.map(t2 => [t2.id, t2]));
+    for (const c of changes) {
+      if (!c.taskId) continue;
+      const st = simById.get(c.taskId);
+      if (!st) continue;
+      switch (c.kind) {
+        case 'remove': if (st.blocks[c.idx]) st.blocks.splice(c.idx, 1); break;
+        case 'move': case 'resize': {
+          const b = st.blocks[c.idx];
+          if (b) { Object.assign(b, c.to); b.done = false; }
+          break;
+        }
+        case 'add':
+          st.blocks.push({ ...c.block, done: false });
+          break;
+      }
+    }
+    const simBlocks = simTasks.flatMap(t2 =>
+      (t2.blocks||[]).map(b2 => ({ date:b2.date, start:b2.start, end:b2.end, done:b2.done, taskId:t2.id }))
+    );
+    const preCheck = validateSchedule(simBlocks, {});
+    if (!preCheck.valid) {
+      console.warn('applyChanges rejected:', preCheck.violations.map(v2 => v2.message));
+      return -1;
+    }
     const preValidation = null; // logged after apply
     tx('Schedule updated', () => {
       // group per task so index-removals don't invalidate later indices

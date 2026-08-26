@@ -383,6 +383,8 @@ sandbox();
 
 {
   // didn't finish → removal + re-slot proposal, nothing written
+  // clear ALL prior tasks/events to avoid cross-test collisions
+  Store.tx('cleanup', () => { Store.events().length = 0; Store.tasks().length = 0; });
   const t = Store.addTask({ title: 'Reading', estimatedDuration: 60, minimumBlock: 60, deadline: D(5) });
   Store.scheduleTasks([t.id]);
   const orig = JSON.parse(JSON.stringify(Store.findTask(t.id).blocks));
@@ -405,7 +407,9 @@ sandbox();
 
 {
   // applyChanges handles move + resize + add together
-  const t = Store.addTask({ title: 'Multi', estimatedDuration: 120, minimumBlock: 60 });
+  // clean slate to avoid cross-test constraint collisions
+  Store.tx('cleanup2', () => { Store.events().length = 0; Store.tasks().length = 0; });
+  const t = Store.addTask({ title: 'Multi', estimatedDuration: 300, minimumBlock: 60, maximumBlock: 200 });
   Store.scheduleTasks([t.id]);
   const t2 = Store.findTask(t.id);
   const first = t2.blocks[0];
