@@ -89,6 +89,7 @@ on secure origins: desktop **notifications** for reminders and PWA install.
 - **Dark mode** (auto via system preference) and a proper light theme
 
 ### Beyond Google Calendar
+- **Schedule simulator** — compare Aggressive, Balanced, and Relaxed plans by their probability of surviving real-world variance. It replays overrun uncertainty, context switching, calendar density, and reported actual durations locally before you commit to a plan.
 - **✦ Calendar assistant** — type a request (Shift+Enter in quick-add, or
   prefix `ai`): *"Move my gym session tomorrow to 6"*, *"Find me 90 minutes
   for physics before Thursday"*, *"Cancel every French revision after my

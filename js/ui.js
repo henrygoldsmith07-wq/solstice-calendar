@@ -749,7 +749,7 @@ const UI = (() => {
 
   const SHORTCUTS = [
     ['N', 'New event'], ['Q', 'Quick add (focus)'], ['/', 'Search'], ['T', 'Go to today'],
-    ['P', 'Plan my day'], ['Shift+P', 'Plan my week'],
+    ['P', 'Plan my day'], ['Shift+P', 'Plan my week'], ['S', 'Schedule simulator'],
     ['D / 1', 'Day view'], ['W / 2', 'Week view'], ['M / 3', 'Month view'], ['Y / 4', 'Year view'], ['A / 5', 'Agenda view'],
     ['← / →', 'Previous / next period'], ['↑ / ↓', 'Back / forward one day'], ['J / K', 'Same as ← / →'],
     ['Ctrl+Z', 'Undo'], ['Ctrl+Shift+Z', 'Redo'], ['+ / −', 'Zoom time grid'],
