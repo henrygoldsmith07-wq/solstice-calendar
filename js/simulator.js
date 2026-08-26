@@ -92,7 +92,9 @@ const SimUI = (() => {
   }
 
   function historySummary() {
-    const outcomes = (globalThis.Store && Store.outcomes) ? (Store.outcomes() || []) : [];
+    let outcomes = [];
+    try { outcomes = (globalThis.Store && Store.outcomes) ? (Store.outcomes() || []) : []; }
+    catch (_) { outcomes = []; }
     const actuals = outcomes.filter(o => Number.isFinite(+o.actualMin) && +o.actualMin > 0 && +o.plannedMin > 0);
     const ratios = actuals.map(o => (+o.actualMin / +o.plannedMin) - 1);
     const bias = ratios.length ? ratios.reduce((a, b) => a + b, 0) / ratios.length : 0;
@@ -161,7 +163,9 @@ const SimUI = (() => {
 
   function buildModel() {
     const today = U.today();
-    const raw = (globalThis.Store && Store.tasks) ? (Store.tasks() || []).filter(t => !t.completed) : [];
+    let raw = [];
+    try { raw = (globalThis.Store && Store.tasks) ? (Store.tasks() || []).filter(t => !t.completed) : []; }
+    catch (_) { raw = []; }
     const demo = raw.length === 0;
     const fallbackDeadline = defaultDeadline(raw, today);
     const deadline = state.controls.deadline || fallbackDeadline;
@@ -177,7 +181,9 @@ const SimUI = (() => {
     }));
     const horizon = Math.max(1, U.diffDays(today, deadline) + 1);
     const days = Array.from({ length: horizon }, (_, i) => U.addDays(today, i));
-    const settings = (globalThis.Store && Store.settings) ? Store.settings() : {};
+    let settings = {};
+    try { settings = (globalThis.Store && Store.settings) ? Store.settings() : {}; }
+    catch (_) { settings = {}; }
     const start = +settings.taskWindowStart || 8 * 60;
     const end = +settings.taskWindowEnd || 21 * 60;
     const dailyCap = +settings.dailyCapMinutes > 0 ? +settings.dailyCapMinutes : 240;
