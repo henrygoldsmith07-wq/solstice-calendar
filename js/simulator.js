@@ -15,13 +15,13 @@ const SimUI = (() => {
     },
     {
       id: 'balanced', label: 'Balanced', short: 'A little room to breathe',
-      color: '#4263eb', buffer: 0.10, slack: 0.76, volatility: 1.00,
-      transition: 8, extra: 0.04
+      color: '#4263eb', buffer: 0.08, slack: 0.60, volatility: 1.00,
+      transition: 8, extra: 0.015
     },
     {
       id: 'relaxed', label: 'Relaxed', short: 'Protect the deadline',
-      color: '#2f9e44', buffer: 0.18, slack: 0.95, volatility: 0.82,
-      transition: 5, extra: 0.08
+      color: '#2f9e44', buffer: 0.14, slack: 0.80, volatility: 0.82,
+      transition: 5, extra: 0.05
     }
   ];
 
@@ -37,6 +37,7 @@ const SimUI = (() => {
     observer: null,
     selected: 'balanced',
     run: 0,
+    recoveryImpact: 60,
     controls: { deadline: '', buffer: 18, history: true, context: true },
     model: null,
     results: null
@@ -315,6 +316,42 @@ const SimUI = (() => {
     return `<div class="sim-task-row"><span class="sim-task-status ${tone}"></span><div class="sim-task-name"><strong>${esc(task.title)}</strong><span>${esc(task.project || 'Personal')} · ${fmtDur(task.estimate)} planned</span></div><div class="sim-task-p90"><strong>${fmtDur(task.p50)}</strong><span>typical</span></div><div class="sim-task-p90"><strong>${fmtDur(task.p90)}</strong><span>p90</span></div><div class="sim-task-confidence ${tone}">${fmtPct(task.p)}<span>${esc(task.note)}</span></div></div>`;
   }
 
+  function recoveryPlan(result, impact) {
+    const model = result.model;
+    const slack = Math.max(0, result.safeTime);
+    const deficit = Math.max(0, impact - slack);
+    const status = deficit <= 0 ? 'absorbed' : deficit <= Math.max(30, model.total * 0.1) ? 'small' : 'danger';
+    const candidates = [...result.tasks].sort((a, b) => a.p - b.p || b.estimate - a.estimate);
+    const actions = [];
+    if (!deficit) {
+      actions.push({ icon: '✓', text: `Use ${fmtDur(impact)} of protected slack — no re-plan needed.` });
+    } else {
+      let remaining = deficit;
+      const target = candidates[0];
+      if (target) {
+        const move = Math.min(remaining, Math.max(25, Math.round(target.estimate * 0.25 / 5) * 5));
+        const moveDate = model.days[Math.max(0, model.days.length - 2)] || model.deadline;
+        actions.push({ icon: '↗', text: `Protect ${fmtDur(move)} by moving part of “${target.title}” to ${fmtDate(moveDate)}.` });
+        remaining -= move;
+      }
+      if (remaining > 0) actions.push({ icon: '＋', text: `Keep ${fmtDur(remaining)} unbooked before ${fmtDate(model.deadline)} as a recovery pocket.` });
+    }
+    const title = status === 'absorbed' ? 'Still on track' : status === 'small' ? 'One small move' : 'Deadline at risk';
+    const body = status === 'absorbed'
+      ? `This ${fmtDur(impact)} disruption fits inside the selected lens’s protected slack.`
+      : status === 'small'
+        ? `A ${fmtDur(deficit)} correction keeps the deadline inside the selected lens.`
+        : `You need ${fmtDur(deficit)} more room to keep this deadline; trim scope or extend it.`;
+    return { status, deficit, title, body, actions };
+  }
+
+  function recoveryMarkup(result) {
+    const impact = state.recoveryImpact;
+    const plan = recoveryPlan(result, impact);
+    const label = impact === 30 ? 'Meeting runs +30m' : impact === 180 ? 'Lose half a day' : 'Miss a 1h block';
+    return `<section class="sim-card sim-recovery-card"><div class="sim-card-head"><div><span class="sim-section-label">Recovery mode</span><h3>What if today goes sideways?</h3><p class="sim-card-copy">Test a disruption and get the smallest recovery move that protects the deadline.</p></div><span class="sim-card-note">read-only</span></div><div class="sim-recovery-pills" role="group" aria-label="Choose a disruption"><button type="button" class="sim-recovery-pill${impact === 60 ? ' active' : ''}" data-recovery-impact="60">Miss a 1h block</button><button type="button" class="sim-recovery-pill${impact === 30 ? ' active' : ''}" data-recovery-impact="30">Meeting runs +30m</button><button type="button" class="sim-recovery-pill${impact === 180 ? ' active' : ''}" data-recovery-impact="180">Lose half a day</button></div><div class="sim-recovery-output ${plan.status}"><div class="sim-recovery-status"><span class="sim-recovery-icon">${plan.status === 'absorbed' ? '✓' : plan.status === 'small' ? '↗' : '!'}</span><div><strong>${esc(plan.title)}</strong><p>${esc(plan.body)}</p></div><span class="sim-recovery-impact">${esc(label)}</span></div><div class="sim-recovery-track"><span style="width:${clamp(Math.round(Math.min(impact, result.safeTime) / Math.max(1, impact) * 100), 5, 100)}%"></span></div><div class="sim-recovery-actions">${plan.actions.map(a => `<div><span>${a.icon}</span><p>${esc(a.text)}</p></div>`).join('')}</div></div></section>`;
+  }
+
   function resultMarkup(result) {
     const model = result.model;
     const historyPct = clamp(Math.round(Math.abs(model.history.bias) * 100), 8, 94);
@@ -328,7 +365,7 @@ const SimUI = (() => {
       <div class="sim-hero-score" style="--score:${result.probability}%;--score-color:${result.color}"><div class="sim-score-ring"><div><strong>${fmtPct(result.probability)}</strong><span>survival</span></div></div><span>${result.probability >= 90 ? 'Looks resilient' : result.probability >= 76 ? 'Worth protecting' : 'Needs more room'}</span></div>
       <div class="sim-metrics"><div><span>Typical finish</span><strong>${fmtDur(result.p50)}</strong><small>of ${fmtDur(model.total)} planned</small></div><div><span>Safe time left</span><strong>${fmtDur(result.safeTime)}</strong><small>after likely overruns</small></div><div><span>Deadline</span><strong>${fmtDate(model.deadline)}</strong><small>${result.probability >= 90 ? 'low' : result.probability >= 76 ? 'medium' : 'high'} risk</small></div></div>
       <div class="sim-grid"><section class="sim-card sim-curve-card"><div class="sim-card-head"><div><span class="sim-section-label">Finish distribution</span><h3>Where the week lands</h3></div><span class="sim-card-note">p50 → p90</span></div><div class="sim-curve" aria-label="Finish distribution"><div class="sim-curve-y"><span>more likely</span><span>less likely</span></div><div class="sim-bars">${result.bins.map(b => `<div class="sim-bar-col"><div class="sim-bar" style="height:${Math.max(12, Math.round(b.count / result.maxBin * 100))}%;background:${result.color}"></div><span>${esc(b.label)}</span></div>`).join('')}</div></div></section><section class="sim-card sim-drivers"><div class="sim-card-head"><div><span class="sim-section-label">What moves the odds</span><h3>Risk drivers</h3></div><span class="sim-card-note">local model</span></div>${driverRow('Task variance', historyValue, model.history.actualCount && state.controls.history && model.history.bias > 0.08 ? 'warn' : 'neutral', historyNote)}${driverRow('Calendar density', `${densityPct}%`, densityPct > 65 ? 'warn' : 'neutral', `${fmtDur(Math.max(0, model.capacity - model.total))} open around the plan`)}${driverRow('Context switching', `${contextPct}%`, contextPct > 20 ? 'warn' : 'neutral', state.controls.context ? `${fmtDur(result.transitions)} transition drag included` : 'Ignored for this run')}${driverRow('Protected buffer', `${bufferPct}%`, 'good', `${fmtDur(result.allowance)} can absorb variance before the deadline`)}</section></div>
-      <section class="sim-card sim-tasks"><div class="sim-card-head"><div><span class="sim-section-label">Task-by-task readout</span><h3>Which work is most fragile?</h3></div><span class="sim-card-note">${model.tasks.length} tasks · ${fmtDur(model.total)}</span></div><div class="sim-task-head"><span>Task</span><span>Typical</span><span>p90</span><span>Survival</span></div>${result.tasks.map(taskRow).join('')}</section>`;
+      <section class="sim-card sim-tasks"><div class="sim-card-head"><div><span class="sim-section-label">Task-by-task readout</span><h3>Which work is most fragile?</h3></div><span class="sim-card-note">${model.tasks.length} tasks · ${fmtDur(model.total)}</span></div><div class="sim-task-head"><span>Task</span><span>Typical</span><span>p90</span><span>Survival</span></div>${result.tasks.map(taskRow).join('')}</section>${recoveryMarkup(result)}`;
   }
 
   function shell() {
@@ -357,6 +394,7 @@ const SimUI = (() => {
   function reset() {
     state.controls = { deadline: '', buffer: 18, history: true, context: true };
     state.selected = 'balanced';
+    state.recoveryImpact = 60;
     state.run++;
     render();
   }
@@ -365,6 +403,8 @@ const SimUI = (() => {
     state.root.addEventListener('click', event => {
       const card = event.target.closest('[data-sim-scenario]');
       if (card) { state.selected = card.dataset.simScenario; render(); return; }
+      const disruption = event.target.closest('[data-recovery-impact]');
+      if (disruption) { state.recoveryImpact = +disruption.dataset.recoveryImpact || 60; render(); return; }
       if (event.target.closest('.sim-close')) { close(); return; }
       if (event.target.closest('.sim-rerun')) { state.run++; render(); return; }
       if (event.target.closest('.sim-reset')) { reset(); return; }
