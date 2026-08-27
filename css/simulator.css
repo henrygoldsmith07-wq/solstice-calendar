@@ -120,6 +120,32 @@
 .sim-foot-actions { display: flex; align-items: flex-end; gap: 8px; flex: none; }
 .sim-foot-actions .btn { white-space: nowrap; font-size: 11px; }
 
+.sim-card-copy { margin-top: 4px; color: var(--text-faint); font-size: 11px; }
+.sim-recovery-card { margin-top: 12px; overflow: hidden; }
+.sim-recovery-pills { display: flex; flex-wrap: wrap; gap: 7px; padding: 15px 16px 12px; }
+.sim-recovery-pill { padding: 7px 10px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-dim); background: var(--surface); font-size: 10.5px; font-weight: 700; transition: border-color .15s ease, color .15s ease, background .15s ease; }
+.sim-recovery-pill:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--text); }
+.sim-recovery-pill.active { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.sim-recovery-output { margin: 0 16px 16px; padding: 13px 14px 12px; border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border)); border-radius: 11px; background: color-mix(in srgb, var(--accent) 5%, var(--surface)); }
+.sim-recovery-output.absorbed { border-color: color-mix(in srgb, var(--ok) 30%, var(--border)); background: color-mix(in srgb, var(--ok) 5%, var(--surface)); }
+.sim-recovery-output.danger { border-color: color-mix(in srgb, var(--danger) 30%, var(--border)); background: color-mix(in srgb, var(--danger) 5%, var(--surface)); }
+.sim-recovery-status { display: flex; align-items: flex-start; gap: 9px; }
+.sim-recovery-icon { display: grid; flex: none; width: 25px; height: 25px; place-items: center; border-radius: 50%; color: var(--accent); background: var(--accent-soft); font-size: 14px; font-weight: 800; }
+.sim-recovery-output.absorbed .sim-recovery-icon { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.sim-recovery-output.danger .sim-recovery-icon { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.sim-recovery-status strong { display: block; font-size: 12px; }
+.sim-recovery-status p { margin-top: 2px; color: var(--text-dim); font-size: 10.5px; line-height: 1.4; }
+.sim-recovery-impact { margin-left: auto; padding: 4px 7px; border-radius: 999px; color: var(--text-faint); background: var(--surface); font-size: 9px; white-space: nowrap; }
+.sim-recovery-track { height: 5px; margin-top: 12px; overflow: hidden; border-radius: 99px; background: var(--surface-3); }
+.sim-recovery-track span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .25s ease; }
+.sim-recovery-output.absorbed .sim-recovery-track span { background: var(--ok); }
+.sim-recovery-output.danger .sim-recovery-track span { background: var(--danger); }
+.sim-recovery-actions { display: grid; gap: 6px; margin-top: 11px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent); }
+.sim-recovery-actions > div { display: flex; align-items: flex-start; gap: 7px; }
+.sim-recovery-actions > div > span { flex: none; width: 15px; color: var(--accent); font-size: 13px; line-height: 1.2; text-align: center; }
+.sim-recovery-output.absorbed .sim-recovery-actions > div > span { color: var(--ok); }
+.sim-recovery-actions p { color: var(--text-dim); font-size: 10.5px; line-height: 1.35; }
+
 @media (max-width: 900px) {
   .sim-layout { grid-template-columns: 1fr; max-height: calc(100vh - 260px); }
   .sim-side { border-right: 0; border-bottom: 1px solid var(--border-weak); padding: 17px 20px; }
@@ -142,6 +168,7 @@
   .sim-scenario-sub { display: inline; }
   .sim-scenario-meta { margin-top: 7px; }
   .sim-grid { grid-template-columns: 1fr; }
+  .sim-recovery-impact { display: none; }
   .sim-metrics { grid-template-columns: 1fr; }
   .sim-task-head { display: none; }
   .sim-task-row { grid-template-columns: minmax(0, 1fr) 56px 70px; gap: 7px; }

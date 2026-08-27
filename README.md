@@ -90,6 +90,7 @@ on secure origins: desktop **notifications** for reminders and PWA install.
 
 ### Beyond Google Calendar
 - **Schedule simulator** — compare Aggressive, Balanced, and Relaxed plans by their probability of surviving real-world variance. It replays overrun uncertainty, context switching, calendar density, and reported actual durations locally before you commit to a plan.
+- **Recovery mode** — test a missed block, a meeting overrun, or half a lost day and get the smallest suggested move that protects the deadline. Suggestions are review-only until you choose to re-plan.
 - **✦ Calendar assistant** — type a request (Shift+Enter in quick-add, or
   prefix `ai`): *"Move my gym session tomorrow to 6"*, *"Find me 90 minutes
   for physics before Thursday"*, *"Cancel every French revision after my
