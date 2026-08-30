@@ -38,7 +38,7 @@ const dom = new JSDOM(html, {
 const window = dom.window, document = window.document;
 for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js',
                  'idb.js', 'store.js', 'nlp.js', 'ai.js', 'subscriptions.js',
-                 'ics.js', 'views.js', 'ui.js', 'ui-tasks.js', 'reminders.js',
+                 'ics.js', 'pressure.js', 'views.js', 'ui.js', 'ui-tasks.js', 'reminders.js',
                  'assistant.js', 'app.js']) {
   window.eval(fs.readFileSync(path.join(ROOT, 'js', f), 'utf8'));
 }
@@ -91,7 +91,10 @@ const fire = (el, type, opts = {}) => {
     'mobile chrome present (hidden on desktop via CSS)');
   ok($$('#cal-list .cal-row').length >= 4, 'calendar list rendered');
   ok($$('#upcoming button').length > 0, 'up-next list rendered');
-  ok(/August|September/.test($('#view-title').textContent), 'title shows month');
+  // The title abbreviates when a week straddles two months ("Aug 30 - Sep 5,
+  // 2026"), so accept both forms -- the long-name-only assertion failed in
+  // every boundary week.
+  ok(/Aug(ust)?|Sep(tember)?/.test($('#view-title').textContent), 'title shows month');
 
   /* ---------- B. view switching ---------- */
   $$('#view-switch button').find(b => b.textContent === 'Month').click();

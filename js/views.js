@@ -175,6 +175,11 @@ const Views = (() => {
         __orig: { date: o.date, start: o.start } } : o;
     });
 
+    // Day pressure: how committed each visible day actually is. Computed
+    // from the display-zone occurrences, so travel mode shifts it too.
+    const pressureFor = new Map();
+    for (const d of days) pressureFor.set(d, Pressure.forDay(d, dispTimed));
+
     const wrap = U.el('div', { class: 'grid-view', style: `--nd:${nd}` });
     wrap.style.setProperty('--hour-h', hourH() + 'px');
 
@@ -182,13 +187,26 @@ const Views = (() => {
     const heads = U.el('div', { class: 'gv-day-heads' });
     for (const d of days) {
       const dt = U.fromYMD(d);
+      const pressure = pressureFor.get(d);
+      const note = Pressure.summarize(pressure);
+      const parts = [
+        U.el('div', { class: 'dow' }, U.DOWS_S[dt.getDay()]),
+        U.el('div', { class: 'dom' }, String(dt.getDate()))
+      ];
+      // Only a day with something to say gets a dot: a clear day stays clean.
+      if (note) {
+        parts.push(U.el('span', {
+          class: 'gv-pressure ' + pressure.level,
+          title: note,
+          'aria-label': U.fmtDayLong(d) + ': ' + note,
+          role: 'img'
+        }));
+      }
       heads.append(U.el('div', {
         class: 'gv-day-head' + (d === U.today() ? ' today' : ''),
-        title: U.fmtDayLong(d),
+        title: note ? U.fmtDayLong(d) + ' — ' + note : U.fmtDayLong(d),
         onclick: () => { S.anchor = d; setView('day'); }
-      },
-        U.el('div', { class: 'dow' }, U.DOWS_S[dt.getDay()]),
-        U.el('div', { class: 'dom' }, String(dt.getDate()))));
+      }, ...parts));
     }
     wrap.append(U.el('div', { class: 'gv-head' }, U.el('div', { class: 'gv-gutter-head' }), heads));
 

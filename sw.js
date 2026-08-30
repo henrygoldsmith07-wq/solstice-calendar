@@ -2,11 +2,11 @@
    Deployed copies keep working with no connection; local development
    (localhost / file://) never registers it. */
 'use strict';
-const CACHE = 'solstice-v11';
+const CACHE = 'solstice-v12';
 const SHELL = [
   './', './index.html', './css/styles.css', './manifest.webmanifest', './icon.svg',
   './js/util.js', './js/tz.js', './js/recurrence.js', './js/scheduler.js', './js/analytics.js', './js/idb.js', './js/store.js', './js/nlp.js', './js/ai.js', './js/subscriptions.js', './js/ics.js',
-  './js/views.js', './js/ui.js', './js/ui-tasks.js', './js/reminders.js', './js/assistant.js', './js/app.js'
+  './js/pressure.js', './js/views.js', './js/ui.js', './js/ui-tasks.js', './js/reminders.js', './js/assistant.js', './js/app.js'
 ];
 
 self.addEventListener('install', e => {

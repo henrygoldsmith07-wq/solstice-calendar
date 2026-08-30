@@ -16,7 +16,7 @@ module.exports = [
         Scheduler: 'readonly', Analytics: 'readonly', Subs: 'readonly',
         Assistant: 'readonly', TaskUI: 'readonly', UI: 'readonly', Views: 'readonly',
         ICS: 'readonly', NLP: 'readonly', AI: 'readonly', Reminders: 'readonly',
-        IDB: 'readonly'
+        IDB: 'readonly', Pressure: 'readonly'
       })
     },
     rules: {
