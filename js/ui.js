@@ -722,6 +722,93 @@ const UI = (() => {
     const subBtn = U.el('button', { class: 'btn' }, 'Manage…');
     subBtn.addEventListener('click', () => openSubManager());
 
+    /* Account & sync — hidden entirely where no deployment configures accounts,
+       so the local-first, no-account experience is untouched. Sync carries the
+       same backup shape Export/Import uses, so there is one restore path. */
+    const accountWrap = U.el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end' });
+    const accountRow = row('Account & sync', accountWrap, 'Optional — Solstice works fully offline without one');
+    accountRow.style.display = 'none';
+    let accountState = { available: false, user: null };
+    let accountRemoteAt = null;
+
+    const accountBtn = (label, onClick) => {
+      const b = U.el('button', { class: 'btn' }, label);
+      b.addEventListener('click', onClick);
+      return b;
+    };
+
+    const saveToAccount = async (force) => {
+      const result = await Account.push(Store.getData(), accountRemoteAt, force);
+      if (result.status === 'ok') { accountRemoteAt = result.updatedAt; renderAccount(); toast('Saved to your account'); return; }
+      if (result.status === 'conflict') {
+        // Never overwrite a copy this device has not seen without asking.
+        const when = result.remoteUpdatedAt ? new Date(result.remoteUpdatedAt).toLocaleString() : 'unknown';
+        confirmModal({
+          title: 'Another device saved more recently',
+          body: `This account was last saved at ${when}. Overwrite it with this device's calendar?`,
+          confirmLabel: 'Overwrite', danger: true,
+          onConfirm: () => { void saveToAccount(true); }
+        });
+        return;
+      }
+      toast(result.message || 'Sync failed');
+    };
+
+    const restoreFromAccount = async () => {
+      const result = await Account.pull();
+      if (result.status === 'empty') { toast('Nothing saved to this account yet'); return; }
+      if (result.status !== 'ok') { toast(result.message || 'Sync failed'); return; }
+      confirmModal({
+        title: 'Restore from account',
+        body: `Replace current data with your account's copy (${result.data.events.length} events)?`,
+        confirmLabel: 'Restore', danger: true,
+        onConfirm: () => {
+          Store.replaceData(result.data);
+          globalThis.App.applyTheme();
+          accountRemoteAt = result.updatedAt;
+          renderAccount();
+          toast('Restored from your account', { label: 'Undo', onClick: () => Store.undo() });
+        }
+      });
+    };
+
+    function renderAccount() {
+      accountRow.style.display = accountState.available ? '' : 'none';
+      if (!accountState.available) return;
+      accountWrap.textContent = '';
+      if (!accountState.user) {
+        accountWrap.append(accountBtn('Sign in with Google', () => Account.startGoogleSignIn()));
+        return;
+      }
+      accountWrap.append(
+        U.el('span', { class: 'set-sub' }, accountState.user.email
+          + (accountRemoteAt ? ' · saved ' + new Date(accountRemoteAt).toLocaleDateString() : ' · not saved yet')),
+        accountBtn('Save', () => { void saveToAccount(false); }),
+        accountBtn('Restore', () => { void restoreFromAccount(); }),
+        accountBtn('Sign out', async () => {
+          await Account.signOut();
+          accountState = { available: true, user: null };
+          accountRemoteAt = null;
+          renderAccount();
+          toast('Signed out — your calendar stays on this device');
+        }),
+        accountBtn('Delete copy', () => confirmModal({
+          title: 'Delete the copy in your account',
+          body: 'This device keeps its calendar. Remove the stored copy?',
+          confirmLabel: 'Delete', danger: true,
+          onConfirm: async () => { await Account.deleteRemote(); accountRemoteAt = null; renderAccount(); toast('Removed from your account'); }
+        }))
+      );
+    }
+
+    void (async () => {
+      const outcome = Account.consumeSignInOutcome();
+      accountState = await Account.fetchAccount();
+      if (accountState.user) accountRemoteAt = await Account.remoteUpdatedAt().catch(() => null);
+      renderAccount();
+      if (outcome) toast(outcome);
+    })();
+
     const body = U.el('div', { class: 'modal-body' },
       row('Theme', themeSel),
       row('Week starts on', weekSel),
@@ -736,6 +823,7 @@ const UI = (() => {
       row('Display timezone', tzDisplaySel, 'Travel mode: show events in this zone'),
       row('Secondary axis', tzSecSel, 'Week/Day second time column'),
       row('Subscriptions', subBtn, 'Read-only .ics feeds — refresh on interval'),
+      accountRow,
       actions);
 
     const content = U.el('div', null,

@@ -17,3 +17,5 @@ declare const AI: any;
 declare const Reminders: any;
 declare const IDB: any;
 declare const Store: any;
+/** js/account.js — optional Google account and sync. */
+declare const Account: any;

@@ -16,13 +16,28 @@ module.exports = [
         Scheduler: 'readonly', Analytics: 'readonly', Subs: 'readonly',
         Assistant: 'readonly', TaskUI: 'readonly', UI: 'readonly', Views: 'readonly',
         ICS: 'readonly', NLP: 'readonly', AI: 'readonly', Reminders: 'readonly',
-        IDB: 'readonly'
+        IDB: 'readonly', Account: 'readonly'
       })
     },
     rules: {
       'no-unused-vars': ['error', { args: 'none', caughtErrors: 'none' }],
       'no-empty': ['error', { allowEmptyCatch: true }],
       'no-undef': 'off' // classic scripts share globals; tsc --checkJs handles this
+    }
+  },
+  {
+    // Serverless API routes: Node-only ES modules, so they need Node globals
+    // rather than the browser set the classic scripts above use. Linted like
+    // everything else rather than left as an unchecked corner of the repo.
+    files: ['api/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: 'module',
+      globals: Object.assign({}, globals.node)
+    },
+    rules: {
+      'no-unused-vars': ['error', { args: 'none', caughtErrors: 'none' }],
+      'no-empty': ['error', { allowEmptyCatch: true }]
     }
   }
 ];
