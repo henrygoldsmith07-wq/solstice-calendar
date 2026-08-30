@@ -91,7 +91,20 @@ const fire = (el, type, opts = {}) => {
     'mobile chrome present (hidden on desktop via CSS)');
   ok($$('#cal-list .cal-row').length >= 4, 'calendar list rendered');
   ok($$('#upcoming button').length > 0, 'up-next list rendered');
-  ok(/August|September/.test($('#view-title').textContent), 'title shows month');
+  // The week title comes from U.fmtRange, which uses the FULL month name when
+  // the week sits inside one month ("August 24 - 30, 2026") and ABBREVIATED
+  // names when it straddles two ("Aug 30 - Sep 5, 2026"). Hard-coding a month
+  // made this pass ~40 weeks a year and fail the other ~12, whenever the
+  // current week crossed a boundary. Derive it from the week actually shown.
+  {
+    const wf = U.startOfWeek(U.today(), Store.settings().weekStart);
+    const we = U.addDays(wf, 6);
+    const monthsOf = ymd => { const m = U.fromYMD(ymd).getMonth(); return [U.MONTHS[m], U.MONTHS_S[m]]; };
+    const accepted = [...monthsOf(wf), ...monthsOf(we)];
+    const title = $('#view-title').textContent;
+    ok(accepted.some(name => title.includes(name)),
+      `title shows month (got ${JSON.stringify(title)}, expected one of ${accepted.join('/')})`);
+  }
 
   /* ---------- B. view switching ---------- */
   $$('#view-switch button').find(b => b.textContent === 'Month').click();
