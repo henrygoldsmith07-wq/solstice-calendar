@@ -12,7 +12,8 @@
  * Object stores
  *   events(id) · tasks(id) · calendars(id) · settings(key)
  *   reminders(id) · scheduleBlocks([taskId,i]) · syncState(key)
- *   history(seq, autoIncrement) · subscriptions(id)
+ *   history(seq, autoIncrement) · subscriptions(id) · analytics(id)
+ *   predictions(id)
  *
  * Version ladder (real migrations, each step idempotent):
  *   v1 → v2  legacy localStorage import: solstice.v1 blob split into
@@ -27,12 +28,15 @@
  *   v4 → v5  subscriptions store for read-only ICS URL feeds.
  *   v5 → v6  analytics store: per-task planning outcomes feeding
  *            scheduler calibration (estimates, hours, chunk lengths).
+ *   v6 → v7  predictions store: the backtest ledger — predicted
+ *            robustness/duration vs settled actual outcomes, used to
+ *            calibrate a true probability once enough history exists.
  * Fresh databases run every step sequentially on empty stores.
  * ------------------------------------------------------------------ */
 const IDB = (() => {
 
   const NAME = 'solstice';
-  const VERSION = 6;
+  const VERSION = 7;
   const LS_FALLBACK = 'solstice.idb';
   const LEGACY_BLOB = 'solstice.v1';
   const LEGACY_FIRED = 'solstice.fired';
@@ -106,6 +110,9 @@ const IDB = (() => {
       db.createObjectStore('subscriptions', { keyPath: 'id' });
     if (!db.objectStoreNames.contains('analytics'))
       db.createObjectStore('analytics', { keyPath: 'id' });
+    // v6 → v7 : predictions store — the backtest ledger (predicted vs actual)
+    if (!db.objectStoreNames.contains('predictions'))
+      db.createObjectStore('predictions', { keyPath: 'id' });
     tx.objectStore('settings').put({ key: 'meta', value: { schemaVersion: VERSION } });
   }
 

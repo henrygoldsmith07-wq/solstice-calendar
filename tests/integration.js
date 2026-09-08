@@ -36,10 +36,10 @@ const dom = new JSDOM(html, {
 });
 
 const window = dom.window, document = window.document;
-for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js',
-                 'idb.js', 'store.js', 'nlp.js', 'ai.js', 'subscriptions.js',
+for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
+                 'idb.js', 'store.js', 'ledger.js', 'recovery.js', 'nlp.js', 'ai.js', 'subscriptions.js',
                  'ics.js', 'views.js', 'ui.js', 'ui-tasks.js', 'reminders.js',
-                 'assistant.js', 'app.js']) {
+                 'assistant.js', 'today.js', 'app.js']) {
   window.eval(fs.readFileSync(path.join(ROOT, 'js', f), 'utf8'));
 }
 
@@ -216,6 +216,32 @@ const fire = (el, type, opts = {}) => {
   const ics = ICS.exportString('test');
   ok(ics.startsWith('BEGIN:VCALENDAR'), 'ics export header');
   ok(ics.split('\r\n').every(l => l.length <= 75), 'ics folding');
+
+  /* ---------- J. Today execution surface + Start ---------- */
+  const U2 = window.U, Store2 = window.Store;
+  ok($('#btn-simulator .sim-launch-label') && $('#btn-simulator .sim-launch-label').textContent.trim() === 'Robustness',
+    'simulator launch button relabelled to Robustness');
+  const tmrw = U2.addDays(U2.today(), 1);
+  const dtask = Store2.addTask({ title: 'Study session', project: 'Study', estimatedDuration: 60, minimumBlock: 60, deadline: U2.addDays(U2.today(), 3) });
+  Store2.scheduleTasks([dtask.id]);
+  const b0 = Store2.findTask(dtask.id).blocks[0];
+  Store2.applyChanges([{ kind: 'move', taskId: dtask.id, idx: 0,
+    from: { date: b0.date, start: b0.start, end: b0.end }, to: { date: tmrw, start: 540, end: 600 } }]);
+  window.Views.setView('today'); window.Views.render();
+  await sleep(30);
+  ok(!!$('.today'), 'Today surface rendered');
+  const scoreTxt = $('.today-robust .tr-score b') ? +$('.today-robust .tr-score b').textContent : NaN;
+  ok(scoreTxt >= 0 && scoreTxt <= 100, 'Today shows a 0-100 robustness score');
+  ok(/not a probability|On-time success/i.test($('.today-robust .tr-meta').textContent),
+    'Today frames the number honestly (index vs calibrated probability)');
+  ok($('.today-next .tn-title') && $('.today-next .tn-title').textContent === 'Study session',
+    'Today surfaces the next task');
+  ok(!!$('.today-next .tn-start'), 'Today offers a Start action');
+  $('.today-next .tn-start').click(); await sleep(20);
+  ok(Store2.findTask(dtask.id).blocks[0].active === true, 'Start begins a measured session');
+  // existing calendar views preserved
+  window.Views.setView('week'); window.Views.render();
+  ok($$('#view .evt').length >= 0 && !!$('.gv-cols'), 'week calendar view still renders after Today');
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

@@ -1288,7 +1288,7 @@ const UI = (() => {
 
   function initMobileChrome() {
     const on = (id, fn) => { const el = U.$(id); if (el) el.addEventListener('click', fn); };
-    on('#m-nav-today', () => { Views.setView('mday'); Views.goToday(); });
+    on('#m-nav-today', () => { Views.openToday(); });
     on('#m-nav-cal', () => Views.setView('week'));
     on('#m-nav-ai', () => {
       document.body.classList.remove('search-open');

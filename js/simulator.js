@@ -40,17 +40,17 @@ const SimUI = (() => {
     recoveryImpact: 60,
     controls: { deadline: '', buffer: 18, history: true, context: true },
     model: null,
-    results: null
+    results: null,
+    calib: null
   };
 
   const $ = (selector, root = document) => root.querySelector(selector);
-  const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
   const esc = value => (globalThis.U && U.escapeHtml)
     ? U.escapeHtml(String(value ?? ''))
     : String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
 
-  function fmtDur(minutes) {
+  const fmtDur = minutes => {
     const m = Math.max(0, Math.round(minutes || 0));
     if (m < 60) return `${m}m`;
     const h = Math.floor(m / 60), r = m % 60;
@@ -58,6 +58,17 @@ const SimUI = (() => {
   }
 
   function fmtPct(value) { return `${Math.round(clamp(value, 0, 100))}%`; }
+  const fmtScore = value => `${Math.round(clamp(value, 0, 100))}`;
+
+  /* a *true* probability only exists once the backtest has enough data */
+  function probFor(robustness) {
+    const c = state.calib;
+    if (c && c.ready && typeof c.probabilityFor === 'function') {
+      const p = c.probabilityFor(robustness);
+      return p == null ? null : p;
+    }
+    return null;
+  }
 
   function fmtDate(ymd) {
     if (!ymd || !globalThis.U) return ymd || '—';
@@ -266,6 +277,11 @@ const SimUI = (() => {
     const z = (allowance - (expected - model.total)) / Math.max(1, (p90 - p50) / 1.28);
     const rawProbability = survived / iterations;
     const probability = clamp(Math.round((rawProbability * 0.72 + softCdf(z) * 0.28) * 100), 34, 99);
+    /* The headline number is now a 0–100 *robustness index*, NOT a
+       probability. The Monte Carlo below produces a comparable figure that
+       we expose as robustness; a true calibrated probability is only shown
+       once enough settled predictions exist (see Ledger.calibration). */
+    const robustness = probability;
     const expectedOverrun = Math.max(0, expected - model.total);
     const safeTime = Math.max(0, model.freeSlack - expectedOverrun - transitions);
     const taskResults = model.tasks.map(task => {
@@ -291,7 +307,7 @@ const SimUI = (() => {
     ].map(bin => ({ ...bin, count: deltas.filter(bin.test).length }));
     const maxBin = Math.max(1, ...bins.map(b => b.count));
     return {
-      ...scenario, probability, rawProbability, allowance, expected, expectedOverrun,
+      ...scenario, probability, rawProbability, robustness, allowance, expected, expectedOverrun,
       p50, p90, safeTime: Math.round(safeTime / 5) * 5, transitions,
       tasks: taskResults, bins, maxBin, iterations, model
     };
@@ -299,11 +315,13 @@ const SimUI = (() => {
 
   function scenarioCard(result) {
     const selected = result.id === state.selected;
+    const r = result.robustness;
+    const band = r >= 90 ? 'low' : r >= 76 ? 'med' : 'high';
     return `<button class="sim-scenario${selected ? ' selected' : ''}" data-sim-scenario="${result.id}" role="tab" aria-selected="${selected}">
       <span class="sim-scenario-top"><span class="sim-dot" style="--dot:${result.color}"></span><span>${esc(result.label)}</span><span class="sim-arrow">›</span></span>
-      <strong>${fmtPct(result.probability)}</strong>
+      <strong>${fmtScore(r)}<span class="sim-of">/100</span></strong>
       <span class="sim-scenario-sub">${esc(result.short)}</span>
-      <span class="sim-scenario-meta"><span class="sim-risk ${result.probability >= 90 ? 'low' : result.probability >= 76 ? 'med' : 'high'}">${result.probability >= 90 ? 'Low risk' : result.probability >= 76 ? 'Medium risk' : 'High risk'}</span><span>${fmtDur(result.safeTime)} slack</span></span>
+      <span class="sim-scenario-meta"><span class="sim-risk ${band}">${r >= 90 ? 'Resilient' : r >= 76 ? 'Fair' : 'Fragile'}</span><span>${fmtDur(result.safeTime)} slack</span></span>
     </button>`;
   }
 
@@ -313,7 +331,7 @@ const SimUI = (() => {
 
   function taskRow(task) {
     const tone = task.risk === 'Low' ? 'low' : task.risk === 'Medium' ? 'med' : 'high';
-    return `<div class="sim-task-row"><span class="sim-task-status ${tone}"></span><div class="sim-task-name"><strong>${esc(task.title)}</strong><span>${esc(task.project || 'Personal')} · ${fmtDur(task.estimate)} planned</span></div><div class="sim-task-p90"><strong>${fmtDur(task.p50)}</strong><span>typical</span></div><div class="sim-task-p90"><strong>${fmtDur(task.p90)}</strong><span>p90</span></div><div class="sim-task-confidence ${tone}">${fmtPct(task.p)}<span>${esc(task.note)}</span></div></div>`;
+    return `<div class="sim-task-row"><span class="sim-task-status ${tone}"></span><div class="sim-task-name"><strong>${esc(task.title)}</strong><span>${esc(task.project || 'Personal')} · ${fmtDur(task.estimate)} planned</span></div><div class="sim-task-p90"><strong>${fmtDur(task.p50)}</strong><span>typical</span></div><div class="sim-task-p90"><strong>${fmtDur(task.p90)}</strong><span>p90</span></div><div class="sim-task-confidence ${tone}">${fmtScore(task.p)}<span>${esc(task.note)}</span></div></div>`;
   }
 
   function recoveryPlan(result, impact) {
@@ -361,19 +379,29 @@ const SimUI = (() => {
     const historyValue = state.controls.history ? (model.history.actualCount ? `${historyPct}%` : '18%') : 'Off';
     const historyNote = state.controls.history ? model.history.insight : 'Reported overruns are ignored for this run';
     const finishLabel = model.latest ? `${fmtDate(model.latest.date)} · ${U.fmtTimeShort(model.latest.min)}` : `by ${fmtDate(model.deadline)}`;
-    return `<div class="sim-hero-copy"><div class="sim-eyebrow"><span class="sim-live-dot"></span> ${result.iterations} possible weeks replayed</div><h2>${esc(result.label)} has a <span style="color:${result.color}">${fmtPct(result.probability)}</span> chance of surviving</h2><p>${model.demo ? 'Using a small example workload until you add tasks.' : 'Based on your open tasks, calendar density, and the variance in your completed work.'} Your finish target is <strong>${esc(finishLabel)}</strong>.</p></div>
-      <div class="sim-hero-score" style="--score:${result.probability}%;--score-color:${result.color}"><div class="sim-score-ring"><div><strong>${fmtPct(result.probability)}</strong><span>survival</span></div></div><span>${result.probability >= 90 ? 'Looks resilient' : result.probability >= 76 ? 'Worth protecting' : 'Needs more room'}</span></div>
-      <div class="sim-metrics"><div><span>Typical finish</span><strong>${fmtDur(result.p50)}</strong><small>of ${fmtDur(model.total)} planned</small></div><div><span>Safe time left</span><strong>${fmtDur(result.safeTime)}</strong><small>after likely overruns</small></div><div><span>Deadline</span><strong>${fmtDate(model.deadline)}</strong><small>${result.probability >= 90 ? 'low' : result.probability >= 76 ? 'medium' : 'high'} risk</small></div></div>
-      <div class="sim-grid"><section class="sim-card sim-curve-card"><div class="sim-card-head"><div><span class="sim-section-label">Finish distribution</span><h3>Where the week lands</h3></div><span class="sim-card-note">p50 → p90</span></div><div class="sim-curve" aria-label="Finish distribution"><div class="sim-curve-y"><span>more likely</span><span>less likely</span></div><div class="sim-bars">${result.bins.map(b => `<div class="sim-bar-col"><div class="sim-bar" style="height:${Math.max(12, Math.round(b.count / result.maxBin * 100))}%;background:${result.color}"></div><span>${esc(b.label)}</span></div>`).join('')}</div></div></section><section class="sim-card sim-drivers"><div class="sim-card-head"><div><span class="sim-section-label">What moves the odds</span><h3>Risk drivers</h3></div><span class="sim-card-note">local model</span></div>${driverRow('Task variance', historyValue, model.history.actualCount && state.controls.history && model.history.bias > 0.08 ? 'warn' : 'neutral', historyNote)}${driverRow('Calendar density', `${densityPct}%`, densityPct > 65 ? 'warn' : 'neutral', `${fmtDur(Math.max(0, model.capacity - model.total))} open around the plan`)}${driverRow('Context switching', `${contextPct}%`, contextPct > 20 ? 'warn' : 'neutral', state.controls.context ? `${fmtDur(result.transitions)} transition drag included` : 'Ignored for this run')}${driverRow('Protected buffer', `${bufferPct}%`, 'good', `${fmtDur(result.allowance)} can absorb variance before the deadline`)}</section></div>
-      <section class="sim-card sim-tasks"><div class="sim-card-head"><div><span class="sim-section-label">Task-by-task readout</span><h3>Which work is most fragile?</h3></div><span class="sim-card-note">${model.tasks.length} tasks · ${fmtDur(model.total)}</span></div><div class="sim-task-head"><span>Task</span><span>Typical</span><span>p90</span><span>Survival</span></div>${result.tasks.map(taskRow).join('')}</section>${recoveryMarkup(result)}`;
+    const calProb = probFor(result.robustness);
+    const settledN = state.calib && state.calib.settled ? state.calib.settled : 0;
+    const needN = globalThis.Learning ? Learning.CALIB_SETTLE : 8;
+    const calNote = calProb != null
+      ? `Backtest: plans this robust have finished on time about <strong>${fmtPct(calProb)}</strong> of the time (${settledN} tracked outcomes).`
+      : `This is a <strong>robustness index (0–100)</strong>, not a probability — ${settledN ? `only ${settledN} of ${needN}` : 'no'} tracked outcomes yet, so a true success probability isn't calibrated.`;
+    return `<div class="sim-hero-copy"><div class="sim-eyebrow"><span class="sim-live-dot"></span> ${result.iterations} possible weeks replayed</div><h2>${esc(result.label)} schedule robustness: <span style="color:${result.color}">${fmtScore(result.robustness)}<span class="sim-of">/100</span></span></h2><p>${model.demo ? 'Using a small example workload until you add tasks.' : 'Based on your open tasks, calendar density, and the variance in your completed work.'} Your finish target is <strong>${esc(finishLabel)}</strong>.</p><p class="sim-cal-note">${calNote}</p></div>
+      <div class="sim-hero-score" style="--score:${result.robustness}%;--score-color:${result.color}"><div class="sim-score-ring"><div><strong>${fmtScore(result.robustness)}</strong><span>robustness</span></div></div><span>${result.robustness >= 90 ? 'Looks resilient' : result.robustness >= 76 ? 'Worth protecting' : 'Needs more room'}</span></div>
+      <div class="sim-metrics"><div><span>Typical finish</span><strong>${fmtDur(result.p50)}</strong><small>of ${fmtDur(model.total)} planned</small></div><div><span>Safe time left</span><strong>${fmtDur(result.safeTime)}</strong><small>after likely overruns</small></div><div><span>Deadline</span><strong>${fmtDate(model.deadline)}</strong><small>${result.robustness >= 90 ? 'low' : result.robustness >= 76 ? 'medium' : 'high'} risk</small></div></div>
+      <div class="sim-grid"><section class="sim-card sim-curve-card"><div class="sim-card-head"><div><span class="sim-section-label">Finish distribution</span><h3>Where the week lands</h3></div><span class="sim-card-note">p50 → p90</span></div><div class="sim-curve" aria-label="Finish distribution"><div class="sim-curve-y"><span>more likely</span><span>less likely</span></div><div class="sim-bars">${result.bins.map(b => `<div class="sim-bar-col"><div class="sim-bar" style="height:${Math.max(12, Math.round(b.count / result.maxBin * 100))}%;background:${result.color}"></div><span>${esc(b.label)}</span></div>`).join('')}</div></div></section><section class="sim-card sim-drivers"><div class="sim-card-head"><div><span class="sim-section-label">What moves robustness</span><h3>Risk drivers</h3></div><span class="sim-card-note">local model</span></div>${driverRow('Task variance', historyValue, model.history.actualCount && state.controls.history && model.history.bias > 0.08 ? 'warn' : 'neutral', historyNote)}${driverRow('Calendar density', `${densityPct}%`, densityPct > 65 ? 'warn' : 'neutral', `${fmtDur(Math.max(0, model.capacity - model.total))} open around the plan`)}${driverRow('Context switching', `${contextPct}%`, contextPct > 20 ? 'warn' : 'neutral', state.controls.context ? `${fmtDur(result.transitions)} transition drag included` : 'Ignored for this run')}${driverRow('Protected buffer', `${bufferPct}%`, 'good', `${fmtDur(result.allowance)} can absorb variance before the deadline`)}</section></div>
+      <section class="sim-card sim-tasks"><div class="sim-card-head"><div><span class="sim-section-label">Task-by-task readout</span><h3>Which work is most fragile?</h3></div><span class="sim-card-note">${model.tasks.length} tasks · ${fmtDur(model.total)}</span></div><div class="sim-task-head"><span>Task</span><span>Typical</span><span>p90</span><span>Robustness</span></div>${result.tasks.map(taskRow).join('')}</section>${recoveryMarkup(result)}`;
   }
 
   function shell() {
-    return `<div class="simulator-sheet" role="dialog" aria-modal="true" aria-labelledby="sim-title"><header class="sim-head"><div><span class="sim-brand"><span class="sim-brand-mark">✦</span> Solstice / Schedule simulator</span><h1 id="sim-title">Can this schedule survive reality?</h1><p>Compare the odds before the week starts. Solstice simulates overruns, transitions, and your real calendar — locally.</p></div><button class="icon-btn sim-close" aria-label="Close simulator">×</button></header><div class="sim-layout"><aside class="sim-side"><div class="sim-side-intro"><span class="sim-section-label">Scenario lens</span><h2>Choose your trade-off</h2><p>Same workload, different amount of room for life to happen.</p></div><div class="sim-scenarios" role="tablist" aria-label="Schedule scenarios"></div><div class="sim-side-foot"><span class="sim-lock">⌁</span><div><strong>Private by default</strong><p>Only this device's calendar and outcomes are used.</p></div></div></aside><main class="sim-main"><div class="sim-result"></div></main></div><footer class="sim-foot"><div class="sim-assumptions"><div class="sim-assumption-title"><span class="sim-section-label">Assumptions</span><button class="sim-reset" type="button">Reset</button></div><label class="sim-control"><span>Deadline</span><input id="sim-deadline" type="date" min="${U.today()}"></label><label class="sim-control sim-range"><span>Buffer <strong id="sim-buffer-value">18%</strong></span><input id="sim-buffer" type="range" min="4" max="36" step="1" value="18"><small>How much breathing room should the plan protect?</small></label><label class="sim-check"><input id="sim-history" type="checkbox" checked><span><strong>Learn from my history</strong><small>Use reported overruns when available</small></span></label><label class="sim-check"><input id="sim-context" type="checkbox" checked><span><strong>Count context switching</strong><small>Small transition costs between tasks</small></span></label></div><div class="sim-foot-actions"><button class="btn sim-rerun" type="button">↻ Run 500 simulations</button><button class="btn primary sim-planner" type="button">Review in task planner</button></div></footer></div>`;
+    return `<div class="simulator-sheet" role="dialog" aria-modal="true" aria-labelledby="sim-title"><header class="sim-head"><div><span class="sim-brand"><span class="sim-brand-mark">✦</span> Solstice / Schedule simulator</span><h1 id="sim-title">How robust is this schedule?</h1><p>Compare robustness before the week starts. Solstice simulates overruns, transitions, and your real calendar — locally. True probabilities appear only once your history is large enough to calibrate them.</p></div><button class="icon-btn sim-close" aria-label="Close simulator">×</button></header><div class="sim-layout"><aside class="sim-side"><div class="sim-side-intro"><span class="sim-section-label">Scenario lens</span><h2>Choose your trade-off</h2><p>Same workload, different amount of room for life to happen.</p></div><div class="sim-scenarios" role="tablist" aria-label="Schedule scenarios"></div><div class="sim-side-foot"><span class="sim-lock">⌁</span><div><strong>Private by default</strong><p>Only this device's calendar and outcomes are used.</p></div></div></aside><main class="sim-main"><div class="sim-result"></div></main></div><footer class="sim-foot"><div class="sim-assumptions"><div class="sim-assumption-title"><span class="sim-section-label">Assumptions</span><button class="sim-reset" type="button">Reset</button></div><label class="sim-control"><span>Deadline</span><input id="sim-deadline" type="date" min="${U.today()}"></label><label class="sim-control sim-range"><span>Buffer <strong id="sim-buffer-value">18%</strong></span><input id="sim-buffer" type="range" min="4" max="36" step="1" value="18"><small>How much breathing room should the plan protect?</small></label><label class="sim-check"><input id="sim-history" type="checkbox" checked><span><strong>Learn from my history</strong><small>Use reported overruns when available</small></span></label><label class="sim-check"><input id="sim-context" type="checkbox" checked><span><strong>Count context switching</strong><small>Small transition costs between tasks</small></span></label></div><div class="sim-foot-actions"><button class="btn sim-rerun" type="button">↻ Run 500 simulations</button><button class="btn primary sim-planner" type="button">Review in task planner</button></div></footer></div>`;
   }
 
   function render() {
     if (!state.root) return;
+    try {
+      state.calib = (globalThis.Ledger && globalThis.Store && Store.predictions)
+        ? Ledger.calibration(Store.predictions() || []) : null;
+    } catch (_) { state.calib = null; }
     state.model = buildModel();
     state.results = Object.fromEntries(SCENARIOS.map(s => [s.id, runScenario(state.model, s)]));
     const active = state.results[state.selected] || state.results.balanced;
@@ -459,15 +487,17 @@ const SimUI = (() => {
     if (!topbar) return;
     const existing = U.$('#btn-simulator');
     if (existing) {
+      const lbl = existing.querySelector('.sim-launch-label');
+      if (lbl && lbl.textContent.trim() === 'Survival') lbl.textContent = 'Robustness';
       if (!existing.__simBound) {
         existing.addEventListener('click', open);
         existing.__simBound = true;
       }
       return;
     }
-    const button = U.el('button', { id: 'btn-simulator', class: 'sim-launch', title: 'Schedule simulator (S)' },
+    const button = U.el('button', { id: 'btn-simulator', class: 'sim-launch', title: 'Schedule robustness simulator (S)' },
       U.el('span', { class: 'sim-launch-mark' }, '✦'),
-      U.el('span', { class: 'sim-launch-label' }, 'Survival'));
+      U.el('span', { class: 'sim-launch-label' }, 'Robustness'));
     button.addEventListener('click', open);
     const spacer = U.$('.topbar-spacer', topbar);
     topbar.insertBefore(button, spacer || topbar.firstChild);
