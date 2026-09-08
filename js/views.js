@@ -996,6 +996,7 @@ const Views = (() => {
   function range() {
     const ws = Store.settings().weekStart;
     switch (S.view) {
+      case 'today': return [U.today(), U.today()];
       case 'day': return [S.anchor, S.anchor];
       case 'week': { const s = U.startOfWeek(S.anchor, ws); return [s, U.addDays(s, 6)]; }
       case 'month': {
@@ -1014,7 +1015,8 @@ const Views = (() => {
     const el = U.$('#view-title');
     if (!el) return;
     const [f, t] = range();
-    if (S.view === 'day' || S.view === 'mday') el.textContent = U.fmtDayLong(S.anchor);
+    if (S.view === 'today') el.textContent = 'Today · ' + U.fmtDayLong(U.today());
+    else if (S.view === 'day' || S.view === 'mday') el.textContent = U.fmtDayLong(S.anchor);
     else if (S.view === 'week') {
       const ws = Store.settings().weekStart;
       const wf = U.startOfWeek(S.anchor, ws);
@@ -1025,7 +1027,7 @@ const Views = (() => {
     else el.textContent = U.fmtRange(f, t);
   }
 
-  const VIEW_TABS = [['day', 'Day'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year'], ['agenda', 'Agenda']];
+  const VIEW_TABS = [['today', 'Today'], ['day', 'Day'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year'], ['agenda', 'Agenda']];
 
   function renderSwitch() {
     const host = U.$('#view-switch');
@@ -1047,6 +1049,8 @@ const Views = (() => {
     renderTitle();
     renderSwitch();
     try {
+      if (S.view === 'today' && globalThis["Today"]) { Today.render(host); }
+      else {
       const mobileDefault = isMobile() && (S.view === 'day' || S.view === 'agenda');
       if (S.view === 'mday' || mobileDefault) { renderMobileDay(host); }
       else if (S.view === 'day' || S.view === 'week') {
@@ -1056,6 +1060,7 @@ const Views = (() => {
       else if (S.view === 'month') renderMonth(host);
       else if (S.view === 'year') renderYear(host);
       else renderAgenda(host, ...range());
+      }
     } catch (err) { console.error(err); }
     if (S.flashKey) {
       const el = host.querySelector(`[data-key="${(window.CSS && window.CSS.escape ? window.CSS.escape(S.flashKey) : S.flashKey)}"]`);
@@ -1108,6 +1113,9 @@ const Views = (() => {
 
   function goToday() { S.anchor = U.today(); render(); }
 
+  /* primary execution surface: jump to Today and switch into its view */
+  function openToday() { S.view = 'today'; S.anchor = U.today(); render(); }
+
   function flash(key) {
     S.flashKey = key;
     render();
@@ -1128,7 +1136,7 @@ const Views = (() => {
     view: () => S.view,
     anchor: () => S.anchor,
     isMobile,
-    setView, nav, navDays, goTo, goToday,
+    setView, nav, navDays, goTo, goToday, openToday,
     render, renderSwitch, flash, updateNowLine, dispInfo,
     absSpan, durOf, applyTime, applyDayMove, applySpan, deleteOccurrence,
     miniMonth, range

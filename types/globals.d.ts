@@ -17,3 +17,7 @@ declare const AI: any;
 declare const Reminders: any;
 declare const IDB: any;
 declare const Store: any;
+declare const Learning: any;
+declare const Ledger: any;
+declare const Recovery: any;
+declare const Today: any;

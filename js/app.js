@@ -96,7 +96,7 @@ const App = (() => {
         case 'm': case '3': Views.setView('month'); break;
         case 'y': case '4': Views.setView('year'); break;
         case 'a': case '5': Views.setView('agenda'); break;
-        case 't': Views.goToday(); break;
+        case 't': Views.openToday(); break;
         case 'j': case 'ArrowLeft': Views.nav(-1); break;
         case 'k': case 'ArrowRight': Views.nav(1); break;
         case 'ArrowUp': Views.navDays(-1); break;
@@ -132,7 +132,7 @@ const App = (() => {
       const h = U.clamp(Math.ceil((U.nowMin() + 5) / 60) * 60, 7 * 60, 21 * 60);
       UI.openEventModal({ date: Views.anchor(), start: h, end: h + (Store.settings().defaultDur || 60) });
     });
-    on('#btn-today', 'click', () => Views.goToday());
+    on('#btn-today', 'click', () => Views.openToday());
     on('#btn-prev', 'click', () => Views.nav(-1));
     on('#btn-next', 'click', () => Views.nav(1));
     on('#btn-theme', 'click', toggleTheme);

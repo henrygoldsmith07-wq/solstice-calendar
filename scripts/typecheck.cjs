@@ -12,9 +12,11 @@ const ROOT = path.join(__dirname, '..');
 /* module name -> the global it defines (excluded from its own stub) */
 const MODULES = {
   util: 'U', tz: 'TZ', recurrence: 'Recur', scheduler: 'Scheduler',
-  analytics: 'Analytics', idb: 'IDB', store: 'Store', nlp: 'NLP', ai: 'AI',
+  analytics: 'Analytics', learning: 'Learning', idb: 'IDB', store: 'Store',
+  ledger: 'Ledger', recovery: 'Recovery', nlp: 'NLP', ai: 'AI',
   ics: 'ICS', subscriptions: 'Subs', views: 'Views', ui: 'UI',
-  'ui-tasks': 'TaskUI', reminders: 'Reminders', assistant: 'Assistant'
+  'ui-tasks': 'TaskUI', reminders: 'Reminders', assistant: 'Assistant',
+  today: 'Today'
 };
 
 function buildStub(excludeGlobal) {

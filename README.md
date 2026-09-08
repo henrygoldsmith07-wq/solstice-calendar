@@ -89,7 +89,30 @@ on secure origins: desktop **notifications** for reminders and PWA install.
 - **Dark mode** (auto via system preference) and a proper light theme
 
 ### Beyond Google Calendar
-- **Schedule simulator** — compare Aggressive, Balanced, and Relaxed plans by their probability of surviving real-world variance. It replays overrun uncertainty, context switching, calendar density, and reported actual durations locally before you commit to a plan.
+- **Today (execution surface)** — the main place work *happens*: a live
+  **schedule robustness** score (0–100), your **next task** with a **Start**
+  timer that measures *real* elapsed effort, today's timeline, auto-detected
+  risks, and one-click **repair suggestions**. Press `T` or tap *Today*.
+- **Adaptive learning loop** — Capture → Plan → Execute → Observe → Repair →
+  Learn → Better plan. Every plan is recorded as a *prediction*, every
+  completion *settles* it against what really happened, and the gap calibrates
+  the next plan. It learns, conservatively and only from genuine data: duration
+  error by task/project, reliable times of day, day-of-week reliability,
+  preferred block lengths, reschedule frequency, calendar-density effects,
+  context-switching cost, and repeated missed/overrun patterns. With sparse
+  data it falls back to safe defaults — it never treats *scheduled* time as
+  *actual* effort.
+- **Schedule robustness (was "survival probability")** — the simulator now
+  reports a 0–100 **robustness index**, not a raw Monte-Carlo percentage. A
+  true, calibrated *probability* appears only once the backtest has enough
+  settled outcomes to earn it; until then it plainly says "index, not a
+  probability".
+- **Continuous recovery** — when work overruns, starts late, is skipped, moved
+  or becomes infeasible, Solstice proposes the **smallest safe repair**
+  (deadlines → fixed events → protected blocks → fewest moves → least
+  movement → preferred times) and shows the robustness delta, e.g.
+  `Chemistry 18:00 → 18:25 · Robustness 72 → 89`. Suggestions are review-only
+  until you apply them (one undoable transaction).
 - **Recovery mode** — test a missed block, a meeting overrun, or half a lost day and get the smallest suggested move that protects the deadline. Suggestions are review-only until you choose to re-plan.
 - **✦ Calendar assistant** — type a request (Shift+Enter in quick-add, or
   prefix `ai`): *"Move my gym session tomorrow to 6"*, *"Find me 90 minutes
@@ -107,7 +130,8 @@ on secure origins: desktop **notifications** for reminders and PWA install.
 - **True .ics import/export** (RFC 5545: recurrence, exceptions, alarms,
   folding/escaping) — drag a `.ics` file onto the window to import
 - **JSON backup / restore** of all data
-- **Keyboard-first**: `N` new · `Q` quick add · `T` today · `D/W/M/Y/A` views ·
+- **Keyboard-first**: `N` new · `Q` quick add · `T` today (execution surface) · `S`
+  robustness simulator · `D/W/M/Y/A` views ·
   `←/→` navigate · `+/-` zoom the time grid · `?` for the full list
 - **Zero dependencies, fully offline**, print-friendly
 
@@ -117,10 +141,16 @@ on secure origins: desktop **notifications** for reminders and PWA install.
 quick-add.**
 
 - Events, tasks, calendars and schedule blocks persist to **IndexedDB**
-  (`solstice` database, `schemaVersion` 4) with real migrations — the
+  (`solstice` database, `schemaVersion` 7) with real migrations — the
   original localStorage format (v1) is imported automatically on first
   run of the new version. Fired reminders live in their own store;
-  durable undo history is appended to a `history` store.
+  durable undo history is appended to a `history` store; planning
+  outcomes live in an `analytics` store and the prediction backtest
+  ledger in a `predictions` store.
+- **The learning loop is 100% on-device.** Duration history, robustness
+  predictions, the backtest ledger and the personal profile are all
+  computed locally and never transmitted — nothing about your calendar
+  or your habits leaves the browser.
 - `localStorage` now holds only tiny UI preferences (`solstice.prefs`:
   theme, time format…) and your optional AI provider keys.
 - Use *Settings → Export backup* for a portable JSON file, or
@@ -154,7 +184,7 @@ to *Local* — no key is needed and no code path can reach the network.
 
 ```
 npm install          # jsdom, for the integration tests
-npm test             # 286 assertions across 5 suites
+npm test             # 445 assertions across 12 suites
 ```
 
 - `js/util.js` — date/time helpers, overlap-lane layout
@@ -162,12 +192,26 @@ npm test             # 286 assertions across 5 suites
 - `js/recurrence.js` — RRULE engine (BYDAY/BYMONTH/WKST/…)
 - `js/scheduler.js` — planning engine (windows, deadlines, tiers,
   breaks, workload balancing)
-- `js/store.js` — persistence, calendars, events + tasks, undo/redo
+- `js/analytics.js` — measurement integrity + scheduler-facing insights
+- `js/learning.js` — **the adaptive brain**: a conservative personal profile
+  (8 signals), the 0–100 robustness index, expected-duration calibration,
+  all with safe defaults on sparse data. Pure + testable.
+- `js/ledger.js` — **prediction backtesting**: record a prediction per plan,
+  settle it against a genuine actual, evaluate accuracy, and gate a true
+  probability until enough outcomes have settled.
+- `js/recovery.js` — **continuous recovery**: the smallest safe repair for an
+  overrun / late / skipped / moved / infeasible block, ordered by
+  deadlines → fixed → protected → fewest moves → least movement → preferred
+  times, with a reviewable robustness delta.
+- `js/store.js` — persistence, calendars, events + tasks, undo/redo, the
+  Start-session timer, prediction/outcome recording, central validator
 - `js/nlp.js` — offline natural-language event parser
 - `js/ai.js` — optional cloud providers (OpenRouter/Gemini/Mistral)
   behind an explicit opt-in abstraction
 - `js/ics.js` — iCalendar import/export (TZID/VTIMEZONE aware)
 - `js/views.js` — all views + pointer/drag interactions
+- `js/today.js` — **the Today execution surface** (robustness, next task +
+  Start, timeline, risks, reviewable repairs)
 - `js/ui.js`, `js/ui-tasks.js` — editor, popovers, dialogs, sidebar,
   search, settings; task panel + proposal review modal
 - `js/app.js` — bootstrap, shortcuts, reminders, drag-drop import

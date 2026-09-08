@@ -177,6 +177,18 @@ async function rawOpen(version, onUpgrade) {
   });
   ok(hasAnalytics, 'v6: analytics store added');
 
+  // v7 structural: predictions (backtest ledger) store exists
+  const hasPredictions = await new Promise(res => {
+    const rq = indexedDB.open(IDB.NAME);
+    rq.onsuccess = () => {
+      const dbx = rq.result;
+      res(dbx.objectStoreNames.contains('predictions'));
+      dbx.close();
+    };
+    rq.onerror = () => res(false);
+  });
+  ok(hasPredictions, 'v7: predictions store added');
+
   // history write round-trip through the driver
   await drvB.write([{ store: 'history', puts: [{ seq: 1, label: 'x', state: '{}' }] }]);
   eq((await drvB.getAll('history')).length, 1, 'history store writable via driver');

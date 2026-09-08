@@ -92,8 +92,8 @@ const Store = (() => {
 
   async function init() {
     driver = await IDB.init();
-    const [ev, tk, ca, st, sb, rm, oc] = await Promise.all(
-      ['events', 'tasks', 'calendars', 'settings', 'scheduleBlocks', 'reminders', 'analytics']
+    const [ev, tk, ca, st, sb, rm, oc, pr] = await Promise.all(
+      ['events', 'tasks', 'calendars', 'settings', 'scheduleBlocks', 'reminders', 'analytics', 'predictions']
         .map(s2 => driver.getAll(s2)));
 
     const blocksByTask = new Map();
@@ -107,11 +107,22 @@ const Store = (() => {
       tasks: tk.map(row => {
         const blocks = (blocksByTask.get(row.id) || [])
           .sort((a, b) => a.i - b.i)
-          .map(b => ({ date: b.date, start: b.start, end: b.end, done: !!b.done }));
+          .map(b => {
+            const blk = { date: b.date, start: b.start, end: b.end, done: !!b.done };
+            // carry learning / session fields so a reload keeps history intact
+            if (b.hour0 != null) blk.hour0 = b.hour0;
+            if (b.reason) blk.reason = b.reason;
+            if (b.moved) blk.moved = true;
+            if (b.startedAt != null) blk.startedAt = b.startedAt;
+            if (b.active) blk.active = true;
+            if (b.actualMin != null) blk.actualMin = b.actualMin;
+            return blk;
+          });
         return { ...row, blocks };
       }),
       cals: ca.length ? ca : seed().cals,
       outcomes: Array.isArray(oc) ? oc : [],
+      predictions: Array.isArray(pr) ? pr : [],
       settings: {},
       subs: Array.isArray(subs) ? subs : []
     };
@@ -136,7 +147,7 @@ const Store = (() => {
     ['events', 'id'], ['tasks', 'id'], ['calendars', 'id'],
     ['settings', 'key'], ['reminders', 'id'],
     ['scheduleBlocks', 'taskId|i'], ['history', 'seq'],
-    ['subscriptions', 'id'], ['analytics', 'id']
+    ['subscriptions', 'id'], ['analytics', 'id'], ['predictions', 'id']
   ];
 
   function rowsOf(store) {
@@ -145,8 +156,23 @@ const Store = (() => {
       case 'tasks': return db.tasks.map(({ blocks, ...rest }) => rest); // blocks live in scheduleBlocks
       case 'calendars': return db.cals;
       case 'reminders': return [...firedReminders].map(id => ({ id }));
+      case 'scheduleBlocks': {
+        const rows = [];
+        for (const t of db.tasks) (t.blocks || []).forEach((b, i) => {
+          const row = { taskId: t.id, i, date: b.date, start: b.start, end: b.end, done: !!b.done };
+          if (b.hour0 != null) row.hour0 = b.hour0;
+          if (b.reason) row.reason = b.reason;
+          if (b.moved) row.moved = true;
+          if (b.startedAt != null) row.startedAt = b.startedAt;
+          if (b.active) row.active = true;
+          if (b.actualMin != null) row.actualMin = b.actualMin;
+          rows.push(row);
+        });
+        return rows;
+      }
       case 'subscriptions': return db.subs || [];
       case 'analytics': return db.outcomes || [];
+      case 'predictions': return db.predictions || [];
       case 'settings':
         return Object.entries(db.settings)
           .filter(([k]) => !IDB.UI_PREF_KEYS.includes(k))
@@ -497,7 +523,16 @@ const Store = (() => {
     }
     t.blocks = (t.blocks || []).filter(b => b && ymd(b.date) &&
       Number.isFinite(+b.start) && Number.isFinite(+b.end) && +b.end > +b.start)
-      .map(b => ({ date: b.date, start: +b.start, end: +b.end, done: !!b.done }))
+      .map(b => {
+        const blk = { date: b.date, start: +b.start, end: +b.end, done: !!b.done };
+        if (b.hour0 != null) blk.hour0 = b.hour0;
+        if (b.reason) blk.reason = b.reason;
+        if (b.moved) blk.moved = true;
+        if (b.startedAt != null) blk.startedAt = b.startedAt;
+        if (b.active) blk.active = true;
+        if (b.actualMin != null) blk.actualMin = b.actualMin;
+        return blk;
+      })
       .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.start - b.start));
     t.completed = !!t.completed;
     t.notes = t.notes || '';
@@ -528,27 +563,41 @@ const Store = (() => {
     });
   }
 
-  function setTaskCompleted(id, completed, actualMin) {
+  /* Total GENUINE actual minutes across a task's blocks (reports/timers
+     only) — never allocation. Returns null if no block has a real actual. */
+  function sumGenuineActual(t) {
+    let sum = 0, any = false;
+    for (const b of (t.blocks || [])) {
+      if (Number.isFinite(+b.actualMin) && +b.actualMin > 0) { sum += +b.actualMin; any = true; }
+    }
+    return any ? sum : null;
+  }
+
+  function setTaskCompleted(id, completed, actualMin, source) {
     tx(completed ? 'Task completed' : 'Task reopened', () => {
       const t = findTask(id);
       if (!t) return;
       t.completed = !!completed;
       t.completedAt = completed ? Date.now() : null;
       for (const b of t.blocks || []) b.done = !!completed;
-      // planning analytics: record the outcome
-      if (completed) recordOutcome(t, actualMin);
+      // planning analytics: record the outcome + settle the backtest
+      if (completed) { recordOutcome(t, actualMin); settleLedger(id, actualMin, source, true); }
     });
   }
 
   /* One outcome row per completed run of a task — feeds calibration.
-     actualMin is only set when the user explicitly reports it. */
+     actualMin is only set from a GENUINE signal (user report or the
+     Start timer); allocation (placedMin) is recorded separately and is
+     never treated as effort. */
   function recordOutcome(t, actualMin) {
     const blocks = (t.blocks || []).map(b => ({
-      start: b.start, end: b.end,
+      date: b.date, start: b.start, end: b.end,
       hour0: b.hour0 != null ? b.hour0 : Math.floor(b.start / 60),
       moved: !!b.moved
     }));
     const placedMin = blocks.reduce((n, b) => n + (b.end - b.start), 0);
+    const lastPred = [...(db.predictions || [])].reverse()
+      .find(p => p.taskId === t.id);
     db.outcomes.push({
       id: 'out:' + t.id + ':' + (t.completedAt || Date.now()),
       taskId: t.id, title: t.title, project: t.project || '',
@@ -557,9 +606,26 @@ const Store = (() => {
       actualMin: actualMin != null ? Math.max(1, Math.round(actualMin)) : null,
       reschedules: t.rescheduleCount || 0,
       deadlineMet: !t.deadline || U.today() <= t.deadline,
+      predictedRobustness: lastPred ? lastPred.predictedRobustness : null,
       completedAt: Date.now(),
       completed: true,
       blocks
+    });
+  }
+
+  /* Join a completion back to its stored prediction (backtest). Only a
+     genuine actual is written; a null actual leaves the row open. */
+  function settleLedger(taskId, actualMin, source, completed) {
+    if (!globalThis.Ledger || !Ledger.settle) return;
+    if (actualMin == null) { // no genuine duration yet, but completion is known
+      if (Store.settlePrediction) Store.settlePrediction(taskId, { actualMin: null, completed: !!completed, source: source || null });
+      return;
+    }
+    const t = findTask(taskId);
+    Ledger.settle(taskId, {
+      actualMin, source: source || 'report', completed: !!completed,
+      reschedules: t ? (t.rescheduleCount || 0) : null,
+      deadlineMet: t ? (!t.deadline || U.today() <= t.deadline) : true
     });
   }
 
@@ -567,24 +633,66 @@ const Store = (() => {
     return completeBlock(id, idx, null);
   }
 
+  /* Start a session: stamps the block with a wall-clock start so the
+     measured elapsed time becomes a GENUINE actual (never allocation). */
+  function startBlock(id, idx) {
+    const t = findTask(id);
+    if (!t || !t.blocks[idx]) return null;
+    const b = t.blocks[idx];
+    if (b.done) return null;
+    tx('Session started', () => {
+      b.startedAt = Date.now(); b.active = true; b.moved = b.moved || false;
+      if (b.hour0 == null) b.hour0 = Math.floor(b.start / 60);
+    });
+    return { startedAt: b.startedAt };
+  }
+
+  /* Stop a session → measured minutes (wall clock since Start). */
+  function measuredMinutes(id, idx) {
+    const t = findTask(id);
+    const b = t && t.blocks[idx];
+    if (!b || b.startedAt == null) return null;
+    return Math.max(1, Math.round((Date.now() - b.startedAt) / 60000));
+  }
+
+  function stopBlock(id, idx, reportMin) {
+    const t = findTask(id);
+    if (!t || !t.blocks[idx]) return null;
+    const b = t.blocks[idx];
+    const measured = measuredMinutes(id, idx);
+    const actual = reportMin != null ? Math.max(1, Math.round(reportMin))
+      : (measured != null ? measured : null);
+    const source = reportMin != null ? 'report' : (measured != null ? 'timer' : null);
+    return { b, actual, source };
+  }
+
   /* Complete a specific block, optionally with a user-reported actual
      duration. If actualMin > planned duration, the caller can then
      call proposeOverrunRepair() to get cascade move proposals.
      One undoable transaction for the completion itself. */
-  function completeBlock(id, idx, actualMin) {
+  function completeBlock(id, idx, actualMin, source) {
     const t = findTask(id);
     if (!t || !t.blocks[idx]) return null;
     const b = t.blocks[idx];
     const nowDone = !b.done;
     const planned = b.end - b.start;
-    const actual = actualMin != null ? Math.max(1, Math.round(actualMin)) : planned;
+    const measured = (b.startedAt != null && actualMin == null)
+      ? Math.max(1, Math.round((Date.now() - b.startedAt) / 60000)) : null;
+    const genuineActual = actualMin != null ? actualMin
+      : (b.actualMin != null ? b.actualMin : measured);
+    const actual = genuineActual != null ? Math.max(1, Math.round(genuineActual)) : planned;
+    const effSource = actualMin != null ? (source || 'report')
+      : (measured != null ? 'timer' : (source || null));
     tx(nowDone ? 'Block completed' : 'Block reopened', () => {
       b.done = nowDone;
-      if (actualMin != null) b.actualMin = actual;
+      if (genuineActual != null) b.actualMin = actual;
+      b.active = false;
       if ((t.blocks || []).length && t.blocks.every(x => x.done)) {
         t.completed = true;
         t.completedAt = Date.now();
-        recordOutcome(t, actual);
+        const total = sumGenuineActual(t);
+        recordOutcome(t, total);
+        settleLedger(id, total, effSource, true);
       } else if (t.completed) {
         t.completed = false; t.completedAt = null;
       }
@@ -592,8 +700,10 @@ const Store = (() => {
     return {
       done: nowDone,
       plannedDur: planned,
-      actualDur: actual,
-      overrun: nowDone ? Math.max(0, actual - planned) : 0,
+      actualDur: genuineActual != null ? actual : planned,
+      genuineActual: genuineActual != null ? actual : null,
+      source: effSource,
+      overrun: nowDone ? Math.max(0, (genuineActual != null ? actual : planned) - planned) : 0,
       taskCompleted: t.completed
     };
   }
@@ -690,10 +800,12 @@ const Store = (() => {
       (!ids || ids.includes(t.id)) &&
       !t.completed && t.schedulingMode === 'auto');
 
-    // Learned scheduling (calibration, hour preference, chunk preference)
-    // is DISABLED until we have genuine actual-duration data from the user.
-    // placedMin measures allocation, not effort — feeding it back creates
-    // a runaway inflation loop. See Analytics.feedback() for re-enable.
+    // Learned scheduling is applied CONSERVATIVELY and only once the
+    // profile is `ready` (genuine actuals, shrunk toward defaults). With
+    // sparse data the signals stay null so plans remain deterministic and
+    // safe. placedMin is never fed back — only real durations calibrate.
+    const learned = (globalThis.Learning && Learning.profile(db.outcomes || [])) || null;
+    const fb = learned && learned.ready ? learned : null;
 
     const targetIds = new Set(targets.map(t => t.id));
     const planIn = targets.map(t => {
@@ -753,15 +865,17 @@ const Store = (() => {
           dailyCap: s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity,
           breakAfter: s.breakAfterMinutes > 0 ? s.breakAfterMinutes : Infinity,
           breakMin: Math.max(0, s.breakMinutes || 0)
-        }
-        // hourReliability / prefChunk disabled until genuine actuals exist
+        },
+        // only fed when the profile is `ready`; otherwise null = unchanged behavior
+        hourReliability: fb ? fb.hourReliability : null,
+        prefChunk: fb ? fb.prefChunk : null
       });
 
-    return { planIn, res, days };
+    return { planIn, res, days, profile: learned };
   }
 
   function scheduleTasks(ids, opts = {}) {
-    const { planIn, res } = computePlan(ids, opts);
+    const { planIn, res, days } = computePlan(ids, opts);
     if (!planIn.length) return [];
     tx(opts.scope === 'day' ? 'Day planned' : 'Week planned', () => {
       for (const p of planIn) {
@@ -784,10 +898,37 @@ const Store = (() => {
           vResult.violations.map(v => v.message));
       }
     });
+    // backtest: record what we *predicted* for this plan so completions can
+    // settle it later (never using allocation as the "actual").
+    recordPlanPredictions(planIn, res, days);
     return planIn.map(p => {
       const r = res.get(p.id) || { blocks: [], unscheduled: p.estimatedDuration };
       return { id: p.id, scheduled: r.blocks.length, unscheduled: r.unscheduled || 0 };
     });
+  }
+
+  /* Snapshot the predicted robustness + expected duration for every task
+     this plan placed. Guarded so it never breaks a plan if modules are
+     not loaded (e.g. minimal test harnesses). */
+  function recordPlanPredictions(planIn, res, days) {
+    try {
+      if (!globalThis.Ledger || !globalThis.Learning) return;
+      const rb = planRobustness(days);
+      if (rb.score == null) return;
+      const prof = rb.profile || Learning.profile(db.outcomes || []);
+      const entries = [];
+      for (const p of planIn) {
+        const t = findTask(p.id);
+        if (!t) continue;
+        const r = res.get(p.id) || { blocks: [] };
+        const scheduledMin = (r.blocks || []).reduce((n, b) => n + (b.end - b.start), 0);
+        entries.push({
+          task: t, predictedRobustness: rb.score,
+          expectedMin: Learning.expectedDurationMin(t, prof), scheduledMin
+        });
+      }
+      if (entries.length) Ledger.recordForPlan(entries, { persist: true });
+    } catch (e) { /* predictions must never block scheduling */ }
   }
 
   /* Diff a computed plan against current state → change records:
@@ -836,7 +977,7 @@ const Store = (() => {
                            scope:'this'|'all'}
               event_exdate {eventId, date}                 (recurring only)
        note changes are display-only and skipped here. */
-  function applyChanges(changes) {
+  function applyChanges(changes, opts = {}) {
     if (!changes || !changes.length) return 0;
 
     /* P0: simulate mutations on a copy, validate before committing */
@@ -866,7 +1007,6 @@ const Store = (() => {
       console.warn('applyChanges rejected:', preCheck.violations.map(v2 => v2.message));
       return -1;
     }
-    const preValidation = null; // logged after apply
     tx('Schedule updated', () => {
       // group per task so index-removals don't invalidate later indices
       const byTask = new Map();
@@ -936,7 +1076,31 @@ const Store = (() => {
         }
       }
     });
+    // after a committed repair/plan, re-predict the touched tasks so the
+    // new robustness can be backtested against what actually happens
+    if (opts.record !== false) recordTouchedPredictions(changes);
     return changes.filter(c => c.kind !== 'note').length;
+  }
+
+  function recordTouchedPredictions(changes) {
+    try {
+      if (!globalThis.Ledger || !globalThis.Learning) return;
+      const ids = [...new Set((changes || []).filter(c => c.taskId).map(c => c.taskId))];
+      if (!ids.length) return;
+      const rb = planRobustness();
+      if (rb.score == null) return;
+      const prof = rb.profile || Learning.profile(db.outcomes || []);
+      const entries = [];
+      for (const id of ids) {
+        const t = findTask(id);
+        if (!t || t.completed) continue;
+        const scheduledMin = (t.blocks || []).filter(b => !b.done)
+          .reduce((n, b) => n + (b.end - b.start), 0);
+        entries.push({ task: t, predictedRobustness: rb.score,
+          expectedMin: Learning.expectedDurationMin(t, prof), scheduledMin });
+      }
+      if (entries.length) Ledger.recordForPlan(entries, { persist: true });
+    } catch (e) { /* never block an apply on predictions */ }
   }
 
   /* ---------------- subscriptions (read-only ICS feeds) ---------------- */
@@ -1530,6 +1694,91 @@ const Store = (() => {
     return list;
   }
 
+  /* ---------------- prediction ledger (backtest) -------------------- */
+
+  const predictions = () => db.predictions || [];
+  function addPrediction(row) {
+    if (!db.predictions) db.predictions = [];
+    // only one open prediction per task at a time — a re-plan supersedes it
+    for (const p of db.predictions)
+      if (p.taskId === row.taskId && !p.settled && !p.superseded) p.superseded = true;
+    db.predictions.push(row);
+    save();
+    return row;
+  }
+  function findOpenPrediction(taskId) {
+    const list = db.predictions || [];
+    for (let i = list.length - 1; i >= 0; i--)
+      if (list[i].taskId === taskId && !list[i].settled && !list[i].superseded) return list[i];
+    return null;
+  }
+  function settlePrediction(taskId, facts) {
+    const p = findOpenPrediction(taskId);
+    if (!p) return null;
+    p.settled = true;
+    if (facts.actualMin != null) p.actualMin = facts.actualMin;
+    if (facts.source) p.source = facts.source;
+    p.completed = !!facts.completed;
+    if (facts.reschedules != null) p.reschedules = facts.reschedules;
+    if (facts.overrun != null) p.overrun = facts.overrun;
+    if (facts.deadlineMet != null) p.deadlineMet = !!facts.deadlineMet;
+    p.settledAt = Date.now();
+    save();
+    return p;
+  }
+
+  /* A compact horizon model from live data, for scoring robustness of the
+     plan we are about to commit. Reuses Learning so Today / planner /
+     simulator all agree on one number. */
+  function horizonModel(days, profile) {
+    if (!globalThis.Learning) return null;
+    const s = db.settings;
+    const window = { start: s.taskWindowStart || 8 * 60, end: s.taskWindowEnd || 21 * 60 };
+    const today = U.today();
+    const winMin = Math.max(1, window.end - window.start);
+    const fixedByDate = new Map();
+    for (const occ of expand(today, days[days.length - 1] || today, { all: true })) {
+      if (occ.isTask || occ.start == null) continue;
+      if (occ.isHoliday) { fixedByDate.set(occ.date, [...(fixedByDate.get(occ.date) || []), { s: 0, e: 1440 }]); continue; }
+      fixedByDate.set(occ.date, [...(fixedByDate.get(occ.date) || []), { s: occ.start, e: occ.end }]);
+    }
+    const tasks = [];
+    for (const t of db.tasks) {
+      if (t.completed) continue;
+      const pend = (t.blocks || []).filter(b => !b.done && b.date >= today);
+      const placedMin = pend.reduce((n, b) => n + (b.end - b.start), 0);
+      const blockDates = [...new Set(pend.map(b => b.date))];
+      const lastDate = blockDates.sort().pop() || null;
+      tasks.push({
+        id: t.id, title: t.title, project: t.project, deadline: t.deadline,
+        estimate: t.estimatedDuration || placedMin, placedMin, blockDates, lastDate,
+        weight: 1,
+        deadlineSafe: !t.deadline || (lastDate ? lastDate <= t.deadline : true)
+      });
+    }
+    let capacity = 0;
+    for (const d of days) {
+      let open = Math.min((s.dailyCapMinutes > 0 ? s.dailyCapMinutes : winMin), winMin);
+      for (const seg of (fixedByDate.get(d) || [])) {
+        open = Math.max(0, open - Math.max(0, Math.min(window.end, seg.e) - Math.max(window.start, seg.s)));
+      }
+      capacity += open;
+    }
+    const total = tasks.reduce((n, t) => n + t.estimate, 0);
+    return { days, window, capacity, fixedByDate, tasks, total };
+  }
+
+  /* Current plan-robustness (0–100) + calibration-gated probability. */
+  function planRobustness(days) {
+    if (!globalThis.Learning) return { score: null, probability: null, calibrated: false };
+    const prof = Learning.profile(db.outcomes || []);
+    const daysList = days || Array.from({ length: 7 }, (_, i) => U.addDays(U.today(), i));
+    const model = horizonModel(daysList, prof);
+    const calib = globalThis.Ledger ? Ledger.calibration(db.predictions || []) : null;
+    const r = Learning.robustnessOf(model, prof, calib);
+    return { score: r.score, probability: r.probability, calibrated: r.calibrated, drivers: r.drivers, model, profile: prof };
+  }
+
   /* async boot: hydrate from IndexedDB (or LS fallback) */
   const ready = init().then(async () => {
     notify();
@@ -1546,9 +1795,11 @@ const Store = (() => {
     normalize, expand, occurrenceOf, holidaysFor,
     TASKS_CAL,
     outcomes: () => db.outcomes || [],
+    predictions, addPrediction, findOpenPrediction, settlePrediction, planRobustness, horizonModel,
     tasks, findTask, normalizeTask,
     addTask, updateTask, removeTask, setTaskCompleted,
-    toggleTaskBlock, completeBlock, proposeOverrunRepair, moveTaskBlock, removeTaskBlock, scheduleTasks, recordOutcome,
+    toggleTaskBlock, completeBlock, startBlock, stopBlock, measuredMinutes, sumGenuineActual,
+    proposeOverrunRepair, moveTaskBlock, removeTaskBlock, scheduleTasks, recordOutcome,
     computePlan, proposeSchedule, applyChanges, findConflicts, proposeConflictFix, proposeNotFinished,
     getSubs, getSub, addSub, updateSub, removeSub, replaceSubscriptionEvents,
     setSubStatus, isReadOnlyEvent, isReadOnlyCal, subCalId,
