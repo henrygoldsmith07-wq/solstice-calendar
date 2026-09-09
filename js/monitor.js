@@ -3,69 +3,34 @@
  * Monitor — forward feasibility. It answers, before a deadline is
  * actually missed: "does the REMAINING work still fit safely?"
  *
- * Pure and deterministic. It never touches the Store or the DOM, so it
- * is unit-testable with literal models. It reasons over a compact,
- * numeric view of the plan that Store.monitorStatus() assembles from:
- *
- *   • deadlines + earliest-start / dependency gates
- *   • expected REAL duration (Learning, never allocation-as-effort)
- *   • remaining usable minutes per day (window − fixed − protected −
- *     already-placed work, capped by the daily limit)
- *   • learned reliable times of day / day-of-week (a reliability
- *     discount on each day's usable minutes)
- *   • the current schedule robustness (attached for display)
- *
- * Detection is an earliest-deadline-first (EDF) reserve: each task draws
- * the capacity it still owes from the reliable minutes available in its
- * own [gate … deadline] window, latest day first, so earlier-deadline
- * work is protected. When the window cannot cover the debt, that day is
- * "becoming infeasible" and we report the concrete numbers.
+ * All capacity math and the earliest-deadline-first reserve live in the
+ * shared Planning engine, so the monitor can never disagree with the
+ * scheduler or the recovery engine. Monitor keeps only the presentation
+ * layer (severity, headline, day labels) and the physically-overbooked
+ * check. It stays pure (Store supplies the numbers).
  * ------------------------------------------------------------------ */
 const Monitor = (() => {
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-  /* EDF feasibility over remaining work. Each task with a deadline draws the
-     minutes it still owes from the reliable capacity of its [gate … deadline]
-     window, reserving latest days first so earlier-deadline work stays
-     protected. Any unmet demand is reported against its binding deadline. */
+  /* Deadline risks via the shared engine (single source of truth). */
   function deadlineRisks(model) {
     const days = model.days || [];
-    const relOf = d => model.reliabilityByDay[d] != null ? clamp(model.reliabilityByDay[d], 0, 1) : 1;
-    const cap = {};
-    for (const d of days) cap[d] = Math.max(0, (model.usableByDay[d] || 0) * relOf(d));
-    const pos = {}; days.forEach((d, i) => pos[d] = i);
-
-    const tasks = (model.tasks || [])
-      .filter(t => t.owedMin > 0 && t.deadline)
-      .sort((a, b) => (a.deadline < b.deadline ? -1 : a.deadline > b.deadline ? 1 : 0));
-
-    const riskByDeadline = new Map();
-    for (const t of tasks) {
-      const start = Math.max(0, pos[t.gate] != null ? pos[t.gate] : 0);
-      const end = pos[t.deadline] != null ? pos[t.deadline] : days.length - 1;
-      let need = t.owedMin, avail = 0;
-      // available in window (fresh, before this task draws)
-      for (let i = start; i <= end && i < days.length; i++) avail += cap[days[i]];
-      if (need > avail + 5) {
-        const cur = riskByDeadline.get(t.deadline) || { deadline: t.deadline, taskIds: [], titles: [], needMin: 0, reliableMin: 0, maxDeficit: 0 };
-        cur.taskIds.push(t.id); cur.titles.push(t.title);
-        cur.needMin += need; cur.reliableMin += avail;
-        cur.maxDeficit = Math.max(cur.maxDeficit, need - avail);
-        riskByDeadline.set(t.deadline, cur);
-      }
-      // reserve this task's work from the window (latest days first)
-      let left = need;
-      for (let i = end; i >= start && left > 0 && i >= 0; i--) {
-        const d = days[i]; const take = Math.min(left, cap[d]);
-        if (take > 0) { cap[d] -= take; left -= take; }
-      }
+    const capacityByDay = {};
+    for (const d of days) {
+      const rel = model.reliabilityByDay && model.reliabilityByDay[d] != null
+        ? clamp(model.reliabilityByDay[d], 0, 1) : 1;
+      capacityByDay[d] = Math.max(0, (model.usableByDay[d] || 0)) * rel;
     }
-    return [...riskByDeadline.values()].map(r => ({
-      kind: 'remaining-work', deadline: r.deadline, taskIds: r.taskIds, titles: r.titles,
-      needMin: Math.round(r.needMin), reliableMin: Math.round(r.reliableMin),
-      deficitMin: Math.round(r.maxDeficit), severity: (r.maxDeficit / Math.max(1, r.needMin)) >= 0.25 ? 'high' : 'moderate'
-    })).sort((a, b) => b.deficitMin - a.deficitMin);
+    const tasks = (model.tasks || []).map(t => ({
+      id: t.id, title: t.title, deadline: t.deadline, gate: t.gate || model.today,
+      expectedMin: t.owedMin, satisfiedMin: 0
+    }));
+    const built = Planning.build({
+      today: model.today, days, window: { start: 0, end: 1 },
+      dailyCap: Infinity, tasks, capacityByDay
+    });
+    return built.risks;
   }
 
   /* Physically over-booked days (fixed + protected + placed exceed the cap). */

@@ -77,15 +77,19 @@ const Scheduler = (() => {
     }
   }
 
-  /* Next free slot of `duration` at or after fromDate/fromMin. */
-  function nextFreeSlot(task, duration, fromDate, fromMin, busyByDate, dayWindow, holidays, caps) {
+  /* Next free slot of `duration` at or after fromDate/fromMin.
+     `taskLoadByDate` (optional Map<date,minutes>) is the authoritative
+     *task-work* load per day used for the daily-cap check, so fixed meetings
+     never consume the task budget. Falls back to summing busy segments. */
+  function nextFreeSlot(task, duration, fromDate, fromMin, busyByDate, dayWindow, holidays, caps, taskLoadByDate) {
     const allowed = windowsFor(task, dayWindow);
     const cap = caps && caps.dailyCap != null ? caps.dailyCap : Infinity;
     const maxDays = task.deadline ? Math.max(0, U.diffDays(fromDate, task.deadline)) + 14 : 30;
     for (let d = fromDate, i = 0; i <= maxDays; d = U.addDays(d, 1), i++) {
       if (holidays && holidays.has(d)) continue;
       if (cap !== Infinity) {
-        const dayLoad = (busyByDate.get(d) || []).reduce((n, s) => n + (s.e - s.s), 0);
+        const dayLoad = taskLoadByDate ? (taskLoadByDate.get(d) || 0)
+          : (busyByDate.get(d) || []).reduce((n, s) => n + (s.e - s.s), 0);
         if (dayLoad + duration > cap) continue;
       }
       let frees = subtractWindows(allowed, busyByDate.get(d) || []);
@@ -149,7 +153,11 @@ const Scheduler = (() => {
     /** @type {Map<string,{s:number,e:number}[]>} */
     const oursByDate = new Map(); // segments placed by this plan
     /** @type {Map<string,number>} */
-    const load = new Map(); // planned task-minutes per day
+    const load = new Map(); // task-minutes per day (existing + newly placed)
+    // Seed with authoritative existing task-work load (protected + done + kept
+    // pending) so the daily cap matches what the shared model / monitor use.
+    // Fixed meetings are intentionally excluded from this budget.
+    if (opts.initialTaskLoad) for (const [d, m] of opts.initialTaskLoad) load.set(d, m);
     const streak = new Map();              // continuous work run per day
     const placements = new Map();
     const tasksById = new Map((tasksIn || []).map(t => [t.id, t]));

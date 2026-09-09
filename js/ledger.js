@@ -118,26 +118,22 @@ const Ledger = (() => {
     };
   }
 
-  /* A calibration object the robustness scorer can query. The number is a
-     *historical success estimate* until there are enough settled outcomes to
-     call it a probability. Sparse data is shrunk toward the robustness-implied
-     prior and carries a deliberately WIDE confidence interval; it narrows and
-     stops hedging as evidence accumulates. */
-  const MATURE_OUTCOMES = 30;   // below this we say "estimate", not "probability"
-  const LEAD = 20;              // additive smoothing toward the prior
+  /* A calibration object the robustness scorer can query. Confidence is
+     based on the EFFECTIVE LOCAL sample size near the displayed robustness
+     range — not the total history — and the word "probability" is reserved
+     for sufficient local evidence; otherwise it is an "estimate", tagged
+     "· limited evidence" when the local neighbourhood is thin. The interval
+     is wide when local evidence is scarce and narrows as it accumulates. */
+  const MATURE_OUTCOMES = 30;   // local outcomes to earn the word "probability"
+  const MIN_LOCAL = 5;          // local outcomes below which evidence is "limited"
+  const LEAD = 20;              // additive smoothing toward the robustness prior
 
   function calibration(predictions) {
     const ev = evaluate(predictions);
     const curve = ev.curve.filter(b => b.n >= 3 && b.rate != null);
     const ready = ev.ready && curve.length >= 1;
-    const n = ev.settled;
-    const mature = n >= MATURE_OUTCOMES;
-    const labelFor = () => {
-      if (!ready) return null;
-      return mature ? 'Historical success probability' : 'Historical success estimate';
-    };
-    // nearest empirical bucket for a robustness score
-    function empirical(score) {
+    // nearest bucket (and its local sample size) for a robustness score
+    function nearestBucket(score) {
       if (!curve.length) return null;
       let best = curve[0], bestDist = Infinity;
       for (const b of curve) {
@@ -145,27 +141,38 @@ const Ledger = (() => {
         const d = Math.abs(mid - score);
         if (d < bestDist) { bestDist = d; best = b; }
       }
-      const others = curve.filter(b => b.hi <= best.lo).map(b => b.rate);
+      return best;
+    }
+    function empirical(b) {
+      if (!b) return null;
+      const others = curve.filter(x => x.hi <= b.lo).map(x => x.rate);
       const lo = others.length ? Math.max(...others) : 0;
-      return clamp(Math.max(best.rate, lo * 0.9), 0, 1);
+      return clamp(Math.max(b.rate, lo * 0.9), 0, 1);
     }
     return {
-      ready, settled: n, samples: ev.withActual, curve, mature,
+      ready, settled: ev.settled, samples: ev.withActual, curve,
+      // mature overall (kept for the panel); per-score maturity is local
+      mature: ev.settled >= MATURE_OUTCOMES,
       estimateFor(score) {
-        if (!ready) return { value: null, label: null, mature: false };
-        const emp = empirical(score);
+        if (!ready) return { value: null, label: null, mature: false, localN: 0 };
+        const b = nearestBucket(score);
+        const localN = b ? b.n : 0;
+        const emp = empirical(b);
         const prior = clamp(score / 100, 0, 1);
-        const w = n / (n + LEAD);                 // weight on data vs prior
+        const w = localN / (localN + LEAD);          // weight on LOCAL data vs prior
         const pe = clamp(w * emp + (1 - w) * prior, 0, 1);
-        // wider when sparse: prior-blend spread + statistical width
-        const stat = 1.96 * Math.sqrt((pe * (1 - pe)) / Math.max(n, 1));
-        const half = clamp((1 - w) * 0.28 + stat, 0.06, 0.5);
+        const stat = 1.96 * Math.sqrt((pe * (1 - pe)) / Math.max(localN, 1));
+        const half = clamp((1 - w) * 0.30 + stat, 0.06, 0.5);
+        const mature = localN >= MATURE_OUTCOMES;
+        const label = !mature && localN < MIN_LOCAL
+          ? 'Historical success estimate · limited evidence'
+          : mature ? 'Historical success probability' : 'Historical success estimate';
         return {
           value: Math.round(pe * 100),
           low: Math.round(clamp(pe - half, 0, 1) * 100),
           high: Math.round(clamp(pe + half, 0, 1) * 100),
           confidence: Math.round(w * 100),
-          mature, label: labelFor()
+          localN, mature, label
         };
       },
       // numeric convenience kept for the robustness scorer + existing callers

@@ -135,10 +135,17 @@ const Today = (() => {
     const rb = Store.planRobustness();
     const score = rb.score != null ? rb.score : 50;
     const ctx = recoveryCtx(day);
-    const repair = globalThis.Recovery ? Recovery.smallestSafeRepair(ctx) : null;
     const status = globalThis.Monitor ? Store.monitorStatus() : null;
     const risk = status && status.analysis && !status.analysis.ok ? status.analysis.top : null;
-    const proactive = (risk && globalThis.Recovery) ? Recovery.proactiveRepair(ctx, risk, status.profile) : null;
+    // One authoritative planning context feeds BOTH repair paths, so anything
+    // we show has already been validated + feasibility/robustness-checked.
+    const rctx = (globalThis.Planning && Store.repairContext)
+      ? Store.repairContext(status && status.daysList, status && status.profile) : null;
+    const repairCtx = rctx || ctx;
+    const repair = globalThis.Recovery ? Recovery.smallestSafeRepair(repairCtx) : null;
+    const proactive = (risk && globalThis.Recovery)
+      ? Recovery.proactiveRepair(repairCtx, risk, rctx ? undefined : (status && status.profile))
+      : null;
     const nxt = nextUp();
     const tl = timeline(day);
     const rsks = risks(ctx);
