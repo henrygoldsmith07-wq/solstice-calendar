@@ -146,10 +146,22 @@ const Scheduler = (() => {
     const globalState = opts.globalState || null;
     const hourRel = opts.hourReliability || null;   // Map<hour, 0..1 reliability>
     const prefChunk = opts.prefChunk || null;        // preferred chunk length (minutes)
-    // Shared planning model's predicted dependency gates: { taskId: {date,minute} }.
-    // Applied only as a FLOOR (never lets a dependent start earlier than the
-    // placement-derived gate), so scheduler and monitor agree on start instants.
-    const depGates = opts.depGates || null;
+    // §1: consume the shared model's earliest LEGAL START per task (never a
+    // task's own completion as its start floor). Applied only as a floor.
+    const depStart = opts.depStartByTask || opts.depGates || null;
+    // §2: one shared now = {date, minute}; nothing may be placed before it.
+    const now = opts.now || null;
+    // §3: reliability-adjusted REMAINING capacity per day (effective minutes).
+    // When present the scheduler cannot allocate more than the shared model
+    // says will really be usable (e.g. 170 effective, never 240).
+    const effDaily = opts.effectiveDailyCap || null;
+    const placedEff = new Map(); // real minutes placed THIS pass, per day
+    const effLeft = d => {
+      if (!effDaily) return Infinity;
+      const base = effDaily[d]; if (base == null) return Infinity;
+      return Math.max(0, base - (placedEff.get(d) || 0));
+    };
+    const firstDayMin = (d) => (now && now.date === d) ? Math.max(dayWindow.start, now.minute) : dayWindow.start;
 
     // ---- mutable plan state -----------------------------------------
     const busyByDate = new Map();
@@ -216,8 +228,8 @@ const Scheduler = (() => {
           gateDate = gs.lastEnd.date; gateMin = gs.lastEnd.min;
         }
       }
-      if (depGates && depGates[t.id]) {   // shared-model predicted completion as a floor
-        const g = depGates[t.id];
+      if (depStart && depStart[t.id]) {   // shared-model earliest legal START as a floor
+        const g = depStart[t.id];
         if (!gateDate || g.date > gateDate || (g.date === gateDate && g.minute > (gateMin ?? 0))) {
           gateDate = g.date; gateMin = g.minute;
         }
@@ -342,7 +354,11 @@ const Scheduler = (() => {
 
         const cand = allowedDaysFor(t).filter(d => {
           if (holidays && holidays.has(d)) return false;
-          const frees = subtractWindows(allowed, busyByDate.get(d) || []);
+          if (effLeft(d) < Math.min(minB, res.unscheduled)) return false;   // §3 reliability-adjusted room
+          // §2: on today, the free window starts at `now` — never in the past.
+          const floor = firstDayMin(d);
+          const frees = subtractWindows(allowed, busyByDate.get(d) || [])
+            .map(([f, g]) => [Math.max(f, floor), g]).filter(([f, g]) => g > f);
           if (!frees.length) return false;
           const room = frees.reduce((n, [f, t2]) => n + (t2 - f), 0);
           return room >= Math.min(minB, res.unscheduled);
@@ -362,17 +378,20 @@ const Scheduler = (() => {
         for (const day of cand) {
           if (res.unscheduled <= 0) break;
           if (caps.dailyCap !== Infinity && taskLoad(day) >= caps.dailyCap) continue;
+          if (effLeft(day) < Math.min(minB, res.unscheduled)) continue;     // §3 effective room
           const dayReason = baseReason + ' \u00b7 lightest available day';
-          /* dependency instant: clamp windows on the dep's final date */
-          const depClampMin = (gateDate === day && gateMin != null) ? gateMin : 0;
+          /* §2 now-floor + dependency instant: clamp windows on today/dep date */
+          const depClampMin = Math.max(firstDayMin(day), (gateDate === day && gateMin != null) ? gateMin : 0);
           const placed = placeOnDay(t, day, allowed, {
             owed: res.unscheduled, minB, maxB, splittable,
             reasonPrefix: dayReason,
             minStartMinute: depClampMin
           });
           if (placed.length) {
+            const mins = placed.reduce((n, b) => n + (b.end - b.start), 0);
             res.blocks.push(...placed);
-            res.unscheduled -= placed.reduce((n, b) => n + (b.end - b.start), 0);
+            res.unscheduled -= mins;
+            placedEff.set(day, (placedEff.get(day) || 0) + mins);           // consume effective cap
           }
         }
         if (res.unscheduled > 0 && !res._blockers.length) {
@@ -404,8 +423,11 @@ const Scheduler = (() => {
       const { minB, maxB, splittable } = lim;
       const minStartMin = lim.minStartMinute || 0;
       const reasonPrefix = lim.reasonPrefix || '';
-      const capLeft = caps.dailyCap === Infinity ? Infinity :
-        caps.dailyCap - taskLoad(day);
+      // capLeft combines the raw daily task cap and the reliability-adjusted
+      // effective room (§3), so the scheduler never books more than the model.
+      const capLeft = Math.min(
+        caps.dailyCap === Infinity ? Infinity : caps.dailyCap - taskLoad(day),
+        effLeft(day));
       if (capLeft <= 0) return [];
 
       const placed = [];

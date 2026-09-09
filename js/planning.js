@@ -73,10 +73,17 @@ const Planning = (() => {
     return null;
   }
 
-  /* ---------- the authoritative per-day capacity ---------- */
-  function dayCapacity(day, window, dailyCap, reliability) {
+  /* ---------- the authoritative per-day capacity ----------
+     `nowMinute` (null unless this is today) makes the FORWARD capacity real:
+     elapsed free time before `now` is not counted as usable, past intervals
+     cannot host new blocks, and done/protected history is still removed. The
+     structural totals (fixedMin, taskWork, clockCapacity, taskBudget) stay
+     whole-day so robustness density/pack don't drift with the clock. */
+  function dayCapacity(day, window, dailyCap, reliability, nowMinute) {
     day = day || {};
-    const winMin = Math.max(1, window.end - window.start);
+    const wStart = window.start, wEnd = window.end;
+    const winMin = Math.max(1, wEnd - wStart);
+    const startClamp = nowMinute != null ? clamp(nowMinute, wStart, wEnd) : wStart;
     const occAll = merge([...(day.fixed || []), ...(day.protected || []),
       ...(day.movable || []), ...(day.done || [])], window);
     const fixedMin = total(merge(day.fixed || [], window));
@@ -84,17 +91,19 @@ const Planning = (() => {
     const movMin = total(merge(day.movable || [], window));
     const doneMin = total(merge(day.done || [], window));
 
-    const remainingClock = Math.max(0, winMin - total(occAll));           // empty time
-    const clockCapacity = Math.max(0, winMin - fixedMin - protMin);       // task-usable wall time
+    const clockCapacity = Math.max(0, winMin - fixedMin - protMin);       // whole-day task wall time
     const taskWork = protMin + movMin + doneMin;                          // TASK minutes only
-    const taskCapRemaining = dailyCap === Infinity ? remainingClock
+    const taskCapRemaining = dailyCap === Infinity ? Infinity
       : Math.max(0, dailyCap - taskWork);                                 // meetings never eat this
     const taskBudget = Math.min(clockCapacity, dailyCap === Infinity ? clockCapacity : dailyCap);
-    const usable = Math.max(0, Math.min(remainingClock, taskCapRemaining));
-    const freeIntervals = subtractIntervals([[window.start, window.end]], occAll);
+
+    // FORWARD (remaining) capacity — excludes elapsed time before `now`.
+    const freeIntervals = subtractIntervals([[startClamp, wEnd]], occAll);
+    const remainingClock = total(freeIntervals);                          // empty time still ahead
+    const usable = Math.max(0, taskCapRemaining === Infinity ? remainingClock : Math.min(remainingClock, taskCapRemaining));
     return {
       winMin, fixedMin, protectedMin: protMin, movableMin: movMin, doneMin,
-      remainingClock, clockCapacity, taskWork, taskCapRemaining, taskBudget,
+      startClamp, remainingClock, clockCapacity, taskWork, taskCapRemaining, taskBudget,
       usable, reliable: usable * clamp(reliability != null ? reliability : 1, 0, 1),
       freeIntervals
     };
@@ -139,13 +148,17 @@ const Planning = (() => {
    * fixed / protected / placed work is removed from the intervals.
    * ------------------------------------------------------------------ */
   function build({ today, days, window, dailyCap, tasks, occupancyByDay,
-    reliabilityByDay, nowMin, capacityByDay }) {
+    reliabilityByDay, nowMin, now, capacityByDay }) {
     window = window || { start: 480, end: 1260 };
+    // ONE shared "now" = {date, minute}. Callers must pass the same object to
+    // the scheduler, monitor, robustness and recovery. nowMin (legacy) still
+    // works: treated as {date: today, minute: nowMin}.
+    const NOW = now || (nowMin != null ? { date: today, minute: nowMin } : null);
     const pos = {}; days.forEach((d, i) => pos[d] = i);
     const dayState = {};
 
-    // mutable per-day capacity: free intervals (real clock), reliability,
-    // and remaining real task-cap minutes.
+    // mutable per-day capacity: forward free intervals (real clock),
+    // reliability, and remaining real task-cap minutes.
     const caps = {};
     for (const d of days) {
       if (capacityByDay) {
@@ -153,11 +166,12 @@ const Planning = (() => {
         caps[d] = { iv: v > 0 ? [[0, v]] : [], rel: 1, capLeft: Infinity };
         continue;
       }
+      const nowMinute = (NOW && NOW.date === d) ? NOW.minute : null;
       const dc = dayCapacity(occupancyByDay[d] || {}, window, dailyCap,
-        reliabilityByDay && reliabilityByDay[d]);
+        reliabilityByDay && reliabilityByDay[d], nowMinute);
       dayState[d] = dc;
       caps[d] = {
-        iv: dc.freeIntervals.map(x => [x[0], x[1]]),   // mutable copy
+        iv: dc.freeIntervals.map(x => [x[0], x[1]]),   // mutable copy (already now-clipped)
         rel: clamp(reliabilityByDay && reliabilityByDay[d] != null ? reliabilityByDay[d] : 1, 0, 1),
         capLeft: dailyCap === Infinity ? Infinity : dc.taskCapRemaining
       };
@@ -165,7 +179,8 @@ const Planning = (() => {
     const ivFloor = capacityByDay ? 0 : window.start;
 
     const tbyId = new Map(tasks.map(t => [t.id, t]));
-    const completion = new Map(); // id -> {date,minute} | null
+    const completion = new Map(); // id -> {date,minute} | null  (predicted finish)
+    const earliestStart = new Map(); // id -> {date,minute}      (legal start gate)
 
     // dependency-topological order (prereqs first), tie-broken by deadline.
     const processed = new Set(); const seq = [];
@@ -186,13 +201,16 @@ const Planning = (() => {
 
     const risks = new Map();
     for (const t of seq) {
-      // gate = own earliest start (today+nowMin), pushed to each prereq's
-      // predicted completion INSTANT; an unfinished prereq blocks.
+      // gate = own earliest legal start (≥ today, ≥ now, ≥ earliestStart),
+      // pushed to each prereq's predicted completion INSTANT; an unfinished
+      // prereq blocks. This is the task's START, kept separate from its
+      // COMPLETION below — the scheduler consumes the start, never the finish.
       let gate = {
         date: (t.earliestStart && t.earliestStart > today) ? t.earliestStart : today,
         minute: window.start
       };
-      if (gate.date === today && nowMin != null) gate.minute = Math.max(window.start, nowMin);
+      if (NOW && (gate.date === today)) gate.minute = Math.max(window.start, NOW.minute);
+      if (NOW && NOW.date > gate.date) gate = { date: NOW.date, minute: NOW.minute };
       let blocked = false;
       for (const dep of t.dependencies || []) {
         const dd = tbyId.get(dep);
@@ -202,6 +220,7 @@ const Planning = (() => {
         if (c === null) { blocked = true; continue; }
         if (after(c, gate)) gate = c;
       }
+      earliestStart.set(t.id, gate);               // §1: the legal START gate
 
       const need = Math.max(0, Math.round((t.expectedMin || 0) - (t.satisfiedMin || 0)));
       const dl = t.deadline || days[days.length - 1];
@@ -265,8 +284,8 @@ const Planning = (() => {
       severity: (r.maxDeficit / Math.max(1, r.needMin)) >= 0.25 ? 'high' : 'moderate'
     })).sort((a, b) => b.deficitMin - a.deficitMin);
 
-    return { dayState, gates: completion, completionBy: completion,
-      risks: riskList, ok: riskList.length === 0 };
+    return { dayState, gates: completion, completionByTask: completion,
+      earliestStartByTask: earliestStart, risks: riskList, ok: riskList.length === 0 };
   }
 
 

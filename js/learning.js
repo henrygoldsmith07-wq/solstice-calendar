@@ -197,7 +197,9 @@ const Learning = (() => {
     return P;
   }
 
-  /* The estimate we *expect* reality to need for a task, conservatively. */
+  /* The estimate we *expect* reality to need for a task, conservatively.
+     This is the raw statistical expectation — used by robustness "demand",
+     which should model reality (including genuinely faster tasks). */
   function expectedDurationMin(task, P) {
     const est = Math.max(5, +(task && (task.estimate ?? task.estimatedDuration)) || 60);
     if (!P || !P.ready) return est;
@@ -206,6 +208,18 @@ const Learning = (() => {
     const row = k && P.byKey ? P.byKey.get(k) : null;
     if (row && row.n >= 3) f = row.factor;
     return Math.round(clamp(est * f, 5, est * 2.5));
+  }
+
+  /* §4 — the ONE authoritative duration Scheduler AND Planning plan to.
+     Explicit conservative policy: strong evidence a task runs FASTER does
+     NOT shrink the scheduled time below the user's own estimate (we never
+     under-book the plan the user asked for); longer evidence DOES extend it.
+     Planning's feasibility and the Scheduler's placement both use this, so
+     there is no hidden divergence. `expectedDurationMin` stays the separate
+     statistical view used only by the robustness model. */
+  function plannedDurationMin(task, P) {
+    const est = Math.max(5, +(task && (task.estimate ?? task.estimatedDuration)) || 60);
+    return Math.max(est, expectedDurationMin(task, P));
   }
 
   /* Normalized per-day model used for a single-day robustness readout. */
@@ -352,7 +366,7 @@ const Learning = (() => {
   }
 
   return {
-    profile, safeProfile, robustnessOf, buildDayModel, expectedDurationMin,
+    profile, safeProfile, robustnessOf, buildDayModel, expectedDurationMin, plannedDurationMin,
     keyFor, shrink, clamp, lenBucket,
     MIN_ACTUALS, MIN_BUCKET, CALIB_SETTLE
   };

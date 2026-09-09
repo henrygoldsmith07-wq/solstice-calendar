@@ -123,11 +123,19 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   task that spans days reports its **chronologically latest** finish, and
   pre-gate minutes are removed while post-gate free intervals survive — and
   every proactive repair is **simulated, validated and re-scored** before it
-  is shown, so `applyChanges()` never rejects a repair we presented. Once
-  enough genuine history exists, the **scheduler plans to the learned expected
-  duration** (e.g. a 60‑min estimate you really take ~78 → it books ~78, with
-  a *why* on the block), so a plan the scheduler makes is never instantly
-  "infeasible" to the monitor — the one gap that let the two disagree.
+  is shown, so `applyChanges()` never rejects a repair we presented. The
+  engines now share the *entire* scheduling truth, not just capacity:
+  **§1** Planning exposes `earliestStartByTask` (the exact legal start after
+  now / earliestStart / prerequisite completion / fixed) and
+  `completionByTask` separately — the scheduler consumes **only** the start
+  gate, never a task's own completion; **§2** one shared `now = {date,minute}`
+  (08:00 / midday / late evening all respected) so no engine counts or places
+  into elapsed time; **§3** reliability is *effective capacity*, not a nudge —
+  if Planning says 170 usable minutes, the scheduler cannot book 240; **§4**
+  one `plannedDurationMin` (learned expectation, conservatively floored at your
+  own estimate — never shortened by "faster" evidence) drives both the
+  scheduler and the monitor, with a *why* shown on the block — so a plan the
+  scheduler makes is never instantly "infeasible" to the monitor.
 - **Honest numbers** — the old "survival probability" is now a 0–100
   **Schedule robustness** index. A calibrated figure is a **Historical success
   estimate** (with a WIDE range, tagged *· limited evidence* when local data is
@@ -211,10 +219,15 @@ to *Local* — no key is needed and no code path can reach the network.
 
 ```
 npm install          # jsdom, for the integration tests
-npm test             # 561 assertions across 15 suites
+npm test             # 584 assertions across 16 suites
 npm run verify       # the local gate: lint + typecheck + every node suite
 npm run verify:ci    # verify + browser E2E + accessibility (needs Playwright)
 ```
+
+Continuous integration runs the same gate on every push/PR via
+`.github/workflows/verify.yml` (`verify` job) plus a Playwright `browser`
+job (desktop + mobile projects, offline self-hosted server; accessibility
+tagged specs).
 
 - `js/util.js` — date/time helpers, overlap-lane layout
 - `js/tz.js` — IANA timezone math, VTIMEZONE generation
@@ -235,9 +248,11 @@ npm run verify:ci    # verify + browser E2E + accessibility (needs Playwright)
   relieve a deadline day *before* it becomes infeasible.
 - `js/planning.js` — **the authoritative scheduling-truth model**: merged
   occupancy, per-day `usable = min(free clock, remaining task cap)` with the
-  task cap independent of meetings, forward-aware dependency gates and a shared
-  earliest-deadline-first feasibility pass. The scheduler, monitor, robustness
-  and recovery all consume it, and repairs are simulated through it.
+  task cap independent of meetings, now-clipped forward intervals from one
+  shared `now`, and a shared earliest-deadline-first feasibility pass that
+  exposes `earliestStartByTask` (legal start) and `completionByTask` (final
+  finish) separately. The scheduler, monitor, robustness and recovery all
+  consume it; repairs are simulated through it.
 - `js/monitor.js` — **forward feasibility**: presents the shared engine's
   earliest-deadline-first result (reliability-weighted) as the "Thursday is
   becoming infeasible" signal; no longer computes its own capacity.
