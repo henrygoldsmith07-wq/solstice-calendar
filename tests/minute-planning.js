@@ -112,6 +112,28 @@ function bld(days, tasks, o) {
   ok(!c || cmpInst(p, c) <= 0, 'shared model never starts C before P finishes');
 }
 
+/* ============ 6b. scheduled prerequisite completes at ACTUAL end ======== */
+{
+  const { o, e } = occ();
+  // P is FULLY scheduled: one movable block Thu 16:00-17:00 (960..1020).
+  e(TODAY).movable.push({ s: 960, e: 1020 });
+  const b = bld([TODAY, D(1)], [
+    { id: 'P', deadline: TODAY, earliestStart: TODAY, dependencies: [], expectedMin: 60, satisfiedMin: 60, lastEnd: { date: TODAY, minute: 1020 } },
+    { id: 'C', deadline: D(1), earliestStart: TODAY, dependencies: ['P'], expectedMin: 60, satisfiedMin: 0 }
+  ], { o, e });
+  eq(b.gates.get('P'), { date: TODAY, minute: 1020 }, 'a fully-scheduled prereq completes at its actual block end (17:00), not its gate (08:00)');
+  const c = b.gates.get('C');
+  ok(c && cmpInst({ date: TODAY, minute: 1020 }, c) <= 0, 'dependent gated to start after the scheduled prereq end');
+  // partially-scheduled task: completion is max(actual block end, predicted new work)
+  const { o: o2, e: e2 } = occ();
+  e2(TODAY).movable.push({ s: 480, e: 540 });        // 60 done-ish scheduled, 8:00-9:00
+  const b2 = bld([TODAY, D(1)], [
+    { id: 'X', deadline: D(1), earliestStart: TODAY, dependencies: [], expectedMin: 900, satisfiedMin: 60, lastEnd: { date: TODAY, minute: 540 } }
+  ], { o: o2, e: e2 });
+  const x = b2.gates.get('X');
+  ok(x && (x.date === D(1) || (x.date === TODAY && x.minute > 540)), 'partially-scheduled task finishes at the LATER of scheduled end and predicted new work');
+}
+
 (async () => {
 await Store.ready;
 

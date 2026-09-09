@@ -247,7 +247,8 @@ const Scheduler = (() => {
     }
 
     function demandOf(t) {
-      const owed = Math.max(0, (t.estimatedDuration || 0) - (t.doneMinutes || 0));
+      const target = t._plannedTarget || t.estimatedDuration || 0;
+      const owed = Math.max(0, target - (t.doneMinutes || 0));
       if (!owed) return 0;
       const daysLeft = t.deadline ? Math.max(1, U.diffDays(today, t.deadline)) : 30;
       return owed / daysLeft;
@@ -309,7 +310,12 @@ const Scheduler = (() => {
     // ---- place each task (with explainability) --------------------
     for (const t of ordered) {
       if (t.schedulingMode === 'manual' || t.completed) continue;
-      const owed0 = Math.max(0, (t.estimatedDuration || 0) - (t.doneMinutes || 0));
+      // §4/§3: schedule the LEARNED expected duration when the profile is
+      // ready (the caller sets `_plannedTarget`), so a plan the Scheduler
+      // produces can never be instantly "infeasible" to the shared Planning
+      // model — which reasons about the very same `expectedMin`.
+      const targetMin = t._plannedTarget || t.estimatedDuration || 0;
+      const owed0 = Math.max(0, targetMin - (t.doneMinutes || 0));
       const res = { blocks: [], unscheduled: owed0, _blockers: [] };
       if (owed0 > 0) {
         const minB = Math.max(5, t.minimumBlock || 25);
@@ -320,7 +326,10 @@ const Scheduler = (() => {
         /* deterministic reason prefix */
         const rp = [];
         if (t.deadline) rp.push('due ' + U.fmtDayShort(t.deadline));
-        rp.push((owed0 !== (t.estimatedDuration||60)) ? owed0 + 'm remaining' : 'needs ' + owed0 + 'm');
+        rp.push((owed0 !== (t._plannedTarget || t.estimatedDuration || 60)) ? owed0 + 'm remaining' : 'needs ' + owed0 + 'm');
+        // §18 explainability: say why we allocated more than the raw estimate.
+        if (t._plannedTarget && t.estimatedDuration && t._plannedTarget > t.estimatedDuration && !(t.doneMinutes > 0))
+          rp.push('learned ~' + t._plannedTarget + 'm (you average longer than ' + t.estimatedDuration + 'm)');
         if (allowed.length === 1 && allowed[0][1] - allowed[0][0] <= 300)
           rp.push(allowed[0][0] < 720 ? 'morning window' : allowed[0][0] >= 1020 ? 'evening slot' : 'afternoon window');
         if (t.flexibility === 'protected') rp.push('protected');
@@ -420,6 +429,10 @@ const Scheduler = (() => {
               if (len < Math.min(owed, minB)) { cur = wEnd; break; } // day full by policy
             } else if (roomCap < owed) break;                        // can't fit whole task under cap
             if (len < Math.min(owed, minB)) break;
+            // §3 invariant: never emit a block smaller than minimumBlock. A
+            // tail under the minimum (e.g. after learned-duration inflation)
+            // stays honestly UNSCHEDULED rather than becoming an invalid runt.
+            if (len < minB) break;
 
             let gapNeed = 0;
             if (streakHere > 0 && streakHere + len > caps.breakAfter) gapNeed = caps.breakMin;
