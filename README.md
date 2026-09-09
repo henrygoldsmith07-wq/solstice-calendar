@@ -38,17 +38,19 @@ vercel --prod   # production
 ```
 
 Included deploy config:
-- `vercel.json` — `buildCommand: ""` plus `outputDirectory: "."`. There is no
-  build; the empty build command tells Vercel to deploy the repo root as a
-  **pure static site**, skipping its Node build pipeline entirely. Also
-  carries security + cache headers (the app shell `/` and `sw.js` stay fresh
-  so updates land immediately).
+- `vercel.json` — `framework: null` (disables framework auto-detection so
+  Vercel never tries to build this as a Node/Vite/Playwright project),
+  `buildCommand: ""` (no build), `installCommand: "npm ci"` (deterministic
+  from the lockfile) and `outputDirectory: "."`. Together these keep the
+  deploy a **pure static site**. Also carries security + cache headers (the
+  app shell `/` and `sw.js` stay fresh so updates land immediately).
 - `package.json` — carries a deliberate **no-op `build` script** as a
-  fallback. Because a `package.json` exists at the root, Vercel otherwise
-  classifies this as a Node project and refuses to deploy without one
-  (`missing_build_script`). Leave these three settings alone — removing them
-  breaks the deploy.
-- `.vercelignore` — keeps tests and dev files out of the deployment
+  fallback (in case a Project-Settings build command still runs it) plus an
+  `engines.node` pin so the build image resolves a supported runtime. Leave
+  these alone — removing them can block the deploy.
+- `.vercelignore` — keeps tests AND all dev/tooling files (`scripts/`, `docs/`,
+  `e2e/`, `types/`, `playwright.config.js`, `eslint.config.js`, `server.js`)
+  out of the deployment, so nothing there can be mistaken for framework inputs.
 - `manifest.webmanifest` + `icon.svg` + `sw.js` — on HTTPS the app becomes an
   **installable PWA** that keeps working offline (the service worker only
   registers on HTTPS, so local development is unaffected)
@@ -115,9 +117,13 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   monitor calls infeasible; recovery can't propose a move validation rejects).
   It merges overlapping events so they are counted **once**, keeps the daily
   **task cap independent of meetings** (`usable = min(free clock, remaining
-  task cap)`), resolves **dependency chains forward** (an unfinished
-  prerequisite gates its dependents at its *predicted* completion), and every
-  proactive repair is **simulated, validated and re-scored** before it is shown.
+  task cap)`), models capacity as **intervals with exact instants** — a
+  dependency is gated to its prerequisite's predicted completion *minute*
+  ("Physics finishes Thu 18:00 → Chemistry can't use Thu before 18:00"), a
+  task that spans days reports its **chronologically latest** finish, and
+  pre-gate minutes are removed while post-gate free intervals survive — and
+  every proactive repair is **simulated, validated and re-scored** before it
+  is shown, so `applyChanges()` never rejects a repair we presented.
 - **Honest numbers** — the old "survival probability" is now a 0–100
   **Schedule robustness** index. A calibrated figure is a **Historical success
   estimate** (with a WIDE range, tagged *· limited evidence* when local data is
@@ -201,7 +207,7 @@ to *Local* — no key is needed and no code path can reach the network.
 
 ```
 npm install          # jsdom, for the integration tests
-npm test             # 517 assertions across 14 suites
+npm test             # 542 assertions across 15 suites
 ```
 
 - `js/util.js` — date/time helpers, overlap-lane layout

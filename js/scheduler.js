@@ -146,6 +146,10 @@ const Scheduler = (() => {
     const globalState = opts.globalState || null;
     const hourRel = opts.hourReliability || null;   // Map<hour, 0..1 reliability>
     const prefChunk = opts.prefChunk || null;        // preferred chunk length (minutes)
+    // Shared planning model's predicted dependency gates: { taskId: {date,minute} }.
+    // Applied only as a FLOOR (never lets a dependent start earlier than the
+    // placement-derived gate), so scheduler and monitor agree on start instants.
+    const depGates = opts.depGates || null;
 
     // ---- mutable plan state -----------------------------------------
     const busyByDate = new Map();
@@ -210,6 +214,12 @@ const Scheduler = (() => {
         if (gs.lastEnd && (!gateDate || gs.lastEnd.date > gateDate ||
             (gs.lastEnd.date === gateDate && gs.lastEnd.min > (gateMin ?? 0)))) {
           gateDate = gs.lastEnd.date; gateMin = gs.lastEnd.min;
+        }
+      }
+      if (depGates && depGates[t.id]) {   // shared-model predicted completion as a floor
+        const g = depGates[t.id];
+        if (!gateDate || g.date > gateDate || (g.date === gateDate && g.minute > (gateMin ?? 0))) {
+          gateDate = g.date; gateMin = g.minute;
         }
       }
       return { satisfied: true, gateDate, gateMin, blockers };

@@ -76,10 +76,13 @@ const Recovery = (() => {
   function relocateAlone(ctx, blk) {
     const dur = blk.end - blk.start;
     const win = ctx.dayWindow || { start: 480, end: 1260 };
-    const startDay = blk.date < ctx.today ? ctx.today : blk.date;
+    const gate = gateOf(ctx, blk.taskId);                         // dependency completion instant
+    let startDay = blk.date < ctx.today ? ctx.today : blk.date;
+    if (gate && gate.date > startDay) startDay = gate.date;
     const horizon = ctx.days && ctx.days.length ? ctx.days
       : Array.from({ length: 14 }, (_, i) => U.addDays(startDay, i));
-    const fromMin = (startDay === blk.date) ? Math.max(blk.start, ctx.nowMin || 0) : win.start;
+    let fromMin = (startDay === blk.date) ? Math.max(blk.start, ctx.nowMin || 0) : win.start;
+    if (gate && startDay === gate.date) fromMin = Math.max(fromMin, gate.minute);
     for (const d of horizon) {
       if (d < startDay) continue;
       if (ctx.holidays && ctx.holidays.has(d)) continue;
@@ -313,6 +316,13 @@ const Recovery = (() => {
    *   ctx.deficit(moves)  -> Number (authoritative remaining deficit)
    *   ctx.robustness(moves) -> Number (authoritative robustness)
    * ------------------------------------------------------------------ */
+  /* Dependency-instant helpers: a repair must never place a block before
+     its task's gate — the earliest instant its unfinished prerequisites are
+     predicted to have all finished (from the shared Planning model). */
+  function gateOf(ctx, taskId) {
+    const g = ctx.taskGates && ctx.taskGates[taskId];
+    return g || null;   // {date, minute} | null
+  }
   function layoutFromCtx(ctx) {
     const out = [];
     for (const t of ctx.tasks) for (let idx = 0; idx < (t.blocks || []).length; idx++) {
@@ -465,24 +475,27 @@ const Recovery = (() => {
     const win = ctx.dayWindow || { start: 480, end: 1260 };
     const dailyCap = (ctx.caps && ctx.caps.dailyCap) || Infinity;
     const P = globalThis.Planning;
+    const gate = gateOf(ctx, blk.taskId);                       // dependency completion instant
+    const from = (gate && gate.date > minDate) ? gate.date : minDate;
     for (const d of (ctx.days || [])) {
-      if (d < minDate) continue;
+      if (d < from) continue;
       if (maxDate && d > maxDate) break;
       if (ctx.holidays && ctx.holidays.has(d)) continue;
       if (blk.deadline && d > blk.deadline) continue;
+      const earliest = (d === from && gate) ? Math.max(win.start, gate.minute) : win.start;
       const occ = occupancyOf(layout.filter(x => !(x.taskId === blk.taskId && x.idx === blk.idx)), d);
       const fixed = (ctx.fixedByDate.get(d) || []).map(s => ({ s: s.s, e: s.e }));
       const occWithFixed = { fixed: [...fixed, ...occ.fixed], protected: occ.protected,
         movable: occ.movable, done: occ.done };
-      let freeMin;
-      if (P) freeMin = P.dayCapacity(occWithFixed, win, dailyCap, 1);
-      const startMin = P ? (freeMin.freeIntervals[0] ? freeMin.freeIntervals[0][0] : null) : null;
       let fit = null;
-      if (P && startMin != null) {
-        // earliest fit ≥ window.start that clears occupancy within a free interval
-        for (const [fs, fe] of freeMin.freeIntervals) { if (fe - fs >= dur) { fit = { start: fs, end: fs + dur }; break; } }
+      if (P) {
+        const free = P.dayCapacity(occWithFixed, win, dailyCap, 1);
+        for (const [fs, fe] of free.freeIntervals) {
+          const s = Math.max(fs, earliest);
+          if (fe - s >= dur) { fit = { start: s, end: s + dur }; break; }
+        }
       } else {
-        fit = earliestFit(ctx, d, dur, win.start, blockersFromLayout(layout, ctx, d, blk));
+        fit = earliestFit(ctx, d, dur, earliest, blockersFromLayout(layout, ctx, d, blk));
       }
       if (!fit) continue;
       if (P && (P.dayCapacity({ ...occWithFixed, movable: [...occWithFixed.movable, { s: fit.start, e: fit.end }] }, win, dailyCap, 1).remainingClock < 0)) continue;

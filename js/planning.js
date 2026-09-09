@@ -118,86 +118,126 @@ const Planning = (() => {
   }
 
   /* ------------------------------------------------------------------ *
-   * build — one pass that yields capacity, forward dependency gates and
-   * the earliest-deadline-first feasibility verdict. Everyone reads THIS.
+   * build — the minute-accurate, time-aware scheduling-truth engine.
    *
-   * tasks: [{ id,title,deadline,earliestStart,dependencies,flexibility,
-   *           expectedMin, satisfiedMin }]  (satisfiedMin = done + protected
-   *           kept + non-conflicting scheduled; the remaining debt is
-   *           expectedMin − satisfiedMin).
-   * occupancyByDay: { [ymd]: {fixed:[],protected:[],movable:[],done:[]} }
+   * Capacity is represented as INTERVALS per day, not day totals, so an
+   * unfinished prerequisite's exact completion INSTANT (date + minute) can
+   * gate a dependent to the minute:
+   *
+   *   Physics finishes Thursday 17:10
+   *   → Chemistry cannot consume Thursday capacity before 17:10
+   *
+   * Work is placed ASAP (as-soon-as-possible) forward from each task's gate
+   * to its deadline. A task's completion is the CHRONOLOGICALLY LATEST
+   * minute actually consumed — so work spanning Wednesday + Thursday finishes
+   * on Thursday, never Wednesday. A prerequisite that cannot finish (debt or
+   * blocked) reports completion = null and CONSERVATIVELY BLOCKS dependents
+   * (their gate cannot be satisfied), across arbitrary chains.
+   *
+   * Reliability is a yield factor (reliable minutes = real × reliability);
+   * the daily task cap counts REAL task minutes (never meetings). All of
+   * fixed / protected / placed work is removed from the intervals.
    * ------------------------------------------------------------------ */
-  function build({ today, days, window, dailyCap, tasks, occupancyByDay, reliabilityByDay, nowMin, capacityByDay }) {
+  function build({ today, days, window, dailyCap, tasks, occupancyByDay,
+    reliabilityByDay, nowMin, capacityByDay }) {
+    window = window || { start: 480, end: 1260 };
     const pos = {}; days.forEach((d, i) => pos[d] = i);
-    // mutable pool of reliable minutes per day (the thing work draws from)
-    const cap = {};
     const dayState = {};
+
+    // mutable per-day capacity: free intervals (real clock), reliability,
+    // and remaining real task-cap minutes.
+    const caps = {};
     for (const d of days) {
-      if (capacityByDay) { cap[d] = Math.max(0, capacityByDay[d] || 0); continue; }
-      const dc = dayCapacity(occupancyByDay[d] || {}, window,
-        dailyCap, reliabilityByDay && reliabilityByDay[d]);
-      cap[d] = dc.reliable;
+      if (capacityByDay) {
+        const v = Math.max(0, capacityByDay[d] || 0);
+        caps[d] = { iv: v > 0 ? [[0, v]] : [], rel: 1, capLeft: Infinity };
+        continue;
+      }
+      const dc = dayCapacity(occupancyByDay[d] || {}, window, dailyCap,
+        reliabilityByDay && reliabilityByDay[d]);
       dayState[d] = dc;
+      caps[d] = {
+        iv: dc.freeIntervals.map(x => [x[0], x[1]]),   // mutable copy
+        rel: clamp(reliabilityByDay && reliabilityByDay[d] != null ? reliabilityByDay[d] : 1, 0, 1),
+        capLeft: dailyCap === Infinity ? Infinity : dc.taskCapRemaining
+      };
     }
+    const ivFloor = capacityByDay ? 0 : window.start;
 
     const tbyId = new Map(tasks.map(t => [t.id, t]));
-    const done = new Map(); // taskId -> completion date string or null
-    const risks = new Map(); // deadline -> {needMin, reliableMin, maxDeficit, taskIds, titles}
+    const completion = new Map(); // id -> {date,minute} | null
 
-    // process dependency-topologically; within the same frontier by deadline
-    const topo = orderTasks(tasks);
-    const order = topo.slice().sort((a, b) =>
-      (a.deadline || '9999') < (b.deadline || '9999') ? -1 : (a.deadline || '9999') > (b.deadline || '9999') ? 1 : 0);
-    // deps-before-dependent (recursively) so chains gate conservatively; the
-    // deadline-ordered sweep gives a deterministic primary sequence.
+    // dependency-topological order (prereqs first), tie-broken by deadline.
     const processed = new Set(); const seq = [];
     const visit = t => {
       if (processed.has(t.id)) return;
       processed.add(t.id);
-      for (const d of t.dependencies || []) { const dep = tbyId.get(d); if (dep) visit(dep); }
+      for (const dep of t.dependencies || []) { const dd = tbyId.get(dep); if (dd) visit(dd); }
       seq.push(t);
     };
-    for (const t of order) visit(t);
+    const byDeadline = (orderTasks(tasks)).slice().sort((a, b) =>
+      (a.deadline || '9999') < (b.deadline || '9999') ? -1 : (a.deadline || '9999') > (b.deadline || '9999') ? 1 : 0);
+    for (const t of byDeadline) visit(t);
 
+    // compare two instants {date,minute}
+    const after = (a, b) => a.date > b.date || (a.date === b.date && a.minute > b.minute);
+
+    const risks = new Map();
     for (const t of seq) {
-      // earliest gate = own earliestStart / today, and every prereq's PREDICTED
-      // completion (forward-aware). An unfinished prereq that cannot complete
-      // pushes the gate past the horizon → conservative blockage.
-      let gate = t.earliestStart && t.earliestStart > today ? t.earliestStart : today;
+      // gate = own earliest start (today+nowMin), pushed to each prereq's
+      // predicted completion INSTANT; an unfinished prereq blocks.
+      let gate = {
+        date: (t.earliestStart && t.earliestStart > today) ? t.earliestStart : today,
+        minute: window.start
+      };
+      if (gate.date === today && nowMin != null) gate.minute = Math.max(window.start, nowMin);
       let blocked = false;
-      for (const d of t.dependencies || []) {
-        const dep = tbyId.get(d);
-        if (!dep) continue;
-        const c = done.get(dep.id);
-        if (c === undefined) continue;      // not in this batch (external) → trust current data
-        if (c === null) { blocked = true; continue; } // prereq infeasible
-        if (c >= gate) gate = c;
+      for (const dep of t.dependencies || []) {
+        const dd = tbyId.get(dep);
+        if (!dd) continue;
+        if (!completion.has(dep)) continue;         // external/unknown → trust data
+        const c = completion.get(dep);
+        if (c === null) { blocked = true; continue; }
+        if (after(c, gate)) gate = c;
       }
-      const need = Math.max(0, (t.expectedMin || 0) - (t.satisfiedMin || 0));
-      const dl = t.deadline || days[days.length - 1];
-      const start = Math.max(0, pos[gate] != null ? pos[gate] : 0);
-      const end = pos[dl] != null ? pos[dl] : days.length - 1;
-      if (need <= 5) { done.set(t.id, gate); t._gate = gate; t._debtMin = 0; continue; }
 
-      let left = need, lastDay = null, avail = 0;
-      if (!blocked && end >= start) {
-        for (let i = start; i <= end; i++) avail += cap[days[i]];
-        // reserve latest days first so earlier-deadline work stays protected
-        for (let i = end; i >= start && left > 0; i--) {
-          const d = days[i]; const take = Math.min(left, cap[d]);
-          if (take > 0) { cap[d] -= take; left -= take; lastDay = d; }
+      const need = Math.max(0, Math.round((t.expectedMin || 0) - (t.satisfiedMin || 0)));
+      const dl = t.deadline || days[days.length - 1];
+      if (need <= 5) { completion.set(t.id, gate); continue; }
+
+      let left = need, placedRel = 0, done = false, comp = null;
+      const startIdx = Math.max(0, pos[gate.date] != null ? pos[gate.date] : 0);
+      const endIdx = pos[dl] != null ? pos[dl] : days.length - 1;
+      if (!blocked) {
+        outer:
+        for (let i = startIdx; i <= endIdx && i < days.length; i++) {
+          const c = caps[days[i]]; if (!c || c.rel <= 0 || c.capLeft <= 0) continue;
+          for (const seg of c.iv) {
+            if (seg[1] <= seg[0]) continue;
+            const s = (i === startIdx) ? Math.max(seg[0], gate.minute, ivFloor) : Math.max(seg[0], ivFloor);
+            if (seg[1] <= s) continue;
+            let real = Math.min(seg[1] - s, c.capLeft === Infinity ? (seg[1] - s) : c.capLeft);
+            if (real <= 0) continue;
+            const yieldRel = real * c.rel;
+            if (yieldRel >= left) {
+              const realUse = Math.min(real, Math.ceil(left / c.rel));
+              const endMin = s + realUse;
+              seg[0] = endMin; if (c.capLeft !== Infinity) c.capLeft -= realUse;
+              comp = { date: days[i], minute: endMin }; done = true; break outer;
+            }
+            seg[0] = seg[1]; if (c.capLeft !== Infinity) c.capLeft -= real;
+            left -= yieldRel; placedRel += yieldRel;
+          }
         }
-      } else { avail = 0; left = need; }
-      const debt = Math.max(0, Math.round(left));
-      t._gate = gate; t._debtMin = debt;
-      // A prerequisite that cannot FINISH (still in debt, or already blocked)
-      // conservatively blocks its dependents — it must not be assumed to leave
-      // the future open. Only a fully-satisfied prereq contributes a real gate.
-      done.set(t.id, (blocked || debt > 5) ? null : (lastDay || gate));
-      if (debt > 5) {
+      }
+
+      const debt = done ? 0 : Math.max(0, Math.round(left));
+      completion.set(t.id, done ? comp : null);
+      if (!done) {
+        const avail = Math.max(0, Math.round(placedRel));
         const cur = risks.get(dl) || { deadline: dl, taskIds: [], titles: [], needMin: 0, reliableMin: 0, maxDeficit: 0 };
         cur.taskIds.push(t.id); cur.titles.push(t.title || t.id);
-        cur.needMin += need; cur.reliableMin += Math.max(0, avail);
+        cur.needMin += need; cur.reliableMin += avail;
         cur.maxDeficit = Math.max(cur.maxDeficit, debt);
         risks.set(dl, cur);
       }
@@ -210,8 +250,10 @@ const Planning = (() => {
       severity: (r.maxDeficit / Math.max(1, r.needMin)) >= 0.25 ? 'high' : 'moderate'
     })).sort((a, b) => b.deficitMin - a.deficitMin);
 
-    return { dayState, capacityByDay: cap, gates: done, risks: riskList, ok: riskList.length === 0 };
+    return { dayState, gates: completion, completionBy: completion,
+      risks: riskList, ok: riskList.length === 0 };
   }
+
 
   /* Physical-overbook detection straight from the shared day states: a day
      whose wall-clock occupancy leaves no usable time while work is owed. */
