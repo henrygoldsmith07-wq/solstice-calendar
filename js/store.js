@@ -1776,7 +1776,100 @@ const Store = (() => {
     const model = horizonModel(daysList, prof);
     const calib = globalThis.Ledger ? Ledger.calibration(db.predictions || []) : null;
     const r = Learning.robustnessOf(model, prof, calib);
-    return { score: r.score, probability: r.probability, calibrated: r.calibrated, drivers: r.drivers, model, profile: prof };
+    return { score: r.score, probability: r.probability, calibrated: r.calibrated,
+      estimateLabel: r.estimateLabel, mature: r.mature, intervalLow: r.intervalLow,
+      intervalHigh: r.intervalHigh, confidence: r.confidence, drivers: r.drivers, model, profile: prof };
+  }
+
+  /* learned reliability discount for a day (neutral 1 when no data). */
+  function reliabilityFactor(date, prof) {
+    if (!prof) return 1;
+    let f = 1;
+    if (prof.dowReliability && prof.dowReliability.size) {
+      const r = prof.dowReliability.get(U.dowOf(date));
+      if (r != null) f *= Math.max(0.5, Math.min(1, r));
+    }
+    if (prof.hourReliability && prof.hourReliability.size) {
+      let s = 0, n = 0; for (const v of prof.hourReliability.values()) { s += v; n++; }
+      if (n) f *= 0.7 + 0.3 * (s / n);
+    }
+    return Math.max(0.5, Math.min(1, f));
+  }
+
+  /* Forward feasibility: assemble the numeric model from live data and let
+     Monitor reason about whether the REMAINING work still fits safely. */
+  function monitorStatus(days) {
+    if (!globalThis.Learning || !globalThis.Monitor) return null;
+    const s = db.settings, today = U.today();
+    const window = { start: s.taskWindowStart || 8 * 60, end: s.taskWindowEnd || 21 * 60 };
+    const winMin = Math.max(1, window.end - window.start);
+    const prof = Learning.profile(db.outcomes || []);
+
+    let daysList = (days || Array.from({ length: 7 }, (_, i) => U.addDays(today, i))).slice();
+    let maxDl = daysList[daysList.length - 1] || today;
+    for (const t of db.tasks) if (!t.completed && t.deadline && t.deadline > maxDl) maxDl = t.deadline;
+    if (maxDl > (daysList[daysList.length - 1] || today)) {
+      daysList = [];
+      for (let d = today, guard = 0; U.cmp(d, maxDl) <= 0 && guard < 45; d = U.addDays(d, 1), guard++) daysList.push(d);
+    }
+
+    const fixedByDay = {}, taskMinByDay = {};
+    // scheduled work that a (possibly new) conflict now displaces does not
+    // count as satisfied capacity — it becomes remaining work to re-plan.
+    const conflictKeys = new Set((findConflicts() || []).map(c => c.taskId + '|' + c.blockIdx));
+    for (const occ of expand(today, maxDl, { all: true })) {
+      if (occ.isTask) {
+        if (occ.done || conflictKeys.has(occ.id + '|' + occ.blockIdx)) continue;
+        taskMinByDay[occ.date] = (taskMinByDay[occ.date] || 0) + Math.max(0, (occ.end || 0) - (occ.start || 0));
+        continue;
+      }
+      if (occ.isHoliday) { fixedByDay[occ.date] = (fixedByDay[occ.date] || 0) + winMin; continue; }
+      if (occ.start == null) continue;
+      fixedByDay[occ.date] = (fixedByDay[occ.date] || 0) + Math.max(0, Math.min(winMin, (occ.end || 0) - (occ.start || 0)));
+    }
+    const capTask = s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity;
+    const usableByDay = {}, reliabilityByDay = {}, overbook = [];
+    for (const d of daysList) {
+      const fixedMin = fixedByDay[d] || 0;
+      const placedTaskMin = taskMinByDay[d] || 0;
+      const workable = Math.min(winMin, capTask === Infinity ? winMin : capTask);
+      usableByDay[d] = Math.max(0, Math.min(winMin, workable) - fixedMin - placedTaskMin);
+      reliabilityByDay[d] = reliabilityFactor(d, prof);
+      if (fixedMin + placedTaskMin > winMin + 5)
+        overbook.push({ date: d, loadMin: fixedMin + placedTaskMin, capMin: winMin });
+    }
+
+    // dependency / earliest-start gate per task
+    const depEnd = new Map();
+    for (const t of db.tasks) {
+      let last = null;
+      for (const b of t.blocks || []) {
+        if (b.done) { if (!last || b.date > last) last = b.date; }
+      }
+      depEnd.set(t.id, last);
+    }
+    const tasks = [];
+    for (const t of db.tasks) {
+      if (t.completed) continue; // manual tasks still represent real debt for feasibility
+      const satisfied = (t.blocks || []).reduce((n, b, i) => {
+        if (b.done) return n + (b.end - b.start);
+        if (conflictKeys.has(t.id + '|' + i)) return n;   // displaced by a new conflict
+        if (b.date >= today) return n + (b.end - b.start);
+        return n;
+      }, 0);
+      const expected = Learning.expectedDurationMin(t, prof);
+      const owedMin = Math.max(0, expected - satisfied);
+      let gate = t.earliestStart && t.earliestStart > today ? t.earliestStart : today;
+      for (const dep of t.dependencies || []) {
+        const de = depEnd.get(dep); const dt = db.tasks.find(x => x.id === dep);
+        if (dt && !dt.completed) continue; // unresolved dependency handled by planner blockers
+        if (de && de >= gate) gate = U.addDays(de, 0);
+      }
+      tasks.push({ id: t.id, title: t.title, deadline: t.deadline, gate, expectedMin: expected, owedMin });
+    }
+    const rb = planRobustness(daysList);
+    const analysis = Monitor.analyze({ today, days: daysList, usableByDay, reliabilityByDay, tasks, overbook, robustness: rb.score });
+    return { analysis, robustness: rb, profile: prof, daysList, window };
   }
 
   /* async boot: hydrate from IndexedDB (or LS fallback) */
@@ -1795,7 +1888,7 @@ const Store = (() => {
     normalize, expand, occurrenceOf, holidaysFor,
     TASKS_CAL,
     outcomes: () => db.outcomes || [],
-    predictions, addPrediction, findOpenPrediction, settlePrediction, planRobustness, horizonModel,
+    predictions, addPrediction, findOpenPrediction, settlePrediction, planRobustness, horizonModel, monitorStatus,
     tasks, findTask, normalizeTask,
     addTask, updateTask, removeTask, setTaskCompleted,
     toggleTaskBlock, completeBlock, startBlock, stopBlock, measuredMinutes, sumGenuineActual,

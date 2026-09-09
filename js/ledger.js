@@ -118,32 +118,60 @@ const Ledger = (() => {
     };
   }
 
-  /* A calibration object the robustness scorer can query for a *true*
-     probability. Interpolates the reliability curve; returns null-ready
-     until there is enough settled history. */
+  /* A calibration object the robustness scorer can query. The number is a
+     *historical success estimate* until there are enough settled outcomes to
+     call it a probability. Sparse data is shrunk toward the robustness-implied
+     prior and carries a deliberately WIDE confidence interval; it narrows and
+     stops hedging as evidence accumulates. */
+  const MATURE_OUTCOMES = 30;   // below this we say "estimate", not "probability"
+  const LEAD = 20;              // additive smoothing toward the prior
+
   function calibration(predictions) {
     const ev = evaluate(predictions);
     const curve = ev.curve.filter(b => b.n >= 3 && b.rate != null);
+    const ready = ev.ready && curve.length >= 1;
+    const n = ev.settled;
+    const mature = n >= MATURE_OUTCOMES;
+    const labelFor = () => {
+      if (!ready) return null;
+      return mature ? 'Historical success probability' : 'Historical success estimate';
+    };
+    // nearest empirical bucket for a robustness score
+    function empirical(score) {
+      if (!curve.length) return null;
+      let best = curve[0], bestDist = Infinity;
+      for (const b of curve) {
+        const mid = (b.lo + Math.min(b.hi, 100)) / 2;
+        const d = Math.abs(mid - score);
+        if (d < bestDist) { bestDist = d; best = b; }
+      }
+      const others = curve.filter(b => b.hi <= best.lo).map(b => b.rate);
+      const lo = others.length ? Math.max(...others) : 0;
+      return clamp(Math.max(best.rate, lo * 0.9), 0, 1);
+    }
     return {
-      ready: ev.ready && curve.length >= 1,
-      settled: ev.settled,
-      samples: ev.withActual,
-      curve,
+      ready, settled: n, samples: ev.withActual, curve, mature,
+      estimateFor(score) {
+        if (!ready) return { value: null, label: null, mature: false };
+        const emp = empirical(score);
+        const prior = clamp(score / 100, 0, 1);
+        const w = n / (n + LEAD);                 // weight on data vs prior
+        const pe = clamp(w * emp + (1 - w) * prior, 0, 1);
+        // wider when sparse: prior-blend spread + statistical width
+        const stat = 1.96 * Math.sqrt((pe * (1 - pe)) / Math.max(n, 1));
+        const half = clamp((1 - w) * 0.28 + stat, 0.06, 0.5);
+        return {
+          value: Math.round(pe * 100),
+          low: Math.round(clamp(pe - half, 0, 1) * 100),
+          high: Math.round(clamp(pe + half, 0, 1) * 100),
+          confidence: Math.round(w * 100),
+          mature, label: labelFor()
+        };
+      },
+      // numeric convenience kept for the robustness scorer + existing callers
       probabilityFor(score) {
-        if (!this.ready || !curve.length) return null;
-        // nearest bucket, blended toward the next for smoothness
-        let best = curve[0], bestDist = Infinity;
-        for (const b of curve) {
-          const mid = (b.lo + Math.min(b.hi, 100)) / 2;
-          const d = Math.abs(mid - score);
-          if (d < bestDist) { bestDist = d; best = b; }
-        }
-        // mild monotonic nudge: high robustness should never read below a
-        // neighbouring low bucket's rate
-        const others = curve.filter(b => b.hi <= best.lo).map(b => b.rate);
-        const lo = others.length ? Math.max(...others) : 0;
-        const rate = clamp(Math.max(best.rate, lo * 0.9), 0, 1);
-        return Math.round(rate * 100);
+        const e = this.estimateFor(score);
+        return e.value == null ? null : e.value;
       }
     };
   }
@@ -162,13 +190,15 @@ const Ledger = (() => {
     if (ev.overrunRate != null) out.push(`${ev.overrunRate}% of tracked sessions overran their estimate.`);
     if (ev.completionRate != null) out.push(`${ev.completionRate}% of planned tasks completed on time.`);
     if (ev.rescheduleAvg != null && ev.rescheduleAvg > 0) out.push(`Averages ${ev.rescheduleAvg} reschedule(s) per plan.`);
-    out.push(ev.ready
-      ? `Backtest ready — ${ev.settled} outcomes calibrate the probability.`
-      : `Robustness index only — need ${Math.max(0, (globalThis.Learning ? Learning.CALIB_SETTLE : 8) - ev.settled)} more outcomes for a true probability.`);
+    out.push(!ev.ready
+      ? `Robustness index only — need ${Math.max(0, (globalThis.Learning ? Learning.CALIB_SETTLE : 8) - ev.settled)} more outcomes before I'll estimate success at all.`
+      : ev.settled < MATURE_OUTCOMES
+        ? `Historical success *estimate* from ${ev.settled} outcomes — I report it as a range, not a probability, until ${MATURE_OUTCOMES}.`
+        : `Mature calibration — ${ev.settled} outcomes back a real success probability.`);
     return out;
   }
 
-  return { recordForPlan, settle, evaluate, calibration, insights };
+  return { recordForPlan, settle, evaluate, calibration, insights, MATURE_OUTCOMES, LEAD };
 })();
 
 if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Ledger"] = Ledger; }

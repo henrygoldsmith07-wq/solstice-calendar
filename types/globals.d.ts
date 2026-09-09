@@ -21,3 +21,4 @@ declare const Learning: any;
 declare const Ledger: any;
 declare const Recovery: any;
 declare const Today: any;
+declare const Monitor: any;

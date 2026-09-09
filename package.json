@@ -5,7 +5,7 @@
   "description": "Local-first calendar web app — no account, no server, no tracking.",
   "scripts": {
     "build": "echo \"Static site — nothing to build; Vercel serves the repo root.\"",
-    "test": "node tests/test.js && node tests/ai.js && node tests/idb.js && node tests/reminders.js && node tests/subscriptions.js && node tests/analytics.js && node tests/recurrence.js && node tests/tasks.js && node tests/scheduler-invariants.js && node tests/assistant.js && node tests/adaptive.js && node tests/integration.js",
+    "test": "node tests/test.js && node tests/ai.js && node tests/idb.js && node tests/reminders.js && node tests/subscriptions.js && node tests/analytics.js && node tests/recurrence.js && node tests/tasks.js && node tests/scheduler-invariants.js && node tests/assistant.js && node tests/adaptive.js && node tests/monitor.js && node tests/integration.js",
     "start": "node server.js",
     "lint": "eslint js/",
     "typecheck": "node scripts/typecheck.cjs",

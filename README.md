@@ -89,24 +89,30 @@ on secure origins: desktop **notifications** for reminders and PWA install.
 - **Dark mode** (auto via system preference) and a proper light theme
 
 ### Beyond Google Calendar
-- **Today (execution surface)** — the main place work *happens*: a live
-  **schedule robustness** score (0–100), your **next task** with a **Start**
-  timer that measures *real* elapsed effort, today's timeline, auto-detected
-  risks, and one-click **repair suggestions**. Press `T` or tap *Today*.
-- **Adaptive learning loop** — Capture → Plan → Execute → Observe → Repair →
-  Learn → Better plan. Every plan is recorded as a *prediction*, every
-  completion *settles* it against what really happened, and the gap calibrates
-  the next plan. It learns, conservatively and only from genuine data: duration
-  error by task/project, reliable times of day, day-of-week reliability,
-  preferred block lengths, reschedule frequency, calendar-density effects,
-  context-switching cost, and repeated missed/overrun patterns. With sparse
-  data it falls back to safe defaults — it never treats *scheduled* time as
-  *actual* effort.
-- **Schedule robustness (was "survival probability")** — the simulator now
-  reports a 0–100 **robustness index**, not a raw Monte-Carlo percentage. A
-  true, calibrated *probability* appears only once the backtest has enough
-  settled outcomes to earn it; until then it plainly says "index, not a
-  probability".
+- **Today (your home screen)** — the default first-run view and the main place
+  work *happens*: current **schedule robustness** (0–100), your **next task**
+  with a **Start/Finish** timer that measures *real* elapsed effort,
+  **upcoming feasibility risk**, a suggested **repair**, today's timeline, and
+  detected risks. Press `T` or tap *Today*.
+- **Adaptive learning loop** — Plan → Monitor → Predict failure → Repair →
+  Execute → Learn → Better plan. Every plan is recorded as a *prediction*,
+  every completion *settles* it against what really happened, and the gap
+  calibrates the next plan. It learns, conservatively and only from genuine
+  data: duration error by task/project, reliable times of day, day-of-week
+  reliability, preferred block lengths, reschedule frequency, calendar-density
+  effects, context-switching cost, and repeated missed/overrun patterns. With
+  sparse data it falls back to safe defaults — it never treats *scheduled* time
+  as *actual* effort.
+- **Forward feasibility monitoring** — continuously checks the *remaining*
+  plan (deadlines, expected real duration, usable time, fixed events, protected
+  blocks, dependency gates, daily limits, learned reliable times and current
+  robustness) and flags a deadline day as "becoming infeasible" **before** it
+  is missed — then proposes the smallest safe repair.
+- **Honest numbers** — the old "survival probability" is now a 0–100
+  **Schedule robustness** index. A calibrated figure is labelled a **Historical
+  success estimate** (with a wide range) until at least **30** settled outcomes
+  exist, after which it becomes a **success probability**. Learned duration bias
+  is counted exactly once in the robustness model.
 - **Continuous recovery** — when work overruns, starts late, is skipped, moved
   or becomes infeasible, Solstice proposes the **smallest safe repair**
   (deadlines → fixed events → protected blocks → fewest moves → least
@@ -202,9 +208,14 @@ npm test             # 445 assertions across 12 suites
 - `js/recovery.js` — **continuous recovery**: the smallest safe repair for an
   overrun / late / skipped / moved / infeasible block, ordered by
   deadlines → fixed → protected → fewest moves → least movement → preferred
-  times, with a reviewable robustness delta.
+  times, with a reviewable robustness delta. Also **proactive** repairs that
+  relieve a deadline day *before* it becomes infeasible.
+- `js/monitor.js` — **forward feasibility**: an earliest-deadline-first,
+  reliability-weighted capacity model that predicts when remaining work will
+  not fit safely and raises the "Thursday is becoming infeasible" signal.
 - `js/store.js` — persistence, calendars, events + tasks, undo/redo, the
-  Start-session timer, prediction/outcome recording, central validator
+  Start-session timer, prediction/outcome recording, plan-robustness +
+  `monitorStatus` assembly, central validator
 - `js/nlp.js` — offline natural-language event parser
 - `js/ai.js` — optional cloud providers (OpenRouter/Gemini/Mistral)
   behind an explicit opt-in abstraction
