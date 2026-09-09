@@ -16,6 +16,9 @@ require('../js/nlp.js');
 require('../js/ai.js');
 const U = globalThis.U, Scheduler = globalThis.Scheduler, Store = globalThis.Store,
       NLP = globalThis.NLP, AI = globalThis.AI;
+// deterministic clock for this suite: the scheduler floors "today" at `now`
+// (§2), so tests that place blocks at fixed times must not inherit wall time.
+U.nowMin = () => 8 * 60;
 
 (async () => {
 await Store.ready;
