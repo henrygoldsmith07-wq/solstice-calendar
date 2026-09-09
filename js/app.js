@@ -185,6 +185,24 @@ const App = (() => {
     });
   }
 
+  /* ---------------- continuous feasibility watch ----------------
+     Periodically re-checks forward feasibility; nudges the user once per
+     newly-appearing risk (never spamming the same one). */
+  let lastRiskKey = null;
+  function feasibilityWatchTick() {
+    try {
+      if (!globalThis.Monitor || !globalThis.Store || !Store.monitorStatus) return;
+      const st = Store.monitorStatus();
+      const top = st && st.analysis && !st.analysis.ok ? st.analysis.top : null;
+      const key = top ? (top.kind + ':' + top.deadline + ':' + top.deficitMin) : null;
+      if (key && key !== lastRiskKey && globalThis.UI && UI.toast) {
+        UI.toast(Monitor.headline(top).split('\n')[0] + ' — open Today to review a repair',
+          { label: 'Review', onClick: () => Views.openToday() });
+      }
+      lastRiskKey = key;
+    } catch (e) { /* the watch must never break the app */ }
+  }
+
   /* ---------------- boot ---------------- */
 
   async function boot() {
@@ -194,9 +212,16 @@ const App = (() => {
     UI.init();
     if (globalThis["TaskUI"]) TaskUI.init();
     Store.onChange(() => Views.render());
-    // mobile default view: agenda-style day (desktop keeps saved pref)
-    if (globalThis["Views"] && Views.isMobile()) Views.setView('mday');
-    else Views.setView(Store.settings().defaultView || 'week');
+    // Today is the home surface on first run; returning users keep their pref.
+    const s = Store.settings();
+    if (!s.firstRunDone) {
+      Views.setView('today');
+      Store.setSetting('firstRunDone', true);
+    } else {
+      let start = s.defaultView || 'week';
+      if (Views.isMobile() && start === 'week') start = 'mday';
+      Views.setView(start);
+    }
 
     bindButtons();
     bindKeys();
@@ -206,9 +231,11 @@ const App = (() => {
     setInterval(() => {
       Views.updateNowLine();
       UI.renderUpcoming();
+      feasibilityWatchTick();
     }, 30000);
     initReminders();
     initSubscriptions();
+    feasibilityWatchTick(); // proactive check shortly after boot too
 
     /* offline shell + installability on HTTPS deploys (Vercel etc.);
        never registered for local dev or file:// */

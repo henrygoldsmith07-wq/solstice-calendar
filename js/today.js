@@ -26,6 +26,18 @@ const Today = (() => {
     return score >= 90 ? 'low' : score >= 76 ? 'ok' : score >= 55 ? 'warn' : 'danger';
   }
 
+  /* Honest wording: never call it a probability until the backtest is mature
+     (>= 30 settled outcomes). Sparse data is shown as a WIDE range. */
+  function estimateLine(rb) {
+    const settled = ((Store.predictions && Store.predictions()) || []).filter(p => p.settled).length;
+    if (rb.probability == null || !rb.calibrated)
+      return 'A robustness index (0–100), not a probability yet — keep logging outcomes.';
+    const label = rb.estimateLabel || 'Historical success estimate';
+    if (rb.mature)
+      return `${label}: about ${rb.probability}% on-time (${settled} outcomes).`;
+    return `${label}: about ${rb.probability}% on-time (range ${rb.intervalLow}–${rb.intervalHigh}%, only ${settled} outcomes — widens to a probability at 30).`;
+  }
+
   /* ---------------- context builders (pure views over Store) -------- */
 
   function fixedByDate(fromYmd, toYmd) {
@@ -124,6 +136,9 @@ const Today = (() => {
     const score = rb.score != null ? rb.score : 50;
     const ctx = recoveryCtx(day);
     const repair = globalThis.Recovery ? Recovery.smallestSafeRepair(ctx) : null;
+    const status = globalThis.Monitor ? Store.monitorStatus() : null;
+    const risk = status && status.analysis && !status.analysis.ok ? status.analysis.top : null;
+    const proactive = (risk && globalThis.Recovery) ? Recovery.proactiveRepair(ctx, risk, status.profile) : null;
     const nxt = nextUp();
     const tl = timeline(day);
     const rsks = risks(ctx);
@@ -138,9 +153,7 @@ const Today = (() => {
       U.el('div', { class: 'tr-score' }, U.el('b', null, String(score)), U.el('span', null, '/100')),
       U.el('div', { class: 'tr-meta' },
         U.el('strong', null, 'Schedule robustness: ' + bandLabel(score)),
-        U.el('small', null, rb.probability != null && rb.calibrated
-          ? `On-time success ≈ ${rb.probability}% (calibrated on ${(Store.predictions() || []).filter(p => p.settled).length} tracked outcomes)`
-          : 'A robustness index (0–100), not a probability yet — keep logging outcomes.')),
+        U.el('small', { class: 'tr-est' }, estimateLine(rb))),
       U.el('div', { class: 'tr-bar' }, U.el('span', { style: `width:${clamp(score, 2, 100)}%` })));
     header.append(meter);
     wrap.append(header);
@@ -163,6 +176,23 @@ const Today = (() => {
       next.append(U.el('div', { class: 'tn-empty' }, 'Nothing scheduled to start — plan your day (P) or add a task.'));
     }
     wrap.append(next);
+
+    /* forward feasibility risk + proactive repair */
+    if (risk) {
+      const card = U.el('div', { class: 'today-feas ' + (risk.severity === 'high' ? 'danger' : 'warn') });
+      card.append(U.el('div', { class: 'tf-label' }, 'Feasibility watch'));
+      card.append(U.el('pre', { class: 'tf-summary' }, (proactive && proactive.summary) || (status && status.analysis.headline) || ''));
+      if (proactive && proactive.changes && proactive.changes.length) {
+        const btns = U.el('div', { class: 'tf-actions' });
+        const apply = U.el('button', { class: 'btn primary' }, 'Apply repair');
+        apply.addEventListener('click', () => { applyRepair(proactive.changes); });
+        const review = U.el('button', { class: 'btn' }, 'Review');
+        review.addEventListener('click', () => TaskUI.openProposalModal(proactive.summary, proactive.changes));
+        btns.append(apply, review);
+        card.append(btns);
+      }
+      wrap.append(card);
+    }
 
     /* repair suggestion */
     if (repair && repair.changes && repair.changes.length) {

@@ -239,6 +239,147 @@ const Recovery = (() => {
     return changes.concat(pushes);
   }
 
+  /* relocate a single block into the earliest legal slot on/after minDate
+     (and on-or-before maxDate), touching nothing else. */
+  function relocateToWindow(ctx, blk, minDate, maxDate) {
+    const dur = blk.end - blk.start;
+    const win = ctx.dayWindow || { start: 480, end: 1260 };
+    for (const d of (ctx.days || [])) {
+      if (d < minDate) continue;
+      if (maxDate && d > maxDate) break;
+      if (ctx.holidays && ctx.holidays.has(d)) continue;
+      if (blk.deadline && d > blk.deadline) continue;
+      const blockers = immovableOn(ctx, d)
+        .concat(movableOn(ctx, d).filter(m => !(m.taskId === blk.taskId && m.idx === blk.idx))
+          .map(m => ({ s: m.start, e: m.end })));
+      const fit = earliestFit(ctx, d, dur, win.start, blockers);
+      if (fit) return { kind: 'move', taskId: blk.taskId, idx: blk.idx, _title: blk.title,
+        deadline: blk.deadline, from: { date: blk.date, start: blk.start, end: blk.end },
+        to: { date: d, start: fit.start, end: fit.end } };
+    }
+    return null;
+  }
+
+  /* Horizon robustness (matches the Store's own number) for a hypothetical
+     change set, so a proactive repair can honestly report 61 → 86. */
+  function horizonRobustness(ctx, changes, prof) {
+    if (!globalThis.Learning) return null;
+    const win = ctx.dayWindow || { start: 480, end: 1260 };
+    const winMin = Math.max(1, win.end - win.start);
+    const apply = ctx.tasks.flatMap(t => (t.blocks || []).map((b, idx) => ({
+      taskId: t.id, idx, date: b.date, start: b.start, end: b.end, done: !!b.done })));
+    for (const c of (changes || [])) {
+      if (c.kind === 'remove') { const i = apply.findIndex(x => x.taskId === c.taskId && x.idx === c.idx); if (i >= 0) apply.splice(i, 1); continue; }
+      if (c.kind === 'add') { apply.push({ taskId: c.taskId, idx: -1, ...clone(c.block), done: false }); continue; }
+      const x = apply.find(y => y.taskId === c.taskId && y.idx === c.idx);
+      if (x) Object.assign(x, clone(c.to));
+    }
+    const today = ctx.today;
+    const modelTasks = [];
+    for (const t of ctx.tasks) {
+      if (t.completed) continue;
+      const future = apply.filter(b => b.taskId === t.id && !b.done && b.date >= today);
+      const placedMin = future.reduce((n, b) => n + (b.end - b.start), 0);
+      const blockDates = [...new Set(future.map(b => b.date))];
+      const lastDate = blockDates.slice().sort().pop() || null;
+      modelTasks.push({ id: t.id, title: t.title, estimate: t.estimatedDuration || placedMin,
+        placedMin, blockDates, lastDate, weight: 1,
+        deadlineSafe: !t.deadline || (lastDate ? lastDate <= t.deadline : true) });
+    }
+    let capacity = 0;
+    for (const d of (ctx.days || [])) {
+      let open = winMin;
+      for (const seg of (ctx.fixedByDate.get(d) || [])) open -= Math.max(0, Math.min(win.end, seg.e) - Math.max(win.start, seg.s));
+      capacity += Math.max(0, open);
+    }
+    return Learning.robustnessOf({ days: ctx.days, window: win, capacity, fixedByDate: ctx.fixedByDate, tasks: modelTasks }, prof).score;
+  }
+
+  /* ---- proactive repair: fix a forward-infeasibility before it bites ---- */
+  function proactiveRepair(ctx, risk, profIn) {
+    if (!risk || !risk.deadline) return null;
+    const prof = profIn || ctx.profile || null;
+    const D = risk.deadline;
+    const tight = new Set(risk.taskIds || []);
+    const need = Math.max(0, (risk.deficitMin || 0));
+
+    // borrowers = movable pending work in the pressured window whose own
+    // deadline is AFTER the binding day → pushing it past D returns capacity
+    // to the tight tasks without endangering the borrower.
+    const candidates = [];
+    for (const t of ctx.tasks) {
+      if (t.flexibility === 'protected' || tight.has(t.id)) continue;
+      const canMovePast = !t.deadline || t.deadline > D;
+      if (!canMovePast) continue;
+      (t.blocks || []).forEach((b, idx) => {
+        if (b.done || b.date > D) return;
+        const move = relocateToWindow(ctx, { taskId: t.id, idx, title: t.title, date: b.date,
+          start: b.start, end: b.end, deadline: t.deadline }, U.addDays(D, 1), t.deadline);
+        if (move) candidates.push({ move, freed: (b.end - b.start), movement: Math.abs(U.diffDays(b.date, move.to.date)) });
+      });
+    }
+    // fewest moves, biggest free-up per move, least movement
+    candidates.sort((a, b) => b.freed - a.freed || a.movement - b.movement);
+
+    let changes = [], freed = 0;
+    const usedKey = new Set();
+    for (const c of candidates) {
+      const k = c.move.taskId + '|' + c.move.idx;
+      if (usedKey.has(k)) continue;
+      changes.push(c.move); usedKey.add(k); freed += c.freed;
+      if (freed >= need) break;
+    }
+
+    let cleared = freed >= need;
+    // fallback: relocate one tight block into any in-window slack (per-day relief)
+    if (!cleared && !changes.length) {
+      for (const t of ctx.tasks) {
+        if (t.flexibility === 'protected' || !tight.has(t.id)) continue;
+        (t.blocks || []).forEach((b, idx) => {
+          if (cleared || b.done || b.date > D) return;
+          const solo = relocateAlone(ctx, { taskId: t.id, idx, title: t.title,
+            date: b.date, start: b.start, end: b.end, deadline: t.deadline });
+          if (solo) { changes = [solo]; cleared = true; }
+        });
+        if (cleared) break;
+      }
+    }
+
+    const before = horizonRobustness(ctx, [], prof);
+    const after = cleared ? horizonRobustness(ctx, changes, prof) : before;
+    const moves = changes.filter(c => c.kind === 'move');
+    const summary = proactiveSummary(risk, moves, cleared, before, after);
+    return { risk, changes, summary, cleared,
+      robustnessBefore: before, robustnessAfter: after,
+      delta: (before != null && after != null) ? after - before : null };
+  }
+
+  function proactiveSummary(risk, moves, cleared, before, after) {
+    const who = (risk.titles && risk.titles.length) ? risk.titles.slice(0, 3).join(' + ') : 'the remaining work';
+    const lines = [];
+    lines.push(`${(globalThis.Monitor ? Monitor.dayLabel(risk.deadline) : risk.deadline)} is becoming infeasible.`);
+    lines.push('');
+    lines.push(`${who} need ~${risk.needMin} min.`);
+    lines.push(`Only ${risk.reliableMin} reliable minutes remain before their deadlines.`);
+    lines.push('');
+    if (cleared && moves.length) {
+      lines.push('Recommended repair');
+      for (const m of moves) {
+        lines.push(`${m._title} → ${globalThis.U ? U.DOWS_S[U.dowOf(m.to.date)] + ' ' + U.fmtTimeShort(m.to.start) : m.to.date}`);
+      }
+      if (moves.length === 1) lines.push('');
+      if (moves.length === 1) lines.push('Everything else stays unchanged.');
+    } else if (!moves.length) {
+      lines.push('No safe move found — trim scope or extend the deadline.');
+    } else {
+      lines.push('Suggested relief (still tight — review before applying)');
+      for (const m of moves) lines.push(`${m._title} → ${m.to.date}`);
+    }
+    if (before != null && after != null && after !== before) lines.push('', `Robustness ${before} → ${after}`);
+    else if (before != null) lines.push('', `Robustness ${before} (unchanged)`);
+    return lines.join('\n');
+  }
+
   /* ---- top level: the smallest safe repair for the current state ---- */
   function smallestSafeRepair(ctx, opts = {}) {
     const prof = ctx.profile || (globalThis.Learning && Learning.profile(Store && Store.outcomes ? Store.outcomes() : [])) || null;
@@ -296,7 +437,7 @@ const Recovery = (() => {
     return lines.join('\n');
   }
 
-  return { detect, smallestSafeRepair, repairOverrun, relocateAlone, cascadeDay, immovableOn, movableOn, earliestFit, score, _buildSummary: buildSummary };
+  return { detect, smallestSafeRepair, proactiveRepair, repairOverrun, relocateAlone, relocateToWindow, cascadeDay, immovableOn, movableOn, earliestFit, score, horizonRobustness, _buildSummary: buildSummary };
 })();
 
 if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Recovery"] = Recovery; }

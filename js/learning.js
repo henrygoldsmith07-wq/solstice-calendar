@@ -259,11 +259,15 @@ const Learning = (() => {
     const capacity = Math.max(0, model.capacity != null ? model.capacity
       : nDays * winMin);
 
-    // expected real demand: conservative duration * history bias + context
-    let demand = 0, boundaries = 0, deadlineOk = 0, deadlineTot = 0, taskMin = 0;
+    // Expected real demand: each task's duration already carries the learned
+    // MEAN bias (expectedDurationMin multiplies by the calibration factor),
+    // so the mean must NOT be added again here. The extra buffer represents
+    // only the *spread* (uncertainty around that mean), counted once.
+    let baseSum = 0, demand = 0, boundaries = 0, deadlineOk = 0, deadlineTot = 0, taskMin = 0;
     const perDay = new Map();
     for (const t of (model.tasks || [])) {
       const est = Math.max(0, +t.estimate || 0);
+      baseSum += est;
       demand += Learning.expectedDurationMin(t, prof);
       taskMin += (t.placedMin || est);
       deadlineTot++; if (t.deadlineSafe !== false) deadlineOk++;
@@ -273,9 +277,12 @@ const Learning = (() => {
     }
     for (const [, c] of perDay) boundaries += Math.max(0, c - 1);
 
+    // mean bias lives in `demand` (via the factor); contingency = spread only.
+    const meanOverrun = Math.max(0, demand - baseSum); // already inside demand
+    const contingency = demand * clamp(prof.spread, 0, 0.5) * 0.6;
     const ctxCost = prof.contextCost * boundaries;
-    const overrun = demand * Math.max(0, prof.bias);
-    const need = demand + overrun + ctxCost;
+    const need = demand + contingency + ctxCost;
+    void meanOverrun;
 
     const coverage = need > 0 ? clamp(capacity / need, 0, 2) : 1.5;
     const pack = capacity > 0 ? clamp(taskMin / capacity, 0, 1.5) : 1;
@@ -306,13 +313,27 @@ const Learning = (() => {
       { key: 'history',  label: 'Personal history', weight: 8,  value: parts.history }
     ].map(d => ({ ...d, pct: clamp(Math.round(d.value / d.weight * 100), 0, 100) }));
 
-    // a *true* probability only exists once the backtest has calibrated us
+    // A *historical success estimate* is surfaced once the backtest has a
+    // few settled outcomes; it is only called a probability once it is
+    // mature. Sparse data yields a wider confidence interval (see Ledger).
     let probability = null, calibrated = false;
-    if (calib && calib.ready && typeof calib.probabilityFor === 'function') {
-      const p = calib.probabilityFor(score);
-      if (p != null) { probability = p; calibrated = true; }
+    const est = { label: null, mature: false, low: null, high: null, confidence: 0 };
+    if (calib && calib.ready) {
+      const e = (typeof calib.estimateFor === 'function') ? calib.estimateFor(score)
+        : { value: (typeof calib.probabilityFor === 'function' ? calib.probabilityFor(score) : null) };
+      if (e && e.value != null) {
+        probability = e.value; calibrated = true;
+        est.label = e.label || null; est.mature = !!e.mature;
+        est.low = e.low != null ? e.low : null; est.high = e.high != null ? e.high : null;
+        est.confidence = e.confidence != null ? e.confidence : 0;
+      }
     }
-    return { score, drivers, probability, calibrated, coverage: Math.round(coverage * 100) };
+    return {
+      score, drivers, probability, calibrated,
+      estimateLabel: est.label, mature: est.mature, intervalLow: est.low, intervalHigh: est.high,
+      confidence: est.confidence, coverage: Math.round(coverage * 100),
+      need: Math.round(need), capacity: Math.round(capacity)
+    };
   }
 
   return {

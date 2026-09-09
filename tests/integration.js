@@ -37,7 +37,7 @@ const dom = new JSDOM(html, {
 
 const window = dom.window, document = window.document;
 for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
-                 'idb.js', 'store.js', 'ledger.js', 'recovery.js', 'nlp.js', 'ai.js', 'subscriptions.js',
+                 'idb.js', 'store.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'ai.js', 'subscriptions.js',
                  'ics.js', 'views.js', 'ui.js', 'ui-tasks.js', 'reminders.js',
                  'assistant.js', 'today.js', 'app.js']) {
   window.eval(fs.readFileSync(path.join(ROOT, 'js', f), 'utf8'));
@@ -83,7 +83,10 @@ const fire = (el, type, opts = {}) => {
 
   /* ---------- A. boot ---------- */
   ok(!window.__errors.length, 'no boot errors: ' + window.__errors.join('; '));
-  Views.render();
+  // first run lands on Today (the home / execution surface)
+  ok(!!$('.today'), 'first-run default view is Today');
+  ok(!!$('.today-robust'), 'Today shows the robustness meter on boot');
+  Views.setView('week'); Views.render();
   ok($$('#view .evt').length > 0, 'week view renders event blocks');
   ok($$('.bar').length > 0, 'all-day banner rendered');
   ok($$('.minical-day').length >= 35, 'mini calendar rendered');
