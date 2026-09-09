@@ -2,3 +2,10 @@ tests
 server.js
 node_modules
 *.log
+# dev / tooling that must not influence the static deploy (framework detection)
+scripts
+docs
+e2e
+types
+playwright.config.js
+eslint.config.js

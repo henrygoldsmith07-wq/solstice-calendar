@@ -151,8 +151,9 @@ const Ledger = (() => {
     }
     return {
       ready, settled: ev.settled, samples: ev.withActual, curve,
-      // mature overall (kept for the panel); per-score maturity is local
-      mature: ev.settled >= MATURE_OUTCOMES,
+      // mature ONLY where a single robustness band has enough local evidence
+      // — never because the grand total crossed a line.
+      mature: curve.some(b => b.n >= MATURE_OUTCOMES),
       estimateFor(score) {
         if (!ready) return { value: null, label: null, mature: false, localN: 0 };
         const b = nearestBucket(score);
@@ -183,7 +184,9 @@ const Ledger = (() => {
     };
   }
 
-  /* Human summary for the backtest panel. */
+  /* Human summary for the backtest panel. Success wording follows the SAME
+     local-evidence rule as estimateFor(): never a "probability" from the
+     grand total alone — a band must have enough observations near it. */
   function insights(ev) {
     const out = [];
     if (!ev || !ev.settled) { out.push('No predictions tracked yet — plans start being tested from now on.'); return out; }
@@ -197,11 +200,15 @@ const Ledger = (() => {
     if (ev.overrunRate != null) out.push(`${ev.overrunRate}% of tracked sessions overran their estimate.`);
     if (ev.completionRate != null) out.push(`${ev.completionRate}% of planned tasks completed on time.`);
     if (ev.rescheduleAvg != null && ev.rescheduleAvg > 0) out.push(`Averages ${ev.rescheduleAvg} reschedule(s) per plan.`);
+    // local evidence: the largest single robustness band that is populated
+    const bands = (ev.curve || []).filter(b => b.rate != null);
+    const best = bands.reduce((m, b) => (!m || b.n > m.n ? b : m), null);
+    const localN = best ? best.n : 0;
     out.push(!ev.ready
-      ? `Robustness index only — need ${Math.max(0, (globalThis.Learning ? Learning.CALIB_SETTLE : 8) - ev.settled)} more outcomes before I'll estimate success at all.`
-      : ev.settled < MATURE_OUTCOMES
-        ? `Historical success *estimate* from ${ev.settled} outcomes — I report it as a range, not a probability, until ${MATURE_OUTCOMES}.`
-        : `Mature calibration — ${ev.settled} outcomes back a real success probability.`);
+      ? `Robustness index only — need ${Math.max(1, (globalThis.Learning ? Learning.CALIB_SETTLE : 8) - ev.settled)} more settled outcomes before I'll estimate success at all.`
+      : localN >= MATURE_OUTCOMES
+        ? `Success probability is calibrated near robustness ${best.lo}–${best.hi} (${localN} outcomes in that band).`
+        : `Historical success estimate · limited evidence — the busiest robustness band holds only ${localN} outcome(s); I report a range, not a probability, until ${MATURE_OUTCOMES} sit near it.`);
     return out;
   }
 

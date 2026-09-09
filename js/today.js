@@ -26,16 +26,18 @@ const Today = (() => {
     return score >= 90 ? 'low' : score >= 76 ? 'ok' : score >= 55 ? 'warn' : 'danger';
   }
 
-  /* Honest wording: never call it a probability until the backtest is mature
-     (>= 30 settled outcomes). Sparse data is shown as a WIDE range. */
+  /* Honest wording follows estimateFor(): the word "probability" is used
+     only when the relevant robustness band has enough LOCAL evidence
+     (>= 30 outcomes near it). Sparse data is a WIDE estimate, never a
+     probability — regardless of how many total outcomes exist. */
   function estimateLine(rb) {
     const settled = ((Store.predictions && Store.predictions()) || []).filter(p => p.settled).length;
     if (rb.probability == null || !rb.calibrated)
       return 'A robustness index (0–100), not a probability yet — keep logging outcomes.';
     const label = rb.estimateLabel || 'Historical success estimate';
     if (rb.mature)
-      return `${label}: about ${rb.probability}% on-time (${settled} outcomes).`;
-    return `${label}: about ${rb.probability}% on-time (range ${rb.intervalLow}–${rb.intervalHigh}%, only ${settled} outcomes — widens to a probability at 30).`;
+      return `${label}: about ${rb.probability}% on-time (from the matched robustness band).`;
+    return `${label}: about ${rb.probability}% on-time (range ${rb.intervalLow}–${rb.intervalHigh}%, ${settled} outcomes total — a probability needs enough outcomes near this exact robustness).`;
   }
 
   /* ---------------- context builders (pure views over Store) -------- */

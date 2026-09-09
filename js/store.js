@@ -851,6 +851,23 @@ const Store = (() => {
     }
 
     const busy = busySegmentsForScheduling(today, toYmd, targetIds, planIn);
+    // Shared predicted dependency gates (minute instants) as a placement floor.
+    let depGates = null;
+    try {
+      if (globalThis.Planning && globalThis.Learning) {
+        const gProf = learned || Learning.profile(db.outcomes || []);
+        const gStates = buildDayStates(days, gProf);
+        if (gStates) {
+          const relByDay = {}; for (const d of days) relByDay[d] = reliabilityFactor(d, gProf);
+          const built = Planning.build({ today, days, window: gStates.window, dailyCap: gStates.dailyCap,
+            occupancyByDay: gStates.occ, reliabilityByDay: relByDay,
+            tasks: gStates.demand.map(t => ({ id: t.id, deadline: t.deadline, earliestStart: t.earliestStart,
+              dependencies: t.dependencies, expectedMin: t.expected, satisfiedMin: t.satisfied })) });
+          depGates = {};
+          for (const [id, c] of built.gates) if (c) depGates[id] = c;
+        }
+      }
+    } catch (e) { depGates = null; }
     // existing *task-work* minutes per day (protected + done + non-target
     // pending), excluding the target task's pending movable blocks that are
     // about to be regenerated. Meetings are deliberately NOT included, so the
@@ -883,6 +900,7 @@ const Store = (() => {
           breakMin: Math.max(0, s.breakMinutes || 0)
         },
         initialTaskLoad,
+        depGates,
         // only fed when the profile is `ready`; otherwise null = unchanged behavior
         hourReliability: fb ? fb.hourReliability : null,
         prefChunk: fb ? fb.prefChunk : null
@@ -1822,20 +1840,35 @@ const Store = (() => {
 
   /* A robustness model derived from the shared day states (capacity =
      remaining task budget, fixed = merged event occupancy, so overlapping
-     events are counted once and meetings never eat the task cap). */
+     events are counted once and meetings never eat the task cap). Deadline
+     safety is judged by each task's PREDICTED completion INSTANT from the
+     shared engine, not just the date a block happens to sit on. */
   function horizonModel(days, profile) {
     if (!globalThis.Learning) return null;
     const prof = profile || Learning.profile(db.outcomes || []);
     const states = buildDayStates(days, prof);
     if (!states) return null;
-    const { dayState, demand, blockDatesById, window } = states;
+    const { dayState, demand, blockDatesById, window, dailyCap } = states;
+    // one shared pass: predicted completion instants + dependency gates
+    const reliabilityByDay = {};
+    for (const d of days) reliabilityByDay[d] = reliabilityFactor(d, prof);
+    const built = Planning.build({ today: states.today, days, window, dailyCap,
+      occupancyByDay: states.occ, reliabilityByDay, nowMin: undefined,
+      tasks: demand.map(t => ({ id: t.id, title: t.title, deadline: t.deadline,
+        earliestStart: t.earliestStart, dependencies: t.dependencies,
+        expectedMin: t.expected, satisfiedMin: t.satisfied })) });
+    const finish = built.gates;
     const tasks = demand.map(t => {
       const blockDates = blockDatesById.get(t.id) || [];
-      const lastDate = blockDates.slice().sort().pop() || null;
+      const comp = finish.get(t.id);
+      let deadlineSafe;
+      if (!t.deadline) deadlineSafe = comp !== null;          // unfinished chain task isn't "safe"
+      else if (comp) deadlineSafe = comp.date <= t.deadline;   // chronologically-latest finish day
+      else deadlineSafe = false;                               // cannot finish by its window
       return {
         id: t.id, title: t.title, deadline: t.deadline, estimate: t.estimate,
-        placedMin: t.placedMin, blockDates, lastDate, weight: 1,
-        deadlineSafe: !t.deadline || (lastDate ? lastDate <= t.deadline : true)
+        placedMin: t.placedMin, blockDates, lastDate: (comp ? comp.date : blockDates.slice().sort().pop()) || null,
+        finishMinute: comp ? comp.minute : null, weight: 1, deadlineSafe
       };
     });
     let capacity = 0;
@@ -1846,7 +1879,7 @@ const Store = (() => {
       if (st.fixedMin > 0) fixedByDate.set(d, [{ s: window.start, e: window.start + st.fixedMin }]);
     }
     const total = demand.reduce((n, t) => n + t.estimate, 0);
-    return { days, window, capacity, fixedByDate, tasks, total, dayState };
+    return { days, window, capacity, fixedByDate, tasks, total, dayState, completionBy: finish };
   }
 
   /* Current plan-robustness (0–100) + calibration-gated probability. */
@@ -1962,7 +1995,7 @@ const Store = (() => {
     }
     const baseTasks = db.tasks.filter(t => !t.completed).map(t => ({
       id: t.id, title: t.title, deadline: t.deadline, flexibility: t.flexibility,
-      estimatedDuration: t.estimatedDuration,
+      estimatedDuration: t.estimatedDuration, dependencies: t.dependencies || [],
       blocks: (t.blocks || []).map((b, idx) => ({ date: b.date, start: b.start, end: b.end, done: !!b.done, idx }))
     }));
 
@@ -1981,14 +2014,27 @@ const Store = (() => {
     const robustnessFor = tasks => {
       const states = buildDayStates(daysList, prof, { tasks });
       if (!states) return null;
-      const hm = horizonModel(daysList, prof); void hm;
       const m = modelFromStates(daysList, states, prof);
       return Learning.robustnessOf(m, prof, null).score;
     };
+    // dependency instants: each task's earliest feasible start = the latest
+    // predicted completion of its (unfinished) prerequisites.
+    const compOf = buildFor(baseTasks) || {};
+    const completion = compOf.gates || new Map();
+    const taskGates = {};
+    for (const t of baseTasks) {
+      let g = null;
+      for (const dep of (t.dependencies || [])) {
+        const c = completion.get(dep);
+        if (!c) continue;
+        if (!g || c.date > g.date || (c.date === g.date && c.minute > g.minute)) g = { date: c.date, minute: c.minute };
+      }
+      if (g) taskGates[t.id] = g;
+    }
 
     return {
       today, nowMin: U.nowMin(), days: daysList, tasks: baseTasks, fixedByDate,
-      dayWindow: window, holidays: null, profile: prof,
+      dayWindow: window, holidays: null, profile: prof, taskGates,
       caps: { dailyCap: s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity },
       // authoritative hooks:
       validate(moves) {
