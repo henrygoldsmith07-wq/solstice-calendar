@@ -22,3 +22,4 @@ declare const Ledger: any;
 declare const Recovery: any;
 declare const Today: any;
 declare const Monitor: any;
+declare const Planning: any;

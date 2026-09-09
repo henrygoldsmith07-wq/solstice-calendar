@@ -286,24 +286,39 @@ const Learning = (() => {
 
     const coverage = need > 0 ? clamp(capacity / need, 0, 2) : 1.5;
     const pack = capacity > 0 ? clamp(taskMin / capacity, 0, 1.5) : 1;
-    // fixed-event density inside the working window
-    let fixedWin = 0;
-    if (model.fixedByDate) {
-      for (const d of model.days) for (const s of (model.fixedByDate.get(d) || [])) {
-        fixedWin += Math.max(0, Math.min(window.end, s.e) - Math.max(window.start, s.s));
+
+    // When the shared planning model supplies per-day states, take capacity /
+    // pack / fixed-density straight from it so robustness can never disagree
+    // with the scheduler or the monitor. Otherwise fall back to the model's
+    // own summed fields (unit-test path).
+    let capacityFinal = capacity, taskMinFinal = taskMin, fixedWin = 0;
+    if (model.dayState && model.days && model.days.length) {
+      capacityFinal = 0; taskMinFinal = 0;
+      for (const d of model.days) {
+        const st = model.dayState[d]; if (!st) continue;
+        capacityFinal += st.taskBudget;
+        taskMinFinal += st.taskWork;
+        fixedWin += st.fixedMin;
+      }
+    } else if (model.fixedByDate) {
+      for (const d of model.days) for (const seg of (model.fixedByDate.get(d) || [])) {
+        fixedWin += Math.max(0, Math.min(window.end, seg.e) - Math.max(window.start, seg.s));
       }
     }
+    const coverageFinal = need > 0 ? clamp(capacityFinal / need, 0, 2) : 1.5;
+    const packFinal = capacityFinal > 0 ? clamp(taskMinFinal / capacityFinal, 0, 1.5) : 1;
     const density = clamp(fixedWin / (winMin * nDays || 1), 0, 1);
     const deadlineFrac = deadlineTot ? deadlineOk / deadlineTot : 1;
 
     const parts = {
-      slack:   40 * clamp((coverage - 0.8) / 0.7, 0, 1),
+      slack:   40 * clamp((coverageFinal - 0.8) / 0.7, 0, 1),
       density: 16 * (1 - density),
-      pack:    12 * (1 - pack / 1.5),
+      pack:    12 * (1 - packFinal / 1.5),
       deadline:24 * deadlineFrac,
       history: 8 * clamp(1 - Math.abs(prof.bias) / 0.4, 0, 1)
     };
     const score = clamp(Math.round(parts.slack + parts.density + parts.pack + parts.deadline + parts.history), 3, 99);
+    void coverage; void pack;
 
     const drivers = [
       { key: 'slack',    label: 'Buffered slack',   weight: 40, value: parts.slack },
@@ -331,8 +346,8 @@ const Learning = (() => {
     return {
       score, drivers, probability, calibrated,
       estimateLabel: est.label, mature: est.mature, intervalLow: est.low, intervalHigh: est.high,
-      confidence: est.confidence, coverage: Math.round(coverage * 100),
-      need: Math.round(need), capacity: Math.round(capacity)
+      confidence: est.confidence, coverage: Math.round(coverageFinal * 100),
+      need: Math.round(need), capacity: Math.round(capacityFinal)
     };
   }
 

@@ -851,6 +851,22 @@ const Store = (() => {
     }
 
     const busy = busySegmentsForScheduling(today, toYmd, targetIds, planIn);
+    // existing *task-work* minutes per day (protected + done + non-target
+    // pending), excluding the target task's pending movable blocks that are
+    // about to be regenerated. Meetings are deliberately NOT included, so the
+    // daily task cap stays independent of the calendar.
+    const initialTaskLoad = new Map();
+    for (const t of db.tasks) {
+      const isTarget = targetIds.has(t.id);
+      for (const b of t.blocks || []) {
+        if (b.date < today || b.date > toYmd || b.end <= b.start) continue;
+        const remains = isTarget
+          ? (b.done || (t.flexibility === 'protected' && b.date >= today))
+          : true;
+        if (!remains) continue;
+        initialTaskLoad.set(b.date, (initialTaskLoad.get(b.date) || 0) + (b.end - b.start));
+      }
+    }
     const s = db.settings;
     const res = Scheduler.buildPlan(
       planIn.map(({ _kept, ...rest }) => rest),
@@ -866,6 +882,7 @@ const Store = (() => {
           breakAfter: s.breakAfterMinutes > 0 ? s.breakAfterMinutes : Infinity,
           breakMin: Math.max(0, s.breakMinutes || 0)
         },
+        initialTaskLoad,
         // only fed when the profile is `ready`; otherwise null = unchanged behavior
         hourReliability: fb ? fb.hourReliability : null,
         prefChunk: fb ? fb.prefChunk : null
@@ -1284,6 +1301,23 @@ const Store = (() => {
       }
     }
 
+    /* Daily task-work cap — reported as SOFT capViolations (not a hard rule,
+       so an over-cap day is flagged for the monitor/recovery but a legitimate
+       apply is never rejected). The cap binds TASK work only: meetings are
+       calendar events, never present in `blocks`, so they cannot consume it. */
+    const capViolations = [];
+    if (cap !== Infinity) {
+      const byDateCap = new Map();
+      for (const b of blocks) {
+        const arr = byDateCap.get(b.date) || [];
+        arr.push(b); byDateCap.set(b.date, arr);
+      }
+      for (const [date, list] of byDateCap) {
+        const totalTask = list.reduce((n, b) => n + Math.max(0, b.end - b.start), 0);
+        if (totalTask > cap + 1) capViolations.push({ date, totalTask, cap });
+      }
+    }
+
     /* dependency order */
     for (const t of db.tasks) {
       for (const dep of t.dependencies || []) {
@@ -1304,7 +1338,8 @@ const Store = (() => {
       }
     }
 
-    return { valid: violations.length === 0, violations };
+    return { valid: violations.length === 0, violations, capViolations,
+      hard: violations.length === 0 };
   }
 
   /* Task blocks that overlap fixed events, holidays or each other. */
@@ -1727,45 +1762,91 @@ const Store = (() => {
     return p;
   }
 
-  /* A compact horizon model from live data, for scoring robustness of the
-     plan we are about to commit. Reuses Learning so Today / planner /
-     simulator all agree on one number. */
-  function horizonModel(days, profile) {
-    if (!globalThis.Learning) return null;
-    const s = db.settings;
+  /* ---- shared planning state (single source of scheduling truth) ------
+     One pass builds per-day occupancy (fixed / protected / movable / done)
+     and per-task expected-vs-satisfied effort, then Planning turns it into
+     authoritative day states. horizonModel (robustness) AND monitorStatus
+     (feasibility) BOTH consume it, so the scheduler, monitor and robustness
+     can never disagree about what fits. */
+  function buildDayStates(daysList, prof, override) {
+    if (!globalThis.Planning) return null;
+    const s = db.settings, today = U.today();
     const window = { start: s.taskWindowStart || 8 * 60, end: s.taskWindowEnd || 21 * 60 };
-    const today = U.today();
-    const winMin = Math.max(1, window.end - window.start);
-    const fixedByDate = new Map();
-    for (const occ of expand(today, days[days.length - 1] || today, { all: true })) {
-      if (occ.isTask || occ.start == null) continue;
-      if (occ.isHoliday) { fixedByDate.set(occ.date, [...(fixedByDate.get(occ.date) || []), { s: 0, e: 1440 }]); continue; }
-      fixedByDate.set(occ.date, [...(fixedByDate.get(occ.date) || []), { s: occ.start, e: occ.end }]);
+    const dailyCap = s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity;
+    const lastDay = daysList[daysList.length - 1] || today;
+    const taskList = (override && override.tasks) || db.tasks;
+
+    const occ = {};
+    const ensure = d => occ[d] || (occ[d] = { fixed: [], protected: [], movable: [], done: [] });
+    // fixed calendar occupancy (events + holidays) — reduces wall clock only
+    for (const o of expand(today, lastDay, { all: true })) {
+      if (o.isTask) continue;
+      if (o.isHoliday) { ensure(o.date).fixed.push({ s: window.start, e: window.end }); continue; }
+      if (o.start == null) continue;
+      ensure(o.date).fixed.push({ s: o.start, e: o.end });
     }
-    const tasks = [];
-    for (const t of db.tasks) {
+
+    // scheduled work that a (possibly new) conflict displaces becomes debt,
+    // not satisfied capacity — so a new event correctly creates infeasibility.
+    const conflictKeys = override ? new Set() : new Set((findConflicts() || []).map(c => c.taskId + '|' + c.blockIdx));
+    const demand = [];
+    const blockDatesById = new Map();
+    for (const t of taskList) {
       if (t.completed) continue;
-      const pend = (t.blocks || []).filter(b => !b.done && b.date >= today);
-      const placedMin = pend.reduce((n, b) => n + (b.end - b.start), 0);
-      const blockDates = [...new Set(pend.map(b => b.date))];
-      const lastDate = blockDates.sort().pop() || null;
-      tasks.push({
-        id: t.id, title: t.title, project: t.project, deadline: t.deadline,
-        estimate: t.estimatedDuration || placedMin, placedMin, blockDates, lastDate,
-        weight: 1,
-        deadlineSafe: !t.deadline || (lastDate ? lastDate <= t.deadline : true)
+      let satisfied = 0;
+      const blockDates = [];
+      (t.blocks || []).forEach((b, i) => {
+        if (b.date < today || b.date > lastDay) return;
+        const len = Math.max(0, b.end - b.start);
+        if (b.done) { ensure(b.date).done.push({ s: b.start, e: b.end }); satisfied += len; return; }
+        if (conflictKeys.has(t.id + '|' + i)) return;         // displaced → debt
+        (t.flexibility === 'protected' ? ensure(b.date).protected : ensure(b.date).movable)
+          .push({ s: b.start, e: b.end });
+        satisfied += len; blockDates.push(b.date);
+      });
+      blockDatesById.set(t.id, blockDates);
+      const expected = Learning.expectedDurationMin(t, prof);
+      demand.push({
+        id: t.id, title: t.title, deadline: t.deadline, earliestStart: t.earliestStart,
+        dependencies: t.dependencies || [], expected, satisfied,
+        placedMin: satisfied, estimate: t.estimatedDuration || expected, weight: 1
       });
     }
+
+    const reliabilityByDay = {};
+    for (const d of daysList) reliabilityByDay[d] = reliabilityFactor(d, prof);
+    const dayState = {};
+    for (const d of daysList) dayState[d] = Planning.dayCapacity(occ[d] || {}, window, dailyCap, reliabilityByDay[d]);
+    return { today, daysList, window, dailyCap, occ, reliabilityByDay, dayState, demand, blockDatesById };
+  }
+
+  /* A robustness model derived from the shared day states (capacity =
+     remaining task budget, fixed = merged event occupancy, so overlapping
+     events are counted once and meetings never eat the task cap). */
+  function horizonModel(days, profile) {
+    if (!globalThis.Learning) return null;
+    const prof = profile || Learning.profile(db.outcomes || []);
+    const states = buildDayStates(days, prof);
+    if (!states) return null;
+    const { dayState, demand, blockDatesById, window } = states;
+    const tasks = demand.map(t => {
+      const blockDates = blockDatesById.get(t.id) || [];
+      const lastDate = blockDates.slice().sort().pop() || null;
+      return {
+        id: t.id, title: t.title, deadline: t.deadline, estimate: t.estimate,
+        placedMin: t.placedMin, blockDates, lastDate, weight: 1,
+        deadlineSafe: !t.deadline || (lastDate ? lastDate <= t.deadline : true)
+      };
+    });
     let capacity = 0;
+    const fixedByDate = new Map();
     for (const d of days) {
-      let open = Math.min((s.dailyCapMinutes > 0 ? s.dailyCapMinutes : winMin), winMin);
-      for (const seg of (fixedByDate.get(d) || [])) {
-        open = Math.max(0, open - Math.max(0, Math.min(window.end, seg.e) - Math.max(window.start, seg.s)));
-      }
-      capacity += open;
+      const st = dayState[d]; if (!st) continue;
+      capacity += st.taskBudget;
+      if (st.fixedMin > 0) fixedByDate.set(d, [{ s: window.start, e: window.start + st.fixedMin }]);
     }
-    const total = tasks.reduce((n, t) => n + t.estimate, 0);
-    return { days, window, capacity, fixedByDate, tasks, total };
+    const total = demand.reduce((n, t) => n + t.estimate, 0);
+    return { days, window, capacity, fixedByDate, tasks, total, dayState };
   }
 
   /* Current plan-robustness (0–100) + calibration-gated probability. */
@@ -1796,13 +1877,12 @@ const Store = (() => {
     return Math.max(0.5, Math.min(1, f));
   }
 
-  /* Forward feasibility: assemble the numeric model from live data and let
-     Monitor reason about whether the REMAINING work still fits safely. */
+  /* Forward feasibility — one authoritative Planning.build pass: the SAME
+     per-day capacity, forward-aware dependency gates and EDF reserve that
+     recovery will later use, so nothing can disagree. */
   function monitorStatus(days) {
-    if (!globalThis.Learning || !globalThis.Monitor) return null;
-    const s = db.settings, today = U.today();
-    const window = { start: s.taskWindowStart || 8 * 60, end: s.taskWindowEnd || 21 * 60 };
-    const winMin = Math.max(1, window.end - window.start);
+    if (!globalThis.Learning || !globalThis.Monitor || !globalThis.Planning) return null;
+    const today = U.today();
     const prof = Learning.profile(db.outcomes || []);
 
     let daysList = (days || Array.from({ length: 7 }, (_, i) => U.addDays(today, i))).slice();
@@ -1813,63 +1893,131 @@ const Store = (() => {
       for (let d = today, guard = 0; U.cmp(d, maxDl) <= 0 && guard < 45; d = U.addDays(d, 1), guard++) daysList.push(d);
     }
 
-    const fixedByDay = {}, taskMinByDay = {};
-    // scheduled work that a (possibly new) conflict now displaces does not
-    // count as satisfied capacity — it becomes remaining work to re-plan.
-    const conflictKeys = new Set((findConflicts() || []).map(c => c.taskId + '|' + c.blockIdx));
-    for (const occ of expand(today, maxDl, { all: true })) {
-      if (occ.isTask) {
-        if (occ.done || conflictKeys.has(occ.id + '|' + occ.blockIdx)) continue;
-        taskMinByDay[occ.date] = (taskMinByDay[occ.date] || 0) + Math.max(0, (occ.end || 0) - (occ.start || 0));
-        continue;
-      }
-      if (occ.isHoliday) { fixedByDay[occ.date] = (fixedByDay[occ.date] || 0) + winMin; continue; }
-      if (occ.start == null) continue;
-      fixedByDay[occ.date] = (fixedByDay[occ.date] || 0) + Math.max(0, Math.min(winMin, (occ.end || 0) - (occ.start || 0)));
-    }
-    const capTask = s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity;
-    const usableByDay = {}, reliabilityByDay = {}, overbook = [];
-    for (const d of daysList) {
-      const fixedMin = fixedByDay[d] || 0;
-      const placedTaskMin = taskMinByDay[d] || 0;
-      const workable = Math.min(winMin, capTask === Infinity ? winMin : capTask);
-      usableByDay[d] = Math.max(0, Math.min(winMin, workable) - fixedMin - placedTaskMin);
-      reliabilityByDay[d] = reliabilityFactor(d, prof);
-      if (fixedMin + placedTaskMin > winMin + 5)
-        overbook.push({ date: d, loadMin: fixedMin + placedTaskMin, capMin: winMin });
-    }
+    const states = buildDayStates(daysList, prof);
+    if (!states) return null;
+    const { window, dailyCap } = states;
 
-    // dependency / earliest-start gate per task
-    const depEnd = new Map();
-    for (const t of db.tasks) {
-      let last = null;
-      for (const b of t.blocks || []) {
-        if (b.done) { if (!last || b.date > last) last = b.date; }
-      }
-      depEnd.set(t.id, last);
-    }
-    const tasks = [];
-    for (const t of db.tasks) {
-      if (t.completed) continue; // manual tasks still represent real debt for feasibility
-      const satisfied = (t.blocks || []).reduce((n, b, i) => {
-        if (b.done) return n + (b.end - b.start);
-        if (conflictKeys.has(t.id + '|' + i)) return n;   // displaced by a new conflict
-        if (b.date >= today) return n + (b.end - b.start);
-        return n;
-      }, 0);
-      const expected = Learning.expectedDurationMin(t, prof);
-      const owedMin = Math.max(0, expected - satisfied);
-      let gate = t.earliestStart && t.earliestStart > today ? t.earliestStart : today;
-      for (const dep of t.dependencies || []) {
-        const de = depEnd.get(dep); const dt = db.tasks.find(x => x.id === dep);
-        if (dt && !dt.completed) continue; // unresolved dependency handled by planner blockers
-        if (de && de >= gate) gate = U.addDays(de, 0);
-      }
-      tasks.push({ id: t.id, title: t.title, deadline: t.deadline, gate, expectedMin: expected, owedMin });
-    }
+    const tasks = states.demand.map(t => ({
+      id: t.id, title: t.title, deadline: t.deadline, earliestStart: t.earliestStart,
+      dependencies: t.dependencies, expectedMin: t.expected, satisfiedMin: t.satisfied
+    }));
+    const reliabilityByDay = {};
+    for (const d of daysList) reliabilityByDay[d] = reliabilityFactor(d, prof);
+    const built = Planning.build({ today, days: daysList, window, dailyCap, tasks,
+      occupancyByDay: states.occ, reliabilityByDay });
+
+    const overbook = Planning.overbookFromStates(built.dayState, window, daysList);
     const rb = planRobustness(daysList);
-    const analysis = Monitor.analyze({ today, days: daysList, usableByDay, reliabilityByDay, tasks, overbook, robustness: rb.score });
-    return { analysis, robustness: rb, profile: prof, daysList, window };
+
+    const merged = [...overbook.map(o => ({ kind: 'overbooked', date: o.date, deadline: o.date,
+      taskIds: [], titles: [], needMin: Math.round(o.loadMin), reliableMin: Math.round(o.capMin),
+      deficitMin: Math.round(o.loadMin - o.capMin), severity: 'high' })), ...built.risks]
+      .sort((a, b) => b.deficitMin - a.deficitMin);
+    const top = merged[0] || null;
+    const analysis = { ok: merged.length === 0, robustness: rb.score, risks: merged, top,
+      headline: Monitor.headline(top) };
+
+    return { analysis, robustness: rb, profile: prof, daysList, window, dailyCap,
+      dayState: built.dayState, demand: states.demand, gates: built.gates };
+  }
+
+  /* A recovery context whose validate / deficit / robustness hooks ALL route
+     back through the shared Planning model + authoritative validator, so a
+     repair the UI can show is a repair applyChanges() will accept. */
+  function simulatedTasks(moves) {
+    const clone = db.tasks.filter(t => !t.completed).map(t => ({
+      id: t.id, title: t.title, project: t.project, deadline: t.deadline,
+      earliestStart: t.earliestStart, flexibility: t.flexibility,
+      estimatedDuration: t.estimatedDuration, dependencies: t.dependencies || [],
+      completed: t.completed,
+      blocks: (t.blocks || []).map(b => ({ date: b.date, start: b.start, end: b.end, done: !!b.done }))
+    }));
+    const byId = new Map(clone.map(t => [t.id, t]));
+    for (const c of (moves || [])) {
+      const t = byId.get(c.taskId); if (!t) continue;
+      if (c.kind === 'remove') { t.blocks.splice(c.idx, 1); continue; }
+      if (c.kind === 'add') { t.blocks.push({ ...c.block, done: false }); continue; }
+      const b = t.blocks[c.idx]; if (b) Object.assign(b, c.to);
+    }
+    return clone;
+  }
+  function repairContext(days, profIn) {
+    if (!globalThis.Planning || !globalThis.Learning || !globalThis.Monitor) return null;
+    const s = db.settings, today = U.today();
+    const prof = profIn || Learning.profile(db.outcomes || []);
+    let daysList = (days || Array.from({ length: 7 }, (_, i) => U.addDays(today, i))).slice();
+    let maxDl = daysList[daysList.length - 1] || today;
+    for (const t of db.tasks) if (!t.completed && t.deadline && t.deadline > maxDl) maxDl = t.deadline;
+    if (maxDl > (daysList[daysList.length - 1] || today)) {
+      daysList = [];
+      for (let d = today, guard = 0; U.cmp(d, maxDl) <= 0 && guard < 45; d = U.addDays(d, 1), guard++) daysList.push(d);
+    }
+    const window = { start: s.taskWindowStart || 8 * 60, end: s.taskWindowEnd || 21 * 60 };
+    const fixedByDate = new Map();
+    for (const o of expand(today, maxDl, { all: true })) {
+      if (o.isTask) continue;
+      if (o.isHoliday) { fixedByDate.set(o.date, [...(fixedByDate.get(o.date) || []), { s: window.start, e: window.end }]); continue; }
+      if (o.start == null) continue;
+      fixedByDate.set(o.date, [...(fixedByDate.get(o.date) || []), { s: o.start, e: o.end }]);
+    }
+    const baseTasks = db.tasks.filter(t => !t.completed).map(t => ({
+      id: t.id, title: t.title, deadline: t.deadline, flexibility: t.flexibility,
+      estimatedDuration: t.estimatedDuration,
+      blocks: (t.blocks || []).map((b, idx) => ({ date: b.date, start: b.start, end: b.end, done: !!b.done, idx }))
+    }));
+
+    const totalDeficit = states => states.risks
+      ? states.risks.reduce((n, r) => n + (r.deficitMin || 0), 0) : 0;
+    const buildFor = tasks => {
+      const states = buildDayStates(daysList, prof, { tasks });
+      if (!states) return null;
+      const reliabilityByDay = {};
+      for (const d of daysList) reliabilityByDay[d] = reliabilityFactor(d, prof);
+      return Planning.build({ today, days: daysList, window, dailyCap: states.dailyCap,
+        occupancyByDay: states.occ, reliabilityByDay,
+        tasks: states.demand.map(t => ({ id: t.id, title: t.title, deadline: t.deadline,
+          earliestStart: t.earliestStart, dependencies: t.dependencies, expectedMin: t.expected, satisfiedMin: t.satisfied })) });
+    };
+    const robustnessFor = tasks => {
+      const states = buildDayStates(daysList, prof, { tasks });
+      if (!states) return null;
+      const hm = horizonModel(daysList, prof); void hm;
+      const m = modelFromStates(daysList, states, prof);
+      return Learning.robustnessOf(m, prof, null).score;
+    };
+
+    return {
+      today, nowMin: U.nowMin(), days: daysList, tasks: baseTasks, fixedByDate,
+      dayWindow: window, holidays: null, profile: prof,
+      caps: { dailyCap: s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity },
+      // authoritative hooks:
+      validate(moves) {
+        const sim = simulatedTasks(moves);
+        const allBlocks = sim.flatMap(t => t.blocks.map(b => ({ ...b, taskId: t.id })));
+        const v = validateSchedule(allBlocks, {});
+        return { valid: v.valid, capViolations: v.capViolations };
+      },
+      deficit(moves) { const built = buildFor(simulatedTasks(moves)); return built ? totalDeficit(built) : null; },
+      robustness(moves) { return robustnessFor(simulatedTasks(moves)); }
+    };
+  }
+  /* robustness model straight from a buildDayStates result (shared fields) */
+  function modelFromStates(daysList, states, prof) {
+    const { dayState, demand, blockDatesById, window } = states;
+    const tasks = demand.map(t => {
+      const blockDates = blockDatesById.get(t.id) || [];
+      const lastDate = blockDates.slice().sort().pop() || null;
+      return { id: t.id, title: t.title, deadline: t.deadline, estimate: t.estimate,
+        placedMin: t.placedMin, blockDates, lastDate, weight: 1,
+        deadlineSafe: !t.deadline || (lastDate ? lastDate <= t.deadline : true) };
+    });
+    let capacity = 0; const fixedByDate = new Map();
+    for (const d of daysList) {
+      const st = dayState[d]; if (!st) continue;
+      capacity += st.taskBudget;
+      if (st.fixedMin > 0) fixedByDate.set(d, [{ s: window.start, e: window.start + st.fixedMin }]);
+    }
+    return { days: daysList, window, capacity, fixedByDate, tasks, total: demand.reduce((n, t) => n + t.estimate, 0), dayState };
   }
 
   /* async boot: hydrate from IndexedDB (or LS fallback) */
@@ -1888,12 +2036,13 @@ const Store = (() => {
     normalize, expand, occurrenceOf, holidaysFor,
     TASKS_CAL,
     outcomes: () => db.outcomes || [],
-    predictions, addPrediction, findOpenPrediction, settlePrediction, planRobustness, horizonModel, monitorStatus,
+    predictions, addPrediction, findOpenPrediction, settlePrediction, planRobustness, horizonModel, monitorStatus, repairContext,
     tasks, findTask, normalizeTask,
     addTask, updateTask, removeTask, setTaskCompleted,
     toggleTaskBlock, completeBlock, startBlock, stopBlock, measuredMinutes, sumGenuineActual,
     proposeOverrunRepair, moveTaskBlock, removeTaskBlock, scheduleTasks, recordOutcome,
     computePlan, proposeSchedule, applyChanges, findConflicts, proposeConflictFix, proposeNotFinished,
+    validateSchedule,
     getSubs, getSub, addSub, updateSub, removeSub, replaceSubscriptionEvents,
     setSubStatus, isReadOnlyEvent, isReadOnlyCal, subCalId,
     init, ready, flush, getFired, markFired

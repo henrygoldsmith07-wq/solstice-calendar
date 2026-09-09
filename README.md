@@ -108,11 +108,22 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   blocks, dependency gates, daily limits, learned reliable times and current
   robustness) and flags a deadline day as "becoming infeasible" **before** it
   is missed — then proposes the smallest safe repair.
+- **One authoritative scheduling-truth model** — `js/planning.js` computes
+  per-day capacity a single way and the scheduler, the forward-feasibility
+  monitor, the recovery engine and the robustness scorer all consume it, so
+  they can no longer contradict each other (the scheduler can't place work the
+  monitor calls infeasible; recovery can't propose a move validation rejects).
+  It merges overlapping events so they are counted **once**, keeps the daily
+  **task cap independent of meetings** (`usable = min(free clock, remaining
+  task cap)`), resolves **dependency chains forward** (an unfinished
+  prerequisite gates its dependents at its *predicted* completion), and every
+  proactive repair is **simulated, validated and re-scored** before it is shown.
 - **Honest numbers** — the old "survival probability" is now a 0–100
-  **Schedule robustness** index. A calibrated figure is labelled a **Historical
-  success estimate** (with a wide range) until at least **30** settled outcomes
-  exist, after which it becomes a **success probability**. Learned duration bias
-  is counted exactly once in the robustness model.
+  **Schedule robustness** index. A calibrated figure is a **Historical success
+  estimate** (with a WIDE range, tagged *· limited evidence* when local data is
+  thin) and only becomes a **success probability** once enough *local* evidence
+  has settled near the displayed robustness band. Learned duration bias is
+  counted exactly once in the robustness model.
 - **Continuous recovery** — when work overruns, starts late, is skipped, moved
   or becomes infeasible, Solstice proposes the **smallest safe repair**
   (deadlines → fixed events → protected blocks → fewest moves → least
@@ -190,7 +201,7 @@ to *Local* — no key is needed and no code path can reach the network.
 
 ```
 npm install          # jsdom, for the integration tests
-npm test             # 445 assertions across 12 suites
+npm test             # 517 assertions across 14 suites
 ```
 
 - `js/util.js` — date/time helpers, overlap-lane layout
@@ -210,12 +221,18 @@ npm test             # 445 assertions across 12 suites
   deadlines → fixed → protected → fewest moves → least movement → preferred
   times, with a reviewable robustness delta. Also **proactive** repairs that
   relieve a deadline day *before* it becomes infeasible.
-- `js/monitor.js` — **forward feasibility**: an earliest-deadline-first,
-  reliability-weighted capacity model that predicts when remaining work will
-  not fit safely and raises the "Thursday is becoming infeasible" signal.
+- `js/planning.js` — **the authoritative scheduling-truth model**: merged
+  occupancy, per-day `usable = min(free clock, remaining task cap)` with the
+  task cap independent of meetings, forward-aware dependency gates and a shared
+  earliest-deadline-first feasibility pass. The scheduler, monitor, robustness
+  and recovery all consume it, and repairs are simulated through it.
+- `js/monitor.js` — **forward feasibility**: presents the shared engine's
+  earliest-deadline-first result (reliability-weighted) as the "Thursday is
+  becoming infeasible" signal; no longer computes its own capacity.
 - `js/store.js` — persistence, calendars, events + tasks, undo/redo, the
-  Start-session timer, prediction/outcome recording, plan-robustness +
-  `monitorStatus` assembly, central validator
+  Start-session timer, prediction/outcome recording, `buildDayStates` /
+  `monitorStatus` / `repairContext` (validate + feasibility + robustness
+  hooks), and the central `validateSchedule` (incl. soft daily task-cap check)
 - `js/nlp.js` — offline natural-language event parser
 - `js/ai.js` — optional cloud providers (OpenRouter/Gemini/Mistral)
   behind an explicit opt-in abstraction

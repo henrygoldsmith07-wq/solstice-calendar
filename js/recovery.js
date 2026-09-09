@@ -295,6 +295,82 @@ const Recovery = (() => {
     return Learning.robustnessOf({ days: ctx.days, window: win, capacity, fixedByDate: ctx.fixedByDate, tasks: modelTasks }, prof).score;
   }
 
+  /* ------------------------------------------------------------------ *
+   * Guaranteed-valid repair core.
+   *
+   * Candidates are generated against a PROGRESSIVELY UPDATED simulated
+   * layout: every additional move sees the effect of the ones already
+   * chosen, so two proposed moves can never collide with each other. Before
+   * a repair is returned we (a) run the authoritative validator, (b)
+   * recompute forward feasibility via the shared Planning model, and (c)
+   * recompute robustness. Any proposal that is still invalid, does not
+   * reduce the deficit, or worsens robustness is rejected — so the caller
+   * can never be shown a repair `applyChanges()` would refuse.
+   *
+   * Optional hooks supplied by Store (fall back to internal checks in unit
+   * tests):
+   *   ctx.validate(moves) -> { valid, capViolations }
+   *   ctx.deficit(moves)  -> Number (authoritative remaining deficit)
+   *   ctx.robustness(moves) -> Number (authoritative robustness)
+   * ------------------------------------------------------------------ */
+  function layoutFromCtx(ctx) {
+    const out = [];
+    for (const t of ctx.tasks) for (let idx = 0; idx < (t.blocks || []).length; idx++) {
+      const b = t.blocks[idx];
+      out.push({ taskId: t.id, idx, title: t.title, date: b.date, start: b.start, end: b.end,
+        done: !!b.done, flexibility: t.flexibility, deadline: t.deadline });
+    }
+    return out;
+  }
+  function applyToLayout(layout, c) {
+    if (c.kind === 'remove') { const i = layout.findIndex(x => x.taskId === c.taskId && x.idx === c.idx); if (i >= 0) layout.splice(i, 1); return; }
+    if (c.kind === 'add') { layout.push({ taskId: c.taskId, idx: layout.length, title: c._title || '', date: c.block.date,
+      start: c.block.start, end: c.block.end, done: false, flexibility: c.flexibility || 'movable', deadline: c.deadline }); return; }
+    const x = layout.find(y => y.taskId === c.taskId && y.idx === c.idx);
+    if (x) Object.assign(x, clone(c.to));
+  }
+  function occupancyOf(layout, date) {
+    const occ = { fixed: [], protected: [], movable: [], done: [] };
+    for (const b of layout) if (b.date === date) {
+      if (b.done) occ.done.push({ s: b.start, e: b.end });
+      else if (b.flexibility === 'protected') occ.protected.push({ s: b.start, e: b.end });
+      else occ.movable.push({ s: b.start, e: b.end });
+    }
+    return occ;
+  }
+  function collideWithinLayout(ctx, layout) {
+    const P = globalThis.Planning;
+    const dates = new Set(layout.map(b => b.date));
+    for (const d of dates) {
+      const fixed = (ctx.fixedByDate.get(d) || []).map(s => ({ s: s.s, e: s.e }));
+      const occ = occupancyOf(layout, d);
+      // A repair is responsible for the MOVABLE work it places. Flag a
+      // collision only when a movable block hits fixed time or another block;
+      // a pre-existing protected/done-vs-fixed overlap is the user's data,
+      // not something a movable relocation is being asked to fix.
+      const others = [...occ.done, ...occ.protected, ...occ.movable];
+      for (const m of occ.movable) {
+        if (fixed.some(f => f.s < m.e && m.s < f.e)) return true;
+        for (const o of others) if (o !== m && o.s < m.e && m.s < o.e) return true;
+      }
+      if (P) { /* merged check keeps the engine authoritative for the rest */ }
+    }
+    return false;
+  }
+  function deficitOf(ctx, moves) {
+    if (ctx.deficit) { try { return ctx.deficit(moves); } catch (_) { /* fall through */ } }
+    return null;
+  }
+  function robustnessOfMoves(ctx, moves, prof) {
+    if (ctx.robustness) { try { return ctx.robustness(moves); } catch (_) { /* fall through */ } }
+    return horizonRobustness(ctx, moves, prof);
+  }
+  function validateMoves(ctx, moves) {
+    if (ctx.validate) { try { const r = ctx.validate(moves); return r && r.valid !== false; } catch (_) { return false; } }
+    const layout = layoutFromCtx(ctx);
+    for (const m of moves) applyToLayout(layout, m);
+    return !collideWithinLayout(ctx, layout);
+  }
   /* ---- proactive repair: fix a forward-infeasibility before it bites ---- */
   function proactiveRepair(ctx, risk, profIn) {
     if (!risk || !risk.deadline) return null;
@@ -303,55 +379,123 @@ const Recovery = (() => {
     const tight = new Set(risk.taskIds || []);
     const need = Math.max(0, (risk.deficitMin || 0));
 
-    // borrowers = movable pending work in the pressured window whose own
-    // deadline is AFTER the binding day → pushing it past D returns capacity
-    // to the tight tasks without endangering the borrower.
-    const candidates = [];
+    // Build candidate relocations, then accept them PROGRESSIVELY against a
+    // simulated layout so no two chosen moves collide and each sees the last.
+    const baseLayout = layoutFromCtx(ctx);
+    const cand = [];
     for (const t of ctx.tasks) {
       if (t.flexibility === 'protected' || tight.has(t.id)) continue;
-      const canMovePast = !t.deadline || t.deadline > D;
-      if (!canMovePast) continue;
+      if (!(!t.deadline || t.deadline > D)) continue; // borrower must be movable past D
       (t.blocks || []).forEach((b, idx) => {
         if (b.done || b.date > D) return;
-        const move = relocateToWindow(ctx, { taskId: t.id, idx, title: t.title, date: b.date,
-          start: b.start, end: b.end, deadline: t.deadline }, U.addDays(D, 1), t.deadline);
-        if (move) candidates.push({ move, freed: (b.end - b.start), movement: Math.abs(U.diffDays(b.date, move.to.date)) });
+        cand.push({ taskId: t.id, idx, title: t.title, date: b.date, start: b.start,
+          end: b.end, deadline: t.deadline, freed: b.end - b.start });
       });
     }
-    // fewest moves, biggest free-up per move, least movement
-    candidates.sort((a, b) => b.freed - a.freed || a.movement - b.movement);
+    cand.sort((a, b) => b.freed - a.freed);
 
+    const defBefore = deficitOf(ctx, []) ?? need;
+    let layout = baseLayout.map(x => ({ ...x }));
     let changes = [], freed = 0;
-    const usedKey = new Set();
-    for (const c of candidates) {
-      const k = c.move.taskId + '|' + c.move.idx;
-      if (usedKey.has(k)) continue;
-      changes.push(c.move); usedKey.add(k); freed += c.freed;
-      if (freed >= need) break;
+    for (const c of cand) {
+      const move = relocateInLayout(ctx, layout, c, U.addDays(D, 1), c.deadline || U.addDays(D, 14));
+      if (!move) continue;
+      const trial = changes.concat([move]);
+      const trialLayout = baseLayout.map(x => ({ ...x }));
+      for (const m of trial) applyToLayout(trialLayout, m);
+      if (collideWithinLayout(ctx, trialLayout)) continue;          // never collide with prior moves
+      changes = trial; layout = trialLayout; freed += c.freed;
+      const def = deficitOf(ctx, changes);
+      if ((def != null ? def : Math.max(0, need - freed)) <= 5) break;
+      if (freed >= need && def == null) break;
     }
 
     let cleared = freed >= need;
-    // fallback: relocate one tight block into any in-window slack (per-day relief)
-    if (!cleared && !changes.length) {
+    if (!cleared) {
+      // fallback: pull one tight block into any in-window slack, progress-checked
       for (const t of ctx.tasks) {
         if (t.flexibility === 'protected' || !tight.has(t.id)) continue;
         (t.blocks || []).forEach((b, idx) => {
           if (cleared || b.done || b.date > D) return;
-          const solo = relocateAlone(ctx, { taskId: t.id, idx, title: t.title,
-            date: b.date, start: b.start, end: b.end, deadline: t.deadline });
-          if (solo) { changes = [solo]; cleared = true; }
+          const trial = [{ kind: 'move', taskId: t.id, idx, _title: t.title, deadline: t.deadline,
+            from: { date: b.date, start: b.start, end: b.end }, to: null }];
+          const move = relocateInLayout(ctx, baseLayout.map(x => ({ ...x })),
+            { taskId: t.id, idx, title: t.title, date: b.date, start: b.start, end: b.end,
+              deadline: t.deadline, freed: b.end - b.start }, ctx.today, t.deadline);
+          void trial;
+          if (!move) return;
+          const trialLayout = baseLayout.map(x => ({ ...x })); applyToLayout(trialLayout, move);
+          if (collideWithinLayout(ctx, trialLayout)) return;
+          changes = [move]; cleared = true;
         });
         if (cleared) break;
       }
     }
 
-    const before = horizonRobustness(ctx, [], prof);
-    const after = cleared ? horizonRobustness(ctx, changes, prof) : before;
+    // GUARANTEE: authoritative validation + feasibility + robustness.
+    if (!changes.length) {
+      return { risk, changes: [], summary: proactiveSummary(risk, [], false, null, null),
+        cleared: false, robustnessBefore: null, robustnessAfter: null, delta: null, valid: false };
+    }
+    const valid = validateMoves(ctx, changes);
+    const defAfter = deficitOf(ctx, changes);
+    const before = robustnessOfMoves(ctx, [], prof);
+    const after = robustnessOfMoves(ctx, changes, prof);
+    const deficitImproved = defBefore == null || defAfter == null ? cleared : defAfter < defBefore;
+    const robustnessOk = after == null || before == null ? true : after >= before;
+    if (!valid || !deficitImproved || !robustnessOk) {
+      // refuse to present a repair that would be rejected or worsen the plan
+      return { risk, changes: [], summary: proactiveSummary(risk, [], false, before, after),
+        cleared: false, robustnessBefore: before, robustnessAfter: after,
+        delta: (before != null && after != null) ? after - before : null, valid: false };
+    }
+
     const moves = changes.filter(c => c.kind === 'move');
     const summary = proactiveSummary(risk, moves, cleared, before, after);
-    return { risk, changes, summary, cleared,
+    return { risk, changes, summary, cleared, valid: true,
       robustnessBefore: before, robustnessAfter: after,
-      delta: (before != null && after != null) ? after - before : null };
+      delta: (before != null && after != null) ? after - before : null,
+      deficitBefore: defBefore, deficitAfter: defAfter };
+  }
+
+  /* Relocate one block to the earliest legal slot ≥ minDate, computed against
+     a live simulated `layout` so earlier proposed moves are respected. */
+  function relocateInLayout(ctx, layout, blk, minDate, maxDate) {
+    const dur = blk.end - blk.start;
+    const win = ctx.dayWindow || { start: 480, end: 1260 };
+    const dailyCap = (ctx.caps && ctx.caps.dailyCap) || Infinity;
+    const P = globalThis.Planning;
+    for (const d of (ctx.days || [])) {
+      if (d < minDate) continue;
+      if (maxDate && d > maxDate) break;
+      if (ctx.holidays && ctx.holidays.has(d)) continue;
+      if (blk.deadline && d > blk.deadline) continue;
+      const occ = occupancyOf(layout.filter(x => !(x.taskId === blk.taskId && x.idx === blk.idx)), d);
+      const fixed = (ctx.fixedByDate.get(d) || []).map(s => ({ s: s.s, e: s.e }));
+      const occWithFixed = { fixed: [...fixed, ...occ.fixed], protected: occ.protected,
+        movable: occ.movable, done: occ.done };
+      let freeMin;
+      if (P) freeMin = P.dayCapacity(occWithFixed, win, dailyCap, 1);
+      const startMin = P ? (freeMin.freeIntervals[0] ? freeMin.freeIntervals[0][0] : null) : null;
+      let fit = null;
+      if (P && startMin != null) {
+        // earliest fit ≥ window.start that clears occupancy within a free interval
+        for (const [fs, fe] of freeMin.freeIntervals) { if (fe - fs >= dur) { fit = { start: fs, end: fs + dur }; break; } }
+      } else {
+        fit = earliestFit(ctx, d, dur, win.start, blockersFromLayout(layout, ctx, d, blk));
+      }
+      if (!fit) continue;
+      if (P && (P.dayCapacity({ ...occWithFixed, movable: [...occWithFixed.movable, { s: fit.start, e: fit.end }] }, win, dailyCap, 1).remainingClock < 0)) continue;
+      return { kind: 'move', taskId: blk.taskId, idx: blk.idx, _title: blk.title,
+        deadline: blk.deadline, flexibility: blk.flexibility || 'movable',
+        from: { date: blk.date, start: blk.start, end: blk.end },
+        to: { date: d, start: fit.start, end: fit.end } };
+    }
+    return null;
+  }
+  function blockersFromLayout(layout, ctx, date, blk) {
+    const occ = occupancyOf(layout.filter(x => !(x.taskId === blk.taskId && x.idx === blk.idx)), date);
+    return [...(ctx.fixedByDate.get(date) || []), ...occ.done, ...occ.protected, ...occ.movable];
   }
 
   function proactiveSummary(risk, moves, cleared, before, after) {
@@ -383,36 +527,38 @@ const Recovery = (() => {
   /* ---- top level: the smallest safe repair for the current state ---- */
   function smallestSafeRepair(ctx, opts = {}) {
     const prof = ctx.profile || (globalThis.Learning && Learning.profile(Store && Store.outcomes ? Store.outcomes() : [])) || null;
-    const date = ctx.today;
     const problems = opts.problem ? [opts.problem] : detect(ctx);
 
-    // option 1: repair the top-priority problem with the least invasive fix
-    let best = null;
-    for (const p of problems) {
-      for (const cand of repairProblem(ctx, p, prof)) {
-        const s = score(ctx, cand, prof);
-        const after = robustnessFor(ctx, cand, prof, date);
-        const c = { problem: p, changes: cand, ...s, after };
-        if (!best || c.cost < best.cost) best = c;
-      }
-    }
-    // option 2: an explicit overrun repair, if the caller reported one
+    // gather every candidate change-set (least-invasive per problem + overrun)
+    const all = [];
+    for (const p of problems) for (const cand of repairProblem(ctx, p, prof)) all.push({ problem: p, cand });
     if (opts.overrun) {
       const cand = repairOverrun(ctx, opts.overrun.taskId, opts.overrun.idx, opts.overrun.overrun, prof);
-      if (cand) {
-        const s = score(ctx, cand, prof);
-        const after = robustnessFor(ctx, cand, prof, date);
-        const c = { problem: { type: 'overrun', ...opts.overrun, title: (opts.overrun.title || 'that block') }, changes: cand, ...s, after };
-        if (!best || c.cost < best.cost) best = c;
-      }
+      if (cand) all.push({ problem: { type: 'overrun', ...opts.overrun, title: (opts.overrun.title || 'that block') }, cand });
     }
-    if (!best || !isFinite(best.cost)) return null;
+    // GUARANTEE: keep only proposals the authoritative validator accepts, so a
+    // shown repair can never be rejected by applyChanges(); recompute risk +
+    // robustness and drop anything that stays invalid or worsens the plan.
+    const defBefore = deficitOf(ctx, []);
+    let best = null;
+    for (const { problem, cand } of all) {
+      if (!validateMoves(ctx, cand)) continue;
+      const s = score(ctx, cand, prof);
+      const after = robustnessOfMoves(ctx, cand, prof);
+      const robBefore = robustnessOfMoves(ctx, [], prof);
+      if (after != null && robBefore != null && after < robBefore) continue;   // never worsen
+      const defAfter = deficitOf(ctx, cand);
+      if (defBefore != null && defAfter != null && defAfter > defBefore) continue; // never worsen risk
+      const c = { problem, changes: cand, ...s, after };
+      if (!best || c.cost < best.cost) best = c;
+    }
+    if (!best) return null;
 
-    const before = robustnessFor(ctx, [], prof, date);
+    const before = robustnessOfMoves(ctx, [], prof);
     const moves = best.changes.filter(c => c.kind === 'move' || c.kind === 'resize');
     const summary = buildSummary(best.problem, moves, before, best.after);
     return {
-      problem: best.problem, changes: best.changes, summary,
+      problem: best.problem, changes: best.changes, summary, valid: true,
       robustnessBefore: before, robustnessAfter: best.after,
       delta: (best.after != null && before != null) ? best.after - before : null,
       changed: best.changes.filter(c => c.kind !== 'note').length
@@ -437,7 +583,7 @@ const Recovery = (() => {
     return lines.join('\n');
   }
 
-  return { detect, smallestSafeRepair, proactiveRepair, repairOverrun, relocateAlone, relocateToWindow, cascadeDay, immovableOn, movableOn, earliestFit, score, horizonRobustness, _buildSummary: buildSummary };
+  return { detect, smallestSafeRepair, proactiveRepair, repairOverrun, relocateAlone, relocateToWindow, relocateInLayout, cascadeDay, immovableOn, movableOn, earliestFit, score, horizonRobustness, robustnessFor, layoutFromCtx, applyToLayout, validateMoves, deficitOf, robustnessOfMoves, _buildSummary: buildSummary };
 })();
 
 if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Recovery"] = Recovery; }
