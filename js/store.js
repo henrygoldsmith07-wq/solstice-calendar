@@ -824,10 +824,10 @@ const Store = (() => {
         .filter(b => !b.done);
       const c = JSON.parse(JSON.stringify(t));
       c.blocks = []; c.doneMinutes = doneMin; c._kept = kept; c._oldPending = oldPending;
-      // §4: schedule the conservative learned EXPECTED duration (equals the
-      // raw estimate until the profile has enough genuine actuals). Uses the
-      // SAME expectedDurationMin the monitor/planning use → no divergence.
-      if (fb) { const exp = Learning.expectedDurationMin(t, learned); if (exp > (t.estimatedDuration || 0)) c._plannedTarget = exp; }
+      // §4: schedule the authoritative planned duration (conservative floor at
+      // the raw estimate; only longer evidence extends it). The SAME value the
+      // shared Planning model uses → scheduler ⇄ planning can't diverge.
+      if (fb) { const pd = Learning.plannedDurationMin(t, learned); if (pd > (t.estimatedDuration || 0)) c._plannedTarget = pd; }
       return c;
     });
 
@@ -855,24 +855,25 @@ const Store = (() => {
     }
 
     const busy = busySegmentsForScheduling(today, toYmd, targetIds, planIn);
-    // Shared predicted dependency gates (minute instants) as a placement floor.
-    let depGates = null;
+    // ONE shared model feeds the scheduler: forward-aware start gates, the
+    // same planned duration, and the same reliability-adjusted capacity — so
+    // the scheduler can never book a plan the model then calls infeasible.
+    let depStart = null, effDaily = null, sharedNow = opts.now || planningNow();
     try {
       if (globalThis.Planning && globalThis.Learning) {
         const gProf = learned || Learning.profile(db.outcomes || []);
-        const gStates = buildDayStates(days, gProf);
+        const gStates = buildDayStates(days, gProf, null, sharedNow);
         if (gStates) {
-          const relByDay = {}; for (const d of days) relByDay[d] = reliabilityFactor(d, gProf);
           const built = Planning.build({ today, days, window: gStates.window, dailyCap: gStates.dailyCap,
-            occupancyByDay: gStates.occ, reliabilityByDay: relByDay,
+            now: sharedNow, occupancyByDay: gStates.occ, reliabilityByDay: gStates.reliabilityByDay,
             tasks: gStates.demand.map(t => ({ id: t.id, deadline: t.deadline, earliestStart: t.earliestStart,
-              dependencies: t.dependencies, expectedMin: t.expected, satisfiedMin: t.satisfied,
+              dependencies: t.dependencies, expectedMin: t.planned, satisfiedMin: t.satisfied,
               lastEnd: t.lastEnd })) });
-          depGates = {};
-          for (const [id, c] of built.gates) if (c) depGates[id] = c;
+          depStart = {}; for (const [id, g] of built.earliestStartByTask) if (g) depStart[id] = g;
+          effDaily = {}; for (const d of days) if (built.dayState[d]) effDaily[d] = Math.round(built.dayState[d].reliable);
         }
       }
-    } catch (e) { depGates = null; }
+    } catch (e) { depStart = null; effDaily = null; }
     // existing *task-work* minutes per day (protected + done + non-target
     // pending), excluding the target task's pending movable blocks that are
     // about to be regenerated. Meetings are deliberately NOT included, so the
@@ -905,7 +906,9 @@ const Store = (() => {
           breakMin: Math.max(0, s.breakMinutes || 0)
         },
         initialTaskLoad,
-        depGates,
+        now: sharedNow,
+        depStartByTask: depStart,
+        effectiveDailyCap: effDaily,
         // only fed when the profile is `ready`; otherwise null = unchanged behavior
         hourReliability: fb ? fb.hourReliability : null,
         prefChunk: fb ? fb.prefChunk : null
@@ -1791,7 +1794,7 @@ const Store = (() => {
      authoritative day states. horizonModel (robustness) AND monitorStatus
      (feasibility) BOTH consume it, so the scheduler, monitor and robustness
      can never disagree about what fits. */
-  function buildDayStates(daysList, prof, override) {
+  function buildDayStates(daysList, prof, override, now) {
     if (!globalThis.Planning) return null;
     const s = db.settings, today = U.today();
     const window = { start: s.taskWindowStart || 8 * 60, end: s.taskWindowEnd || 21 * 60 };
@@ -1839,11 +1842,12 @@ const Store = (() => {
           lastEnd = { date: b.date, minute: b.end };
       });
       blockDatesById.set(t.id, blockDates);
-      const expected = Learning.expectedDurationMin(t, prof);
+      const expected = Learning.expectedDurationMin(t, prof);       // statistical view (robustness)
+      const planned = Learning.plannedDurationMin(t, prof);          // §4 authoritative scheduled duration
       demand.push({
         id: t.id, title: t.title, deadline: t.deadline, earliestStart: t.earliestStart,
-        dependencies: t.dependencies || [], expected, satisfied,
-        placedMin: satisfied, estimate: t.estimatedDuration || expected, weight: 1,
+        dependencies: t.dependencies || [], expected, planned, satisfied,
+        placedMin: satisfied, estimate: t.estimatedDuration || planned, weight: 1,
         lastEnd, actualDone
       });
     }
@@ -1851,8 +1855,11 @@ const Store = (() => {
     const reliabilityByDay = {};
     for (const d of daysList) reliabilityByDay[d] = reliabilityFactor(d, prof);
     const dayState = {};
-    for (const d of daysList) dayState[d] = Planning.dayCapacity(occ[d] || {}, window, dailyCap, reliabilityByDay[d]);
-    return { today, daysList, window, dailyCap, occ, reliabilityByDay, dayState, demand, blockDatesById };
+    for (const d of daysList) {
+      const nowMinute = (now && now.date === d) ? now.minute : null;   // §2 exclude elapsed time
+      dayState[d] = Planning.dayCapacity(occ[d] || {}, window, dailyCap, reliabilityByDay[d], nowMinute);
+    }
+    return { today, daysList, window, dailyCap, occ, reliabilityByDay, dayState, demand, blockDatesById, now: now || null };
   }
 
   /* A robustness model derived from the shared day states (capacity =
@@ -1860,20 +1867,20 @@ const Store = (() => {
      events are counted once and meetings never eat the task cap). Deadline
      safety is judged by each task's PREDICTED completion INSTANT from the
      shared engine, not just the date a block happens to sit on. */
-  function horizonModel(days, profile) {
+  function horizonModel(days, profile, now) {
     if (!globalThis.Learning) return null;
     const prof = profile || Learning.profile(db.outcomes || []);
-    const states = buildDayStates(days, prof);
+    const states = buildDayStates(days, prof, null, now || planningNow());
     if (!states) return null;
     const { dayState, demand, blockDatesById, window, dailyCap } = states;
     // one shared pass: predicted completion instants + dependency gates
     const reliabilityByDay = {};
     for (const d of days) reliabilityByDay[d] = reliabilityFactor(d, prof);
     const built = Planning.build({ today: states.today, days, window, dailyCap,
-      occupancyByDay: states.occ, reliabilityByDay, nowMin: undefined,
+      occupancyByDay: states.occ, reliabilityByDay, now: states.now,
       tasks: demand.map(t => ({ id: t.id, title: t.title, deadline: t.deadline,
         earliestStart: t.earliestStart, dependencies: t.dependencies,
-        expectedMin: t.expected, satisfiedMin: t.satisfied, lastEnd: t.lastEnd })) });
+        expectedMin: t.planned, satisfiedMin: t.satisfied, lastEnd: t.lastEnd })) });
     const finish = built.gates;
     const tasks = demand.map(t => {
       const blockDates = blockDatesById.get(t.id) || [];
@@ -1927,12 +1934,21 @@ const Store = (() => {
     return Math.max(0.5, Math.min(1, f));
   }
 
+  /* §2 — the single "now" every engine must share: exact date + minute.
+     One place reads the clock, so scheduler, planning, monitor, robustness
+     and recovery never disagree about what counts as elapsed. */
+  function planningNow() {
+    const n = U.nowMin();
+    return { date: U.today(), minute: n };
+  }
+
   /* Forward feasibility — one authoritative Planning.build pass: the SAME
      per-day capacity, forward-aware dependency gates and EDF reserve that
      recovery will later use, so nothing can disagree. */
-  function monitorStatus(days) {
+  function monitorStatus(days, nowIn) {
     if (!globalThis.Learning || !globalThis.Monitor || !globalThis.Planning) return null;
     const today = U.today();
+    const now = nowIn || planningNow();
     const prof = Learning.profile(db.outcomes || []);
 
     let daysList = (days || Array.from({ length: 7 }, (_, i) => U.addDays(today, i))).slice();
@@ -1943,19 +1959,19 @@ const Store = (() => {
       for (let d = today, guard = 0; U.cmp(d, maxDl) <= 0 && guard < 45; d = U.addDays(d, 1), guard++) daysList.push(d);
     }
 
-    const states = buildDayStates(daysList, prof);
+    const states = buildDayStates(daysList, prof, null, now);
     if (!states) return null;
     const { window, dailyCap } = states;
 
     const tasks = states.demand.map(t => ({
       id: t.id, title: t.title, deadline: t.deadline, earliestStart: t.earliestStart,
-      dependencies: t.dependencies, expectedMin: t.expected, satisfiedMin: t.satisfied,
+      dependencies: t.dependencies, expectedMin: t.planned, satisfiedMin: t.satisfied,
       lastEnd: t.lastEnd
     }));
     const reliabilityByDay = {};
     for (const d of daysList) reliabilityByDay[d] = reliabilityFactor(d, prof);
     const built = Planning.build({ today, days: daysList, window, dailyCap, tasks,
-      occupancyByDay: states.occ, reliabilityByDay, nowMin: U.nowMin() });
+      occupancyByDay: states.occ, reliabilityByDay, now: states.now });
 
     const overbook = Planning.overbookFromStates(built.dayState, window, daysList);
     const rb = planRobustness(daysList);
@@ -1992,9 +2008,10 @@ const Store = (() => {
     }
     return clone;
   }
-  function repairContext(days, profIn) {
+  function repairContext(days, profIn, nowIn) {
     if (!globalThis.Planning || !globalThis.Learning || !globalThis.Monitor) return null;
     const s = db.settings, today = U.today();
+    const now = nowIn || planningNow();     // §2 single shared now
     const prof = profIn || Learning.profile(db.outcomes || []);
     let daysList = (days || Array.from({ length: 7 }, (_, i) => U.addDays(today, i))).slice();
     let maxDl = daysList[daysList.length - 1] || today;
@@ -2020,39 +2037,31 @@ const Store = (() => {
     const totalDeficit = states => states.risks
       ? states.risks.reduce((n, r) => n + (r.deficitMin || 0), 0) : 0;
     const buildFor = tasks => {
-      const states = buildDayStates(daysList, prof, { tasks });
+      const states = buildDayStates(daysList, prof, { tasks }, now);
       if (!states) return null;
       const reliabilityByDay = {};
       for (const d of daysList) reliabilityByDay[d] = reliabilityFactor(d, prof);
       return Planning.build({ today, days: daysList, window, dailyCap: states.dailyCap,
-        occupancyByDay: states.occ, reliabilityByDay, nowMin: U.nowMin(),
+        occupancyByDay: states.occ, reliabilityByDay, now: states.now,
         tasks: states.demand.map(t => ({ id: t.id, title: t.title, deadline: t.deadline,
-          earliestStart: t.earliestStart, dependencies: t.dependencies, expectedMin: t.expected,
+          earliestStart: t.earliestStart, dependencies: t.dependencies, expectedMin: t.planned,
           satisfiedMin: t.satisfied, lastEnd: t.lastEnd })) });
     };
     const robustnessFor = tasks => {
-      const states = buildDayStates(daysList, prof, { tasks });
+      const states = buildDayStates(daysList, prof, { tasks }, now);
       if (!states) return null;
       const m = modelFromStates(daysList, states, prof);
       return Learning.robustnessOf(m, prof, null).score;
     };
-    // dependency instants: each task's earliest feasible start = the latest
-    // predicted completion of its (unfinished) prerequisites.
+    // §1 dependency instants: each task's earliest legal START comes straight
+    // from the shared model (prereq completions + now + earliestStart).
     const compOf = buildFor(baseTasks) || {};
-    const completion = compOf.gates || new Map();
+    const earliest = compOf.earliestStartByTask || new Map();
     const taskGates = {};
-    for (const t of baseTasks) {
-      let g = null;
-      for (const dep of (t.dependencies || [])) {
-        const c = completion.get(dep);
-        if (!c) continue;
-        if (!g || c.date > g.date || (c.date === g.date && c.minute > g.minute)) g = { date: c.date, minute: c.minute };
-      }
-      if (g) taskGates[t.id] = g;
-    }
+    for (const [id, g] of earliest) if (g) taskGates[id] = g;
 
     return {
-      today, nowMin: U.nowMin(), days: daysList, tasks: baseTasks, fixedByDate,
+      today, now, nowMin: now.minute, days: daysList, tasks: baseTasks, fixedByDate,
       dayWindow: window, holidays: null, profile: prof, taskGates,
       caps: { dailyCap: s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity },
       // authoritative hooks:
@@ -2101,7 +2110,7 @@ const Store = (() => {
     normalize, expand, occurrenceOf, holidaysFor,
     TASKS_CAL,
     outcomes: () => db.outcomes || [],
-    predictions, addPrediction, findOpenPrediction, settlePrediction, planRobustness, horizonModel, monitorStatus, repairContext,
+    predictions, addPrediction, findOpenPrediction, settlePrediction, planRobustness, horizonModel, monitorStatus, repairContext, planningNow,
     tasks, findTask, normalizeTask,
     addTask, updateTask, removeTask, setTaskCompleted,
     toggleTaskBlock, completeBlock, startBlock, stopBlock, measuredMinutes, sumGenuineActual,

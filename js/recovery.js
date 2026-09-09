@@ -476,13 +476,17 @@ const Recovery = (() => {
     const dailyCap = (ctx.caps && ctx.caps.dailyCap) || Infinity;
     const P = globalThis.Planning;
     const gate = gateOf(ctx, blk.taskId);                       // dependency completion instant
-    const from = (gate && gate.date > minDate) ? gate.date : minDate;
+    const nw = ctx.now || null;                                 // §2 shared now = {date, minute}
+    let from = (gate && gate.date > minDate) ? gate.date : minDate;
+    if (nw && nw.date > from) from = nw.date;
     for (const d of (ctx.days || [])) {
       if (d < from) continue;
       if (maxDate && d > maxDate) break;
       if (ctx.holidays && ctx.holidays.has(d)) continue;
       if (blk.deadline && d > blk.deadline) continue;
-      const earliest = (d === from && gate) ? Math.max(win.start, gate.minute) : win.start;
+      let earliest = win.start;
+      if (d === from && gate) earliest = Math.max(earliest, gate.minute);
+      if (nw && d === nw.date) earliest = Math.max(earliest, nw.minute);   // never in the past
       const occ = occupancyOf(layout.filter(x => !(x.taskId === blk.taskId && x.idx === blk.idx)), d);
       const fixed = (ctx.fixedByDate.get(d) || []).map(s => ({ s: s.s, e: s.e }));
       const occWithFixed = { fixed: [...fixed, ...occ.fixed], protected: occ.protected,
