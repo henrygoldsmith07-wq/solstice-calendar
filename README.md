@@ -123,7 +123,11 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   task that spans days reports its **chronologically latest** finish, and
   pre-gate minutes are removed while post-gate free intervals survive — and
   every proactive repair is **simulated, validated and re-scored** before it
-  is shown, so `applyChanges()` never rejects a repair we presented.
+  is shown, so `applyChanges()` never rejects a repair we presented. Once
+  enough genuine history exists, the **scheduler plans to the learned expected
+  duration** (e.g. a 60‑min estimate you really take ~78 → it books ~78, with
+  a *why* on the block), so a plan the scheduler makes is never instantly
+  "infeasible" to the monitor — the one gap that let the two disagree.
 - **Honest numbers** — the old "survival probability" is now a 0–100
   **Schedule robustness** index. A calibrated figure is a **Historical success
   estimate** (with a WIDE range, tagged *· limited evidence* when local data is
@@ -207,7 +211,9 @@ to *Local* — no key is needed and no code path can reach the network.
 
 ```
 npm install          # jsdom, for the integration tests
-npm test             # 542 assertions across 15 suites
+npm test             # 561 assertions across 15 suites
+npm run verify       # the local gate: lint + typecheck + every node suite
+npm run verify:ci    # verify + browser E2E + accessibility (needs Playwright)
 ```
 
 - `js/util.js` — date/time helpers, overlap-lane layout

@@ -166,6 +166,89 @@ await Store.ready;
   eq(Object.keys(hm3.dayState).length, st3.daysList.length, 'day states rebuilt after reload');
 }
 
+/* ====== 8. Scheduler ⇄ Planning unified by learned expected duration ===== */
+{
+  Store.tx('mp-unify', () => { Store.events().length = 0; Store.tasks().length = 0;
+    Store.outcomes().length = 0; if (Store.predictions().length) Store.predictions().length = 0; });
+  Store.setSetting('dailyCapMinutes', 240);
+  Store.setSetting('taskWindowStart', 480); Store.setSetting('taskWindowEnd', 1260);
+  Store.setSetting('holidays', false);
+
+  const schedTotal = id => Store.findTask(id).blocks.reduce((n, b) => n + (b.end - b.start), 0);
+  const schedulerFeasible = () => {
+    const { res } = Store.computePlan(null, { days: Array.from({ length: 7 }, (_, i) => D(i)) });
+    return !!(res._feasibility || { possible: true }).possible;
+  };
+  const monitorFeasible = () => { const m = Store.monitorStatus(); return !!(m && m.analysis.ok); };
+
+  // (a) Conservative when SPARSE — no genuine history → schedule the raw estimate.
+  {
+    const s = Store.addTask({ title: 'Flashcards', project: 'Sparse', estimatedDuration: 60, minimumBlock: 30, maximumBlock: 90, deadline: D(6) });
+    Store.scheduleTasks([s.id]);
+    ok(schedTotal(s.id) >= 30 && schedTotal(s.id) <= 70, `sparse → ≈ estimate, not inflated (${schedTotal(s.id)}m)`);
+    const prof = Learning.profile(Store.outcomes());
+    eq(prof.ready, false, 'no genuine actuals yet → profile not ready');
+  }
+
+  // Seed 4 GENUINE actuals for project 'Study': you really take ~78 for a 60 estimate.
+  for (let i = 0; i < 4; i++) Store.outcomes().push({
+    id: 'o' + i, taskId: 'hist' + i, title: 'Study ' + i, project: 'Study',
+    plannedMin: 60, placedMin: 60, actualMin: 78, reschedules: 0, deadlineMet: true,
+    completed: true, completedAt: Date.now(), blocks: [{ date: D(i), start: 600, end: 660, hour0: 10, moved: false }]
+  });
+
+  // (b) Learned expected duration IS applied to scheduling, but CONSERVATIVELY
+  //     (4 data points shrink toward 1 → ~1.1x, not the raw 1.3x), and never
+  //     inflates from allocation. Genuine actuals raise the target modestly.
+  {
+    const prof = Learning.profile(Store.outcomes());
+    ok(prof.ready && prof.factor > 1.02 && prof.factor <= 1.25, `ready + conservative factor ${prof.factor}`);
+    const exp = Learning.expectedDurationMin({ estimatedDuration: 60, project: 'Study' }, prof);
+    ok(exp >= 62 && exp <= 78, `expected conservatively raised for a 60 estimate (${exp}m)`);
+    const s = Store.addTask({ title: 'Report', project: 'Study', estimatedDuration: 60, minimumBlock: 30, maximumBlock: 90, deadline: D(6) });
+    Store.scheduleTasks([s.id]);
+    const total = schedTotal(s.id);
+    ok(total > 60 && total <= 90, `scheduled MORE than the raw estimate (got ${total}m)`);
+    const allBlocks = Store.tasks().flatMap(t => (t.blocks || []).map(b => ({ ...b, taskId: t.id })));
+    const v = Store.validateSchedule(allBlocks, {});
+    eq(v.violations.filter(x => x.rule === 'min-block').length, 0, 'no runt block below minimumBlock was ever placed');
+    const reason = (Store.findTask(s.id).blocks[0].reason || '');
+    ok(/learned/.test(reason), `block explains the extra allocation ("${reason}")`);
+    // §3 core invariant: a Scheduler-produced plan is never instantly infeasible
+    // in Planning, because both reason about the same learned expectedMin.
+    eq(schedulerFeasible(), true, 'scheduler fully placed its own learned plan');
+    eq(monitorFeasible(), true, 'monitor agrees it is feasible (no false infeasibility)');
+  }
+
+  // (c) Genuinely insufficient capacity → BOTH models agree it is infeasible.
+  {
+    Store.tx('mp-tight', () => { Store.events().length = 0; Store.tasks().length = 0; });
+    Store.setSetting('dailyCapMinutes', 45);
+    // expected ≈ 68 but only 45 fits before a same-day deadline → debt for both.
+    const s = Store.addTask({ title: 'Thesis', project: 'Study', estimatedDuration: 60, minimumBlock: 30, maximumBlock: 90, deadline: D(0) });
+    Store.scheduleTasks([s.id]);
+    ok(schedTotal(s.id) <= 45, `daily task cap respected (${schedTotal(s.id)}m ≤ 45)`);
+    ok(Store.findTask(s.id).unscheduled > 0, 'scheduler leaves the shortfall honestly unscheduled');
+    eq(schedulerFeasible(), false, 'scheduler reports infeasible');
+    eq(monitorFeasible(), false, 'monitor agrees it is infeasible (same expected duration)');
+    Store.setSetting('dailyCapMinutes', 240);
+  }
+
+  // (d) Allocation is never treated as effort: placedMin-only outcomes stay neutral.
+  {
+    Store.tx('mp-alloc', () => { Store.outcomes().length = 0; Store.tasks().length = 0; });
+    for (let i = 0; i < 4; i++) Store.outcomes().push({
+      id: 'a' + i, taskId: 'x' + i, title: 'Big ' + i, project: 'Big', plannedMin: 60,
+      placedMin: 600, actualMin: null, reschedules: 0, deadlineMet: true, completed: true,
+      completedAt: Date.now(), blocks: [{ date: D(i), start: 600, end: 660, hour0: 10, moved: false }]
+    });
+    const prof = Learning.profile(Store.outcomes());
+    eq(prof.genuineActuals, 0, 'placedMin (allocation) is never counted as genuine effort');
+    eq(prof.ready, false, 'no genuine actuals → not ready → no learned inflation from allocation');
+    ok(Learning.expectedDurationMin({ estimatedDuration: 60, project: 'Big' }, prof) === 60, 'expected stays at the raw estimate without genuine data');
+  }
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

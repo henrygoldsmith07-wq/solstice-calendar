@@ -824,6 +824,10 @@ const Store = (() => {
         .filter(b => !b.done);
       const c = JSON.parse(JSON.stringify(t));
       c.blocks = []; c.doneMinutes = doneMin; c._kept = kept; c._oldPending = oldPending;
+      // §4: schedule the conservative learned EXPECTED duration (equals the
+      // raw estimate until the profile has enough genuine actuals). Uses the
+      // SAME expectedDurationMin the monitor/planning use → no divergence.
+      if (fb) { const exp = Learning.expectedDurationMin(t, learned); if (exp > (t.estimatedDuration || 0)) c._plannedTarget = exp; }
       return c;
     });
 
@@ -862,7 +866,8 @@ const Store = (() => {
           const built = Planning.build({ today, days, window: gStates.window, dailyCap: gStates.dailyCap,
             occupancyByDay: gStates.occ, reliabilityByDay: relByDay,
             tasks: gStates.demand.map(t => ({ id: t.id, deadline: t.deadline, earliestStart: t.earliestStart,
-              dependencies: t.dependencies, expectedMin: t.expected, satisfiedMin: t.satisfied })) });
+              dependencies: t.dependencies, expectedMin: t.expected, satisfiedMin: t.satisfied,
+              lastEnd: t.lastEnd })) });
           depGates = {};
           for (const [id, c] of built.gates) if (c) depGates[id] = c;
         }
@@ -1812,22 +1817,34 @@ const Store = (() => {
     for (const t of taskList) {
       if (t.completed) continue;
       let satisfied = 0;
+      let actualDone = 0;                 // genuine completed effort
       const blockDates = [];
+      let lastEnd = null;                 // {date, minute}: latest scheduled/pending block end
       (t.blocks || []).forEach((b, i) => {
         if (b.date < today || b.date > lastDay) return;
         const len = Math.max(0, b.end - b.start);
-        if (b.done) { ensure(b.date).done.push({ s: b.start, e: b.end }); satisfied += len; return; }
+        if (b.done) {
+          ensure(b.date).done.push({ s: b.start, e: b.end });
+          satisfied += len;
+          if (Number.isFinite(+b.actualMin)) actualDone += +b.actualMin;
+          if (!lastEnd || b.date > lastEnd.date || (b.date === lastEnd.date && b.end > lastEnd.minute))
+            lastEnd = { date: b.date, minute: b.end };
+          return;
+        }
         if (conflictKeys.has(t.id + '|' + i)) return;         // displaced → debt
         (t.flexibility === 'protected' ? ensure(b.date).protected : ensure(b.date).movable)
           .push({ s: b.start, e: b.end });
         satisfied += len; blockDates.push(b.date);
+        if (!lastEnd || b.date > lastEnd.date || (b.date === lastEnd.date && b.end > lastEnd.minute))
+          lastEnd = { date: b.date, minute: b.end };
       });
       blockDatesById.set(t.id, blockDates);
       const expected = Learning.expectedDurationMin(t, prof);
       demand.push({
         id: t.id, title: t.title, deadline: t.deadline, earliestStart: t.earliestStart,
         dependencies: t.dependencies || [], expected, satisfied,
-        placedMin: satisfied, estimate: t.estimatedDuration || expected, weight: 1
+        placedMin: satisfied, estimate: t.estimatedDuration || expected, weight: 1,
+        lastEnd, actualDone
       });
     }
 
@@ -1856,7 +1873,7 @@ const Store = (() => {
       occupancyByDay: states.occ, reliabilityByDay, nowMin: undefined,
       tasks: demand.map(t => ({ id: t.id, title: t.title, deadline: t.deadline,
         earliestStart: t.earliestStart, dependencies: t.dependencies,
-        expectedMin: t.expected, satisfiedMin: t.satisfied })) });
+        expectedMin: t.expected, satisfiedMin: t.satisfied, lastEnd: t.lastEnd })) });
     const finish = built.gates;
     const tasks = demand.map(t => {
       const blockDates = blockDatesById.get(t.id) || [];
@@ -1932,12 +1949,13 @@ const Store = (() => {
 
     const tasks = states.demand.map(t => ({
       id: t.id, title: t.title, deadline: t.deadline, earliestStart: t.earliestStart,
-      dependencies: t.dependencies, expectedMin: t.expected, satisfiedMin: t.satisfied
+      dependencies: t.dependencies, expectedMin: t.expected, satisfiedMin: t.satisfied,
+      lastEnd: t.lastEnd
     }));
     const reliabilityByDay = {};
     for (const d of daysList) reliabilityByDay[d] = reliabilityFactor(d, prof);
     const built = Planning.build({ today, days: daysList, window, dailyCap, tasks,
-      occupancyByDay: states.occ, reliabilityByDay });
+      occupancyByDay: states.occ, reliabilityByDay, nowMin: U.nowMin() });
 
     const overbook = Planning.overbookFromStates(built.dayState, window, daysList);
     const rb = planRobustness(daysList);
@@ -2007,9 +2025,10 @@ const Store = (() => {
       const reliabilityByDay = {};
       for (const d of daysList) reliabilityByDay[d] = reliabilityFactor(d, prof);
       return Planning.build({ today, days: daysList, window, dailyCap: states.dailyCap,
-        occupancyByDay: states.occ, reliabilityByDay,
+        occupancyByDay: states.occ, reliabilityByDay, nowMin: U.nowMin(),
         tasks: states.demand.map(t => ({ id: t.id, title: t.title, deadline: t.deadline,
-          earliestStart: t.earliestStart, dependencies: t.dependencies, expectedMin: t.expected, satisfiedMin: t.satisfied })) });
+          earliestStart: t.earliestStart, dependencies: t.dependencies, expectedMin: t.expected,
+          satisfiedMin: t.satisfied, lastEnd: t.lastEnd })) });
     };
     const robustnessFor = tasks => {
       const states = buildDayStates(daysList, prof, { tasks });

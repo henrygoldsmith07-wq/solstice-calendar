@@ -180,7 +180,9 @@ const Planning = (() => {
     for (const t of byDeadline) visit(t);
 
     // compare two instants {date,minute}
-    const after = (a, b) => a.date > b.date || (a.date === b.date && a.minute > b.minute);
+    const after = (a, b) => !!a && (!!b ? (a.date > b.date || (a.date === b.date && a.minute > b.minute)) : true);
+    // later of two possibly-null instants
+    const maxInstant = (a, b) => (!a ? b : !b ? a : (after(a, b) ? a : b));
 
     const risks = new Map();
     for (const t of seq) {
@@ -203,7 +205,16 @@ const Planning = (() => {
 
       const need = Math.max(0, Math.round((t.expectedMin || 0) - (t.satisfiedMin || 0)));
       const dl = t.deadline || days[days.length - 1];
-      if (need <= 5) { completion.set(t.id, gate); continue; }
+      // scheduled provenance: the ACTUAL latest end of already-placed blocks
+      // (done or pending). A fully-scheduled task completes there, not at its
+      // earliest gate — so a scheduled prerequisite gates dependents correctly.
+      const schedEnd = t.lastEnd && t.lastEnd.date
+        ? { date: t.lastEnd.date, minute: t.lastEnd.minute } : null;
+
+      if (need <= 5) {                 // nothing left to predict → completion is the real one
+        completion.set(t.id, maxInstant(schedEnd, gate));
+        continue;
+      }
 
       let left = need, placedRel = 0, done = false, comp = null;
       const startIdx = Math.max(0, pos[gate.date] != null ? pos[gate.date] : 0);
@@ -232,7 +243,11 @@ const Planning = (() => {
       }
 
       const debt = done ? 0 : Math.max(0, Math.round(left));
-      completion.set(t.id, done ? comp : null);
+      // authoritative completion = the LATER of actual scheduled-block end and
+      // predicted new-work end; a still-indebted task has no completion.
+      let finish = null;
+      if (done) finish = maxInstant(schedEnd, comp);
+      completion.set(t.id, (blocked || !done) ? null : finish);
       if (!done) {
         const avail = Math.max(0, Math.round(placedRel));
         const cur = risks.get(dl) || { deadline: dl, taskIds: [], titles: [], needMin: 0, reliableMin: 0, maxDeficit: 0 };
