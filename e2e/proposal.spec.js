@@ -7,6 +7,12 @@ test.describe('proposal flow', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+    // The plan/proposal controls live in the sidebar, which starts off-canvas
+    // on mobile; reveal it so the same flow is exercised at every viewport.
+    await page.evaluate(() => {
+      if (window.matchMedia && matchMedia('(max-width: 900px)').matches)
+        document.querySelector('.app') && document.querySelector('.app').classList.remove('side-collapsed');
+    });
   });
 
   test('create task → plan day → review → apply selected → undo', async ({ page }) => {

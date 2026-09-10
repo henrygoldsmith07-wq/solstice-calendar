@@ -216,6 +216,9 @@ const App = (() => {
     bindKeys();
     bindFileInput();
     bindDrop();
+    // On small screens start with the sidebar off-canvas so the main surface
+    // (esp. Today) is fully tappable and one-handed; the menu button opens it.
+    if (Views.isMobile()) { const app = document.querySelector('.app'); if (app) app.classList.add('side-collapsed'); }
     // Today is the home surface on first run; returning users keep their pref.
     const s = Store.settings();
     if (!s.firstRunDone) {

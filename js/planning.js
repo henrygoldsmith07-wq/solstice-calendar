@@ -101,10 +101,11 @@ const Planning = (() => {
     const freeIntervals = subtractIntervals([[startClamp, wEnd]], occAll);
     const remainingClock = total(freeIntervals);                          // empty time still ahead
     const usable = Math.max(0, taskCapRemaining === Infinity ? remainingClock : Math.min(remainingClock, taskCapRemaining));
+    const relF = clamp(reliability != null ? reliability : 1, 0, 1);
     return {
       winMin, fixedMin, protectedMin: protMin, movableMin: movMin, doneMin,
       startClamp, remainingClock, clockCapacity, taskWork, taskCapRemaining, taskBudget,
-      usable, reliable: usable * clamp(reliability != null ? reliability : 1, 0, 1),
+      usable, reliable: Math.round(usable * relF),   // integer safe-booking minutes (no FP dust)
       freeIntervals
     };
   }
@@ -175,7 +176,10 @@ const Planning = (() => {
       caps[d] = {
         iv: dc.freeIntervals.map(x => [x[0], x[1]]),   // mutable copy (already now-clipped)
         rel: clamp(reliabilityByDay && reliabilityByDay[d] != null ? reliabilityByDay[d] : 1, 0, 1),
-        capLeft: Math.max(0, dc.reliable - dc.taskWork)
+        // §1: dc.reliable is ALREADY the remaining safe capacity (usable nets
+        // existing task work and meetings, then × reliability). Subtracting
+        // taskWork again would double-remove it. Book raw minutes up to reliable.
+        capLeft: Math.max(0, dc.reliable)
       };
     }
     const ivFloor = capacityByDay ? 0 : window.start;
