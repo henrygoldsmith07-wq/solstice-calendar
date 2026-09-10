@@ -9,6 +9,13 @@ async function ready(page) {
   await page.goto('/');
   await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
 }
+// Open Today the way the app actually exposes it (works at any viewport;
+// #btn-today is hidden on narrow screens and `.today` also marks day cells).
+async function openToday(page) {
+  await page.evaluate(() => { const a = document.activeElement; if (a && a.blur) a.blur(); });
+  await page.keyboard.press('t');
+  await expect(page.locator('#view .today')).toBeVisible();
+}
 
 function luminance(rgb) {
   const m = rgb.match(/[\d.]+/g).map(Number);
@@ -35,10 +42,9 @@ test.describe('accessibility @a11y', () => {
     await expect(page.locator('.modal, .toast')).toBeVisible();
     await page.keyboard.press('Escape');
     // open Today and Tab to the Start control
-    await page.keyboard.press('t');
-    await expect(page.locator('.today')).toBeVisible();
+    await openToday(page);
     let focused = false;
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 150; i++) {
       await page.keyboard.press('Tab');
       const cls = await page.evaluate(() => (document.activeElement || {}).className || '');
       if (String(cls).includes('tn-start')) { focused = true; break; }
@@ -50,7 +56,8 @@ test.describe('accessibility @a11y', () => {
     expect(running).toBe(true);
   });
 
-  test('closing a modal restores focus to its opener @a11y', async ({ page, project }) => {
+  test('closing a modal restores focus to its opener @a11y', async ({ page }, testInfo) => {
+    const project = testInfo.project;
     const opener = project.name === 'mobile' ? '#fab-plus' : '#btn-add-task';
     await page.locator(opener).click();
     await expect(page.locator('.modal')).toBeVisible();
@@ -62,7 +69,7 @@ test.describe('accessibility @a11y', () => {
   test('Today session controls and proposal dialogs have names @a11y', async ({ page }) => {
     await page.locator('#qa-input').fill('task Named session 30m');
     await page.locator('#qa-input').press('Enter');
-    await page.locator('#btn-today').click();
+    await openToday(page);
     await expect(page.getByRole('button', { name: 'Start' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Skip' })).toBeVisible();
     await page.getByRole('button', { name: 'Start' }).click();
@@ -94,11 +101,12 @@ test.describe('accessibility @a11y', () => {
     await page.keyboard.press('Escape');
   });
 
-  test('primary controls meet the 44px touch target @a11y', async ({ page, project }) => {
+  test('primary controls meet the 44px touch target @a11y', async ({ page }, testInfo) => {
+    const project = testInfo.project;
     test.skip(project.name !== 'mobile', 'touch-target budget applies to the mobile viewport');
     await page.locator('#qa-input').fill('task Touch target 30m');
     await page.locator('#qa-input').press('Enter');
-    await page.locator('#m-nav-today').click();
+    await openToday(page);
     const start = page.locator('.today-next .tn-start');
     await expect(start).toBeVisible();
     for (const sel of ['#m-nav-today', '#fab-plus', '.today-next .tn-start']) {
@@ -111,20 +119,19 @@ test.describe('accessibility @a11y', () => {
     await page.setViewportSize({ width: 320, height: 700 });
     await page.locator('#qa-input').fill('task Narrow check 30m');
     await page.locator('#qa-input').press('Enter');
-    await page.locator('#btn-today').click();
+    await openToday(page);
     await expect(page.locator('.today-next .tn-start')).toBeVisible();
     await expect(page.locator('.today-eod')).toBeVisible();
   });
 
   test('reduced motion disables animation @a11y', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await page.locator('#btn-plan-week').click();
+    await page.keyboard.press('n');              // viewport-independent "new event"
     const modal = page.locator('.modal');
-    if (await modal.isVisible().catch(() => false)) {
-      const dur = await modal.evaluate(el => getComputedStyle(el).animationDuration);
-      expect(['0s', '0.00001s', '0.01ms'].some(v => dur.includes('0'))).toBe(true);
-      await page.keyboard.press('Escape');
-    }
+    await expect(modal).toBeVisible();
+    const dur = await modal.evaluate(el => getComputedStyle(el).animationDuration);
+    expect(['0s', '0.00001s', '0.01ms'].some(v => dur.includes('0'))).toBe(true);
+    await page.keyboard.press('Escape');
     const toastDur = await page.evaluate(() => {
       const el = document.createElement('div');
       el.className = 'toast';
@@ -139,26 +146,22 @@ test.describe('accessibility @a11y', () => {
   test('risk status never relies on color alone @a11y', async ({ page }) => {
     await page.evaluate(() => {
       const U = window.U, S = window.Store;
-      const t = S.addTask({ id: 'a11y-risk', title: 'A11y risk', estimatedDuration: 30, minimumBlock: 30, deadline: U.today() });
-      S.scheduleTasks([t.id]);
-      const b = S.findTask(t.id).blocks[0];
-      S.applyChanges([{ kind: 'move', taskId: t.id, idx: 0,
-        from: { date: b.date, start: b.start, end: b.end },
-        to: { date: U.addDays(U.today(), 5), start: b.start, end: b.end } }]);
+      S.setSetting('dailyCapMinutes', 30);           // far below the demand below
+      const t = S.addTask({ id: 'a11y-risk', title: 'A11y risk', estimatedDuration: 300, minimumBlock: 60, deadline: U.today() });
+      S.scheduleTasks([t.id]);                        // most of it cannot fit → genuine debt
     });
     const st = await page.evaluate(() => window.Store.monitorStatus().analysis.ok);
-    expect(st).toBe(false);
-    await page.locator('#btn-today').click();
+    expect(st).toBe(false);                            // remaining-work infeasibility, not a stale placement
+    await openToday(page);
     const risk = page.locator('.today-risks .trk-row, .today-feas').first();
     await expect(risk).toBeVisible();
-    const text = (await risk.textContent()) || '';
-    expect(text.trim().length).toBeGreaterThan(0);
-    const glyph = await risk.locator('span').first().textContent();
-    expect((glyph || '').trim().length).toBeGreaterThan(0);
+    const text = ((await risk.textContent()) || '').trim();
+    expect(text.length).toBeGreaterThan(0);            // meaning is carried in words, not only colour
+    expect(/feasible|risk|clash|overrun|doesn't fit|infeasible|repair/i.test(text)).toBe(true);
   });
 
   test('body text meets contrast against its surface @a11y', async ({ page }) => {
-    await page.locator('#btn-today').click();
+    await openToday(page);
     const ratio = await page.evaluate(() => {
       const el = document.querySelector('.today-robust strong');
       const fg = getComputedStyle(el).color;

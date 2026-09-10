@@ -5,10 +5,14 @@ const { defineConfig } = require('@playwright/test');
 module.exports = defineConfig({
   testDir: './e2e',
   timeout: 15000,
-  retries: 0,
+  retries: 0,   // no broad retries: deterministic failures must stay visible
+  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : [['list']],
   use: {
     baseURL: 'http://localhost:8123',
-    headless: true
+    headless: true,
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
+    video: 'retain-on-failure'
   },
   webServer: {
     command: 'node server.js',

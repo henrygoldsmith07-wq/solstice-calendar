@@ -179,11 +179,10 @@ const Scheduler = (() => {
     // pending) so the daily cap matches what the shared model / monitor use.
     // Fixed meetings are intentionally excluded from this budget.
     if (opts.initialTaskLoad) for (const [d, m] of opts.initialTaskLoad) load.set(d, m);
-    if (effDaily && opts.initialTaskLoad) {
-      for (const [d, m] of opts.initialTaskLoad) {
-        if (effDaily[d] != null) placedEff.set(d, (placedEff.get(d) || 0) + m);
-      }
-    }
+    // §1: effDaily[d] is ALREADY remaining safe capacity (reliable, net of
+    // existing task work + meetings). Do NOT subtract initialTaskLoad again —
+    // that double-removal under-books (66 instead of 126). placedEff counts
+    // only minutes booked in THIS pass.
     const placements = new Map();
     const tasksById = new Map((tasksIn || []).map(t => [t.id, t]));
     let planFeasibility = { possible: true, blockers: [] };

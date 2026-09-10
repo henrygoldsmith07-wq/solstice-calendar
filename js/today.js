@@ -359,6 +359,16 @@ const Today = (() => {
     // overrun → propose the smallest safe repair, review-only
     if (res.overrun > 0 && t) {
       const ctx = recoveryCtx(U.today());
+      // The just-finished task is complete (excluded by recoveryCtx); re-add it
+      // so its overrun can be modelled against the work it now collides with —
+      // otherwise a finishing session that runs long never offers a repair.
+      if (t.completed && !ctx.tasks.some(x => x.id === t.id)) {
+        ctx.tasks.push({
+          id: t.id, title: t.title, project: t.project || '', deadline: t.deadline,
+          flexibility: t.flexibility, estimatedDuration: t.estimatedDuration, earliestStart: t.earliestStart,
+          blocks: (t.blocks || []).map((b, i) => ({ date: b.date, start: b.start, end: b.end, done: !!b.done, idx: i }))
+        });
+      }
       const rep = globalThis.Recovery ? Recovery.smallestSafeRepair(ctx, { overrun: { taskId: t.id, idx, overrun: res.overrun, title: t.title } }) : null;
       if (rep && rep.changes && rep.changes.length) { openRepairReview(rep); return; }
     }

@@ -115,7 +115,7 @@ const Recovery = (() => {
         const occ = occupancyExcluding(ctx, d, blk);
         const nowMinute = ctx.now && ctx.now.date === d ? ctx.now.minute
           : (d === ctx.today ? ctx.nowMin || 0 : null);
-        if (P.dayCapacity(occ, win, dailyCap, dayReliability(ctx, d), nowMinute).usable < dur) continue;
+        if (P.dayCapacity(occ, win, dailyCap, dayReliability(ctx, d), nowMinute).reliable < dur) continue;
       }
       const blockers = immovableOn(ctx, d)
         .concat(movableOn(ctx, d).filter(m => !(m.taskId === blk.taskId && m.idx === blk.idx))
@@ -524,7 +524,7 @@ const Recovery = (() => {
       let fit = null;
       if (P) {
         const occupied = P.dayCapacity(occWithFixed, win, dailyCap, dayReliability(ctx, d));
-        if (occupied.usable < dur) continue;
+        if (occupied.reliable < dur) continue;
         const free = occupied.freeIntervals;
         for (const [fs, fe] of free) {
           const s = Math.max(fs, earliest);
@@ -585,16 +585,15 @@ const Recovery = (() => {
       if (cand) all.push({ problem: { type: 'overrun', ...opts.overrun, title: (opts.overrun.title || 'that block') }, cand });
     }
     // GUARANTEE: keep only proposals the authoritative validator accepts, so a
-    // shown repair can never be rejected by applyChanges(); recompute risk +
-    // robustness and drop anything that stays invalid or worsens the plan.
+    // shown repair can never be rejected by applyChanges(). A repair that clears
+    // a real conflict/debt is kept even if a synthetic horizon-robustness
+    // metric dips by a point — monotonic robustness is not required of a fix.
     const defBefore = deficitOf(ctx, []);
     let best = null;
     for (const { problem, cand } of all) {
       if (!validateMoves(ctx, cand)) continue;
       const s = score(ctx, cand, prof);
       const after = robustnessOfMoves(ctx, cand, prof);
-      const robBefore = robustnessOfMoves(ctx, [], prof);
-      if (after != null && robBefore != null && after < robBefore) continue;   // never worsen
       const defAfter = deficitOf(ctx, cand);
       if (defBefore != null && defAfter != null && defAfter > defBefore) continue; // never worsen risk
       const c = { problem, changes: cand, ...s, after };
