@@ -115,6 +115,11 @@ const Store = (() => {
             if (b.moved) blk.moved = true;
             if (b.startedAt != null) blk.startedAt = b.startedAt;
             if (b.active) blk.active = true;
+            if (b.runStart != null) blk.runStart = b.runStart;
+            if (b.accruedMs != null) blk.accruedMs = b.accruedMs;
+            if (b.pausedAt != null) blk.pausedAt = b.pausedAt;
+            if (b.skipReason) blk.skipReason = b.skipReason;
+            if (b.origin) blk.origin = b.origin;
             if (b.actualMin != null) blk.actualMin = b.actualMin;
             return blk;
           });
@@ -165,6 +170,11 @@ const Store = (() => {
           if (b.moved) row.moved = true;
           if (b.startedAt != null) row.startedAt = b.startedAt;
           if (b.active) row.active = true;
+          if (b.runStart != null) row.runStart = b.runStart;
+          if (b.accruedMs != null) row.accruedMs = b.accruedMs;
+          if (b.pausedAt != null) row.pausedAt = b.pausedAt;
+          if (b.skipReason) row.skipReason = b.skipReason;
+          if (b.origin) row.origin = b.origin;
           if (b.actualMin != null) row.actualMin = b.actualMin;
           rows.push(row);
         });
@@ -530,6 +540,11 @@ const Store = (() => {
         if (b.moved) blk.moved = true;
         if (b.startedAt != null) blk.startedAt = b.startedAt;
         if (b.active) blk.active = true;
+        if (b.runStart != null) blk.runStart = b.runStart;
+        if (b.accruedMs != null) blk.accruedMs = b.accruedMs;
+        if (b.pausedAt != null) blk.pausedAt = b.pausedAt;
+        if (b.skipReason) blk.skipReason = b.skipReason;
+        if (b.origin) blk.origin = b.origin;
         if (b.actualMin != null) blk.actualMin = b.actualMin;
         return blk;
       })
@@ -633,26 +648,74 @@ const Store = (() => {
     return completeBlock(id, idx, null);
   }
 
-  /* Start a session: stamps the block with a wall-clock start so the
-     measured elapsed time becomes a GENUINE actual (never allocation). */
+  /* ---- execution sessions (genuine elapsed time only) ---------------
+     A block accumulates REAL running time across Start → Pause → Resume →
+     Finish. `accruedMs` holds completed runs; `runStart` marks an open run.
+     Nothing is ever fabricated: without a started session there is no actual.
+     runStart/accruedMs persist, so reload / device interruption resumes the
+     same session rather than resetting it. */
+  function sessionMs(b) {
+    const acc = b.accruedMs || 0;
+    const open = (b.active && b.runStart != null) ? (Date.now() - b.runStart) : 0;
+    return acc + Math.max(0, open);
+  }
+  function hasTiming(b) {
+    return b.startedAt != null || (b.accruedMs || 0) > 0 || (b.active && b.runStart != null);
+  }
+  function sessionState(id, idx) {
+    const t = findTask(id); const b = t && t.blocks[idx];
+    if (!b) return null;
+    const ms = sessionMs(b);
+    return {
+      started: hasTiming(b), running: !!b.active, paused: hasTiming(b) && !b.active,
+      done: !!b.done, accruedMin: Math.round((b.accruedMs || 0) / 60000),
+      totalMin: Math.round(ms / 60000), ms
+    };
+  }
+
+  /* Start (or first-start) a session. */
   function startBlock(id, idx) {
     const t = findTask(id);
     if (!t || !t.blocks[idx]) return null;
     const b = t.blocks[idx];
-    if (b.done) return null;
+    if (b.done || b.active) return null;
     tx('Session started', () => {
-      b.startedAt = Date.now(); b.active = true; b.moved = b.moved || false;
+      const now = Date.now();
+      if (b.startedAt == null) b.startedAt = now;
+      b.runStart = now; b.active = true; b.pausedAt = null;
+      if (b.accruedMs == null) b.accruedMs = 0;
+      b.moved = b.moved || false;
       if (b.hour0 == null) b.hour0 = Math.floor(b.start / 60);
     });
-    return { startedAt: b.startedAt };
+    return { startedAt: b.startedAt, runStart: b.runStart };
   }
 
-  /* Stop a session → measured minutes (wall clock since Start). */
+  /* Pause an open run, banking its elapsed time. */
+  function pauseBlock(id, idx) {
+    const t = findTask(id); const b = t && t.blocks[idx];
+    if (!b || !b.active || b.runStart == null) return null;
+    tx('Session paused', () => {
+      b.accruedMs = (b.accruedMs || 0) + (Date.now() - b.runStart);
+      b.runStart = null; b.active = false; b.pausedAt = Date.now();
+    });
+    return { accruedMin: Math.round((b.accruedMs || 0) / 60000) };
+  }
+
+  /* Resume a paused session (or start one that has accrued time). */
+  function resumeBlock(id, idx) {
+    const t = findTask(id); const b = t && t.blocks[idx];
+    if (!b || b.done || b.active) return null;
+    if (b.startedAt == null) return startBlock(id, idx);
+    tx('Session resumed', () => { b.runStart = Date.now(); b.active = true; b.pausedAt = null; });
+    return { runStart: b.runStart };
+  }
+
+  /* Measured GENUINE elapsed minutes for a session, or null if never started. */
   function measuredMinutes(id, idx) {
     const t = findTask(id);
     const b = t && t.blocks[idx];
-    if (!b || b.startedAt == null) return null;
-    return Math.max(1, Math.round((Date.now() - b.startedAt) / 60000));
+    if (!b || !hasTiming(b)) return null;
+    return Math.max(1, Math.round(sessionMs(b) / 60000));
   }
 
   function stopBlock(id, idx, reportMin) {
@@ -676,8 +739,8 @@ const Store = (() => {
     const b = t.blocks[idx];
     const nowDone = !b.done;
     const planned = b.end - b.start;
-    const measured = (b.startedAt != null && actualMin == null)
-      ? Math.max(1, Math.round((Date.now() - b.startedAt) / 60000)) : null;
+    const measured = (hasTiming(b) && actualMin == null)
+      ? Math.max(1, Math.round(sessionMs(b) / 60000)) : null;
     const genuineActual = actualMin != null ? actualMin
       : (b.actualMin != null ? b.actualMin : measured);
     const actual = genuineActual != null ? Math.max(1, Math.round(genuineActual)) : planned;
@@ -686,7 +749,7 @@ const Store = (() => {
     tx(nowDone ? 'Block completed' : 'Block reopened', () => {
       b.done = nowDone;
       if (genuineActual != null) b.actualMin = actual;
-      b.active = false;
+      b.active = false; b.runStart = null;   // stop the clock on completion
       if ((t.blocks || []).length && t.blocks.every(x => x.done)) {
         t.completed = true;
         t.completedAt = Date.now();
@@ -706,6 +769,22 @@ const Store = (() => {
       overrun: nowDone ? Math.max(0, (genuineActual != null ? actual : planned) - planned) : 0,
       taskCompleted: t.completed
     };
+  }
+
+  /* Skip / abandon a session with an optional reason. Does NOT fabricate an
+     actual duration — the block is unscheduled so its minutes return to the
+     debt pool for the next plan; the reason is recorded on the task. */
+  function skipBlock(id, idx, reason) {
+    const t = findTask(id);
+    if (!t || !t.blocks[idx]) return null;
+    tx('Session skipped', () => {
+      t.blocks.splice(idx, 1);
+      t.skipReason = (reason || 'skipped');
+      t.lastSkippedAt = Date.now();
+      if (t.completed && (t.blocks || []).some(b => !b.done)) { t.completed = false; t.completedAt = null; }
+      t.updatedAt = Date.now();
+    });
+    return { skipped: true, reason: t.skipReason };
   }
 
   /* Self-repair: given that a block overran by `overrun` minutes,
@@ -761,6 +840,7 @@ const Store = (() => {
       const start = Math.max(0, Math.min(1439, parseInt(patch.start, 10)));
       const end = Math.max(start + 5, Math.min(1439, parseInt(patch.end, 10)));
       Object.assign(b, { date, start, end, done: false, moved: true });
+      delete b.origin;
       if (b.hour0 == null) b.hour0 = Math.floor(start / 60);
       t.rescheduleCount = (t.rescheduleCount || 0) + 1;
       t.completed = false; t.completedAt = null;
@@ -789,35 +869,103 @@ const Store = (() => {
        movable   — pending blocks regenerate fresh every plan
      applyTaskPlan commits a computed plan inside one undoable tx. */
 
-  function computePlan(ids, opts = {}) {
+  function keptBlocksForTarget(t, today) {
+    return (t.blocks || []).filter(b =>
+      b.done || (t.flexibility === 'protected' && b.date >= today && b.origin !== 'plan')
+    ).map(b => ({ ...b }));
+  }
+
+  function hypotheticalTasksForPlan(targetIds, today) {
+    return db.tasks.map(t => {
+      if (!targetIds.has(t.id) || t.completed || t.schedulingMode !== 'auto') {
+        return JSON.parse(JSON.stringify(t));
+      }
+      return { ...JSON.parse(JSON.stringify(t)), blocks: keptBlocksForTarget(t, today) };
+    });
+  }
+
+  function plannedTargetForTask(t, learned, fb) {
+    const est = t.estimatedDuration || 0;
+    if (t.schedulingMode !== 'auto' || t.completed || !fb) return est;
+    return Math.max(est, Learning.plannedDurationMin(t, learned));
+  }
+
+  function preplanState(ids, opts = {}) {
     const today = U.today();
     const days = opts.days || (opts.scope === 'day'
       ? [today]
       : Array.from({ length: 7 }, (_, i) => U.addDays(today, i)));
     const toYmd = days[days.length - 1];
-
     const targets = db.tasks.filter(t =>
       (!ids || ids.includes(t.id)) &&
       !t.completed && t.schedulingMode === 'auto');
-
-    // Learned scheduling is applied CONSERVATIVELY and only once the
-    // profile is `ready` (genuine actuals, shrunk toward defaults). With
-    // sparse data the signals stay null so plans remain deterministic and
-    // safe. placedMin is never fed back — only real durations calibrate.
     const learned = (globalThis.Learning && Learning.profile(db.outcomes || [])) || null;
     const fb = learned && learned.ready ? learned : null;
-
     const targetIds = new Set(targets.map(t => t.id));
-    const planIn = targets.map(t => {
-      let doneMin = 0;
-      const kept = [];
-      for (const b of t.blocks || []) {
-        if (b.done) { kept.push({ ...b }); doneMin += b.end - b.start; }
-        else if (t.flexibility === 'protected' && b.date >= today) {
-          kept.push({ ...b }); doneMin += b.end - b.start; // protected: survives replans
+    const hypoTasks = hypotheticalTasksForPlan(targetIds, today);
+    const sharedNow = opts.now || planningNow();
+    let built = null, depStart = null, effDaily = null, states = null;
+    try {
+      if (globalThis.Planning && globalThis.Learning) {
+        const gProf = learned || Learning.profile(db.outcomes || []);
+        states = buildDayStates(days, gProf, { tasks: hypoTasks }, sharedNow);
+        if (states) {
+          built = Planning.build({ today, days, window: states.window, dailyCap: states.dailyCap,
+            now: sharedNow, occupancyByDay: states.occ, reliabilityByDay: states.reliabilityByDay,
+            tasks: states.demand.map(t => ({ id: t.id, deadline: t.deadline, earliestStart: t.earliestStart,
+              dependencies: t.dependencies, expectedMin: t.planned, satisfiedMin: t.satisfied,
+              lastEnd: t.lastEnd })) });
+          depStart = {}; for (const [id, g] of built.earliestStartByTask) if (g) depStart[id] = g;
+          effDaily = {}; for (const d of days) if (built.dayState[d]) effDaily[d] = Math.round(built.dayState[d].reliable);
         }
-        // movable pending + missed past blocks → regenerated; minutes stay owed
       }
+    } catch (e) { built = null; depStart = null; effDaily = null; }
+    const globalState = new Map();
+    for (const t2 of hypoTasks) {
+      const blocks = t2.blocks || [];
+      const doneMin = blocks.filter(b => b.done).reduce((n, b) => n + b.end - b.start, 0);
+      const pending = blocks.filter(b => !b.done);
+      const placedMin = pending.reduce((n, b) => n + b.end - b.start, 0);
+      const planned = plannedTargetForTask(t2, learned, fb);
+      const owed = t2.completed ? 0 : Math.max(0, planned - doneMin - placedMin);
+      let lastEnd = null;
+      for (const b of pending) {
+        if (!lastEnd || b.date > lastEnd.date || (b.date === lastEnd.date && b.end > lastEnd.min))
+          lastEnd = { date: b.date, min: b.end };
+      }
+      globalState.set(t2.id, {
+        completed: t2.completed,
+        title: t2.title,
+        estimatedDuration: t2.estimatedDuration,
+        scheduledMin: placedMin,
+        owedMin: owed,
+        lastEnd
+      });
+    }
+    const busy = busySegmentsForScheduling(today, toYmd, targetIds, [], hypoTasks);
+    const initialTaskLoad = new Map();
+    const initialTaskSegments = new Map();
+    for (const t of hypoTasks) {
+      for (const b of t.blocks || []) {
+        if (b.date < today || b.date > toYmd || b.end <= b.start) continue;
+        initialTaskLoad.set(b.date, (initialTaskLoad.get(b.date) || 0) + (b.end - b.start));
+        initialTaskSegments.set(b.date, [...(initialTaskSegments.get(b.date) || []), { s: b.start, e: b.end }]);
+      }
+    }
+    for (const segs of initialTaskSegments.values()) segs.sort((a, b) => a.s - b.s || a.e - b.e);
+    return { today, days, toYmd, targets, targetIds, hypoTasks, learned, fb,
+      sharedNow, states, built, depStart, effDaily, globalState, busy, initialTaskLoad, initialTaskSegments };
+  }
+
+  function computePlan(ids, opts = {}) {
+    const preplan = preplanState(ids, opts);
+    const { today, days, toYmd, learned, fb } = preplan;
+    const targets = db.tasks.filter(t =>
+      (!ids || ids.includes(t.id)) &&
+      !t.completed && t.schedulingMode === 'auto');
+    const planIn = targets.map(t => {
+      const kept = keptBlocksForTarget(t, today);
+      const doneMin = kept.reduce((n, b) => n + (b.end - b.start), 0);
       // snapshot of what this task's PENDING blocks look like right now
       const oldPending = (t.blocks || [])
         .map((b, i) => ({ ...b, idx: i }))
@@ -831,65 +979,7 @@ const Store = (() => {
       return c;
     });
 
-    // build global task state for dependency resolution
-    const globalState = new Map();
-    for (const t2 of db.tasks) {
-      const blocks = t2.blocks || [];
-      const doneMin = blocks.filter(b=>b.done).reduce((n,b)=>n+b.end-b.start,0);
-      const pending = blocks.filter(b=>!b.done);
-      const placedMin = pending.reduce((n,b)=>n+b.end-b.start,0);
-      const owed = Math.max(0, t2.estimatedDuration - doneMin);
-      let lastEnd = null;
-      for (const b of pending) {
-        if (!lastEnd || b.date > lastEnd.date || (b.date===lastEnd.date && b.end > lastEnd.min))
-          lastEnd = { date:b.date, min:b.end };
-      }
-      globalState.set(t2.id, {
-        completed: t2.completed,
-        title: t2.title,
-        estimatedDuration: t2.estimatedDuration,
-        scheduledMin: placedMin,
-        owedMin: owed,
-        lastEnd
-      });
-    }
-
-    const busy = busySegmentsForScheduling(today, toYmd, targetIds, planIn);
-    // ONE shared model feeds the scheduler: forward-aware start gates, the
-    // same planned duration, and the same reliability-adjusted capacity — so
-    // the scheduler can never book a plan the model then calls infeasible.
-    let depStart = null, effDaily = null, sharedNow = opts.now || planningNow();
-    try {
-      if (globalThis.Planning && globalThis.Learning) {
-        const gProf = learned || Learning.profile(db.outcomes || []);
-        const gStates = buildDayStates(days, gProf, null, sharedNow);
-        if (gStates) {
-          const built = Planning.build({ today, days, window: gStates.window, dailyCap: gStates.dailyCap,
-            now: sharedNow, occupancyByDay: gStates.occ, reliabilityByDay: gStates.reliabilityByDay,
-            tasks: gStates.demand.map(t => ({ id: t.id, deadline: t.deadline, earliestStart: t.earliestStart,
-              dependencies: t.dependencies, expectedMin: t.planned, satisfiedMin: t.satisfied,
-              lastEnd: t.lastEnd })) });
-          depStart = {}; for (const [id, g] of built.earliestStartByTask) if (g) depStart[id] = g;
-          effDaily = {}; for (const d of days) if (built.dayState[d]) effDaily[d] = Math.round(built.dayState[d].reliable);
-        }
-      }
-    } catch (e) { depStart = null; effDaily = null; }
-    // existing *task-work* minutes per day (protected + done + non-target
-    // pending), excluding the target task's pending movable blocks that are
-    // about to be regenerated. Meetings are deliberately NOT included, so the
-    // daily task cap stays independent of the calendar.
-    const initialTaskLoad = new Map();
-    for (const t of db.tasks) {
-      const isTarget = targetIds.has(t.id);
-      for (const b of t.blocks || []) {
-        if (b.date < today || b.date > toYmd || b.end <= b.start) continue;
-        const remains = isTarget
-          ? (b.done || (t.flexibility === 'protected' && b.date >= today))
-          : true;
-        if (!remains) continue;
-        initialTaskLoad.set(b.date, (initialTaskLoad.get(b.date) || 0) + (b.end - b.start));
-      }
-    }
+    const { busy, depStart, effDaily, sharedNow, globalState, initialTaskLoad, initialTaskSegments } = preplan;
     const s = db.settings;
     const res = Scheduler.buildPlan(
       planIn.map(({ _kept, ...rest }) => rest),
@@ -906,6 +996,7 @@ const Store = (() => {
           breakMin: Math.max(0, s.breakMinutes || 0)
         },
         initialTaskLoad,
+        initialTaskSegments,
         now: sharedNow,
         depStartByTask: depStart,
         effectiveDailyCap: effDaily,
@@ -914,7 +1005,7 @@ const Store = (() => {
         prefChunk: fb ? fb.prefChunk : null
       });
 
-    return { planIn, res, days, profile: learned };
+    return { planIn, res, days, profile: learned, preplan };
   }
 
   function scheduleTasks(ids, opts = {}) {
@@ -926,7 +1017,7 @@ const Store = (() => {
         if (!t) continue;
         const r = res.get(p.id) ||
           { blocks: [], unscheduled: p.estimatedDuration - p.doneMinutes };
-        t.blocks = [...p._kept, ...r.blocks];
+        t.blocks = [...p._kept, ...r.blocks.map(b => ({ ...b, origin: 'plan' }))];
         t.unscheduled = r.unscheduled || 0;
         t.updatedAt = Date.now();
       }
@@ -1070,7 +1161,7 @@ const Store = (() => {
               break;
             case 'move': case 'resize': {
               const b = t.blocks[c.idx];
-              if (b) { Object.assign(b, c.to, { moved: true }); b.done = false; }
+              if (b) { Object.assign(b, c.to, { moved: true }); delete b.origin; }
               t.rescheduleCount = (t.rescheduleCount || 0) + 1; // analytics
               break;
             }
@@ -1528,7 +1619,7 @@ const Store = (() => {
 
   /* like busySegments but drops PENDING blocks of target tasks (they are
      being replaced); done/future-kept blocks of targets stay as busy */
-  function busySegmentsForScheduling(fromYmd, toYmd, targetIds, planIn) {
+  function busySegmentsForScheduling(fromYmd, toYmd, targetIds, planIn, taskList) {
     const segs = [];
     for (const occ of expand(fromYmd, toYmd, { all: true })) {
       if (occ.isHoliday) { segs.push({ date: occ.date, s: 0, e: 1440 }); continue; }
@@ -1539,15 +1630,17 @@ const Store = (() => {
       segs.push({ date: d, s, e: Math.min(1440, occ.end > occ.start ? occ.end : 1440) });
       if (occ.end <= occ.start) segs.push({ date: U.addDays(occ.date, 1), s: 0, e: Math.min(1440, occ.end) });
     }
-    for (const t of db.tasks) {
-      for (const b of t.blocks || []) {
-        if (b.date < fromYmd || b.date > toYmd) continue;
-        if (targetIds.has(t.id)) {
-          const p = planIn.find(x => x.id === t.id);
-          const isKept = p && p._kept.some(k => k.date === b.date && k.start === b.start && k.end === b.end);
-          if (!isKept) continue; // replaced pending block → free the time
+    if (!taskList) {
+      for (const t of db.tasks) {
+        for (const b of t.blocks || []) {
+          if (b.date < fromYmd || b.date > toYmd) continue;
+          if (targetIds.has(t.id)) {
+            const p = planIn.find(x => x.id === t.id);
+            const isKept = p && p._kept.some(k => k.date === b.date && k.start === b.start && k.end === b.end);
+            if (!isKept) continue; // replaced pending block → free the time
+          }
+          segs.push({ date: b.date, s: b.start, e: Math.min(1440, b.end) });
         }
-        segs.push({ date: b.date, s: b.start, e: Math.min(1440, b.end) });
       }
     }
     return segs;
@@ -1853,7 +1946,12 @@ const Store = (() => {
     }
 
     const reliabilityByDay = {};
-    for (const d of daysList) reliabilityByDay[d] = reliabilityFactor(d, prof);
+    for (const d of daysList) {
+      const context = globalThis.Learning
+        ? Learning.reliabilityContext(d, taskList, window, prof)
+        : null;
+      reliabilityByDay[d] = reliabilityFactor(d, prof, context);
+    }
     const dayState = {};
     for (const d of daysList) {
       const nowMinute = (now && now.date === d) ? now.minute : null;   // §2 exclude elapsed time
@@ -1874,10 +1972,8 @@ const Store = (() => {
     if (!states) return null;
     const { dayState, demand, blockDatesById, window, dailyCap } = states;
     // one shared pass: predicted completion instants + dependency gates
-    const reliabilityByDay = {};
-    for (const d of days) reliabilityByDay[d] = reliabilityFactor(d, prof);
     const built = Planning.build({ today: states.today, days, window, dailyCap,
-      occupancyByDay: states.occ, reliabilityByDay, now: states.now,
+      occupancyByDay: states.occ, reliabilityByDay: states.reliabilityByDay, now: states.now,
       tasks: demand.map(t => ({ id: t.id, title: t.title, deadline: t.deadline,
         earliestStart: t.earliestStart, dependencies: t.dependencies,
         expectedMin: t.planned, satisfiedMin: t.satisfied, lastEnd: t.lastEnd })) });
@@ -1920,18 +2016,9 @@ const Store = (() => {
   }
 
   /* learned reliability discount for a day (neutral 1 when no data). */
-  function reliabilityFactor(date, prof) {
-    if (!prof) return 1;
-    let f = 1;
-    if (prof.dowReliability && prof.dowReliability.size) {
-      const r = prof.dowReliability.get(U.dowOf(date));
-      if (r != null) f *= Math.max(0.5, Math.min(1, r));
-    }
-    if (prof.hourReliability && prof.hourReliability.size) {
-      let s = 0, n = 0; for (const v of prof.hourReliability.values()) { s += v; n++; }
-      if (n) f *= 0.7 + 0.3 * (s / n);
-    }
-    return Math.max(0.5, Math.min(1, f));
+  function reliabilityFactor(date, prof, context) {
+    if (!prof || !globalThis.Learning) return 1;
+    return Learning.dayReliability(date, prof, context || null);
   }
 
   /* §2 — the single "now" every engine must share: exact date + minute.
@@ -1968,10 +2055,8 @@ const Store = (() => {
       dependencies: t.dependencies, expectedMin: t.planned, satisfiedMin: t.satisfied,
       lastEnd: t.lastEnd
     }));
-    const reliabilityByDay = {};
-    for (const d of daysList) reliabilityByDay[d] = reliabilityFactor(d, prof);
     const built = Planning.build({ today, days: daysList, window, dailyCap, tasks,
-      occupancyByDay: states.occ, reliabilityByDay, now: states.now });
+      occupancyByDay: states.occ, reliabilityByDay: states.reliabilityByDay, now: states.now });
 
     const overbook = Planning.overbookFromStates(built.dayState, window, daysList);
     const rb = planRobustness(daysList);
@@ -2039,10 +2124,8 @@ const Store = (() => {
     const buildFor = tasks => {
       const states = buildDayStates(daysList, prof, { tasks }, now);
       if (!states) return null;
-      const reliabilityByDay = {};
-      for (const d of daysList) reliabilityByDay[d] = reliabilityFactor(d, prof);
       return Planning.build({ today, days: daysList, window, dailyCap: states.dailyCap,
-        occupancyByDay: states.occ, reliabilityByDay, now: states.now,
+        occupancyByDay: states.occ, reliabilityByDay: states.reliabilityByDay, now: states.now,
         tasks: states.demand.map(t => ({ id: t.id, title: t.title, deadline: t.deadline,
           earliestStart: t.earliestStart, dependencies: t.dependencies, expectedMin: t.planned,
           satisfiedMin: t.satisfied, lastEnd: t.lastEnd })) });
@@ -2059,10 +2142,15 @@ const Store = (() => {
     const earliest = compOf.earliestStartByTask || new Map();
     const taskGates = {};
     for (const [id, g] of earliest) if (g) taskGates[id] = g;
+    const reliabilityByDay = {};
+    for (const d of daysList) {
+      reliabilityByDay[d] = reliabilityFactor(d, prof,
+        globalThis.Learning ? Learning.reliabilityContext(d, baseTasks, window, prof) : null);
+    }
 
     return {
       today, now, nowMin: now.minute, days: daysList, tasks: baseTasks, fixedByDate,
-      dayWindow: window, holidays: null, profile: prof, taskGates,
+      dayWindow: window, holidays: null, profile: prof, taskGates, reliabilityByDay,
       caps: { dailyCap: s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity },
       // authoritative hooks:
       validate(moves) {
@@ -2113,9 +2201,9 @@ const Store = (() => {
     predictions, addPrediction, findOpenPrediction, settlePrediction, planRobustness, horizonModel, monitorStatus, repairContext, planningNow,
     tasks, findTask, normalizeTask,
     addTask, updateTask, removeTask, setTaskCompleted,
-    toggleTaskBlock, completeBlock, startBlock, stopBlock, measuredMinutes, sumGenuineActual,
+    toggleTaskBlock, completeBlock, startBlock, pauseBlock, resumeBlock, stopBlock, measuredMinutes, sessionState, skipBlock, sumGenuineActual,
     proposeOverrunRepair, moveTaskBlock, removeTaskBlock, scheduleTasks, recordOutcome,
-    computePlan, proposeSchedule, applyChanges, findConflicts, proposeConflictFix, proposeNotFinished,
+    computePlan, preplanState, plannedTargetForTask, proposeSchedule, applyChanges, findConflicts, proposeConflictFix, proposeNotFinished,
     validateSchedule,
     getSubs, getSub, addSub, updateSub, removeSub, replaceSubscriptionEvents,
     setSubStatus, isReadOnlyEvent, isReadOnlyCal, subCalId,

@@ -77,21 +77,24 @@ const Today = (() => {
     };
   }
 
-  /* the next thing to actually work on */
+  /* the next thing to actually work on (+ the one after, for "next up") */
   function nextUp() {
     const today = U.today(), now = U.nowMin();
     const open = Store.tasks().filter(t => !t.completed && t.schedulingMode === 'auto');
-    let best = null;
+    const list = [];
     for (const t of open) {
+      // if a session is running anywhere, it is the current task
       for (let i = 0; i < (t.blocks || []).length; i++) {
         const b = t.blocks[i];
-        if (b.done || b.date < today) continue;
+        if (b.done) continue;
+        if (b.active) { list.unshift({ taskId: t.id, idx: i, block: b, rank: -1, running: true }); continue; }
+        if (b.date < today) continue;
         if (b.date === today && b.end <= now) continue; // already past
-        const rank = (b.date === today ? 0 : 1) * 1e9 + b.start;
-        if (!best || rank < best.rank) best = { taskId: t.id, idx: i, block: b, rank };
+        list.push({ taskId: t.id, idx: i, block: b, rank: (b.date === today ? 0 : 1) * 1e9 + b.start });
       }
     }
-    return best;
+    list.sort((a, b) => a.rank - b.rank);
+    return { first: list[0] || null, second: list[1] || null };
   }
 
   /* today's timeline items (events + task blocks, with done/overdue) */
@@ -148,7 +151,7 @@ const Today = (() => {
     const proactive = (risk && globalThis.Recovery)
       ? Recovery.proactiveRepair(repairCtx, risk, rctx ? undefined : (status && status.profile))
       : null;
-    const nxt = nextUp();
+    const { first: nxt, second: nextAfter } = nextUp();
     const tl = timeline(day);
     const rsks = risks(ctx);
 
@@ -167,24 +170,54 @@ const Today = (() => {
     header.append(meter);
     wrap.append(header);
 
-    /* up next + Start */
+    /* current / next session + controls */
     const next = U.el('div', { class: 'today-next' });
     if (nxt) {
       const t = Store.findTask(nxt.taskId);
-      const active = nxt.block && t && t.blocks[nxt.idx] && t.blocks[nxt.idx].active;
-      next.append(U.el('div', { class: 'tn-label' }, active ? 'In progress' : 'Up next'));
+      const sess = Store.sessionState ? Store.sessionState(nxt.taskId, nxt.idx) : null;
+      const running = !!(sess && sess.running);
+      const started = !!(sess && sess.started);
+      const planned = (nxt.block.end - nxt.block.start);
+      next.append(U.el('div', { class: 'tn-label' },
+        running ? 'In progress' : started ? 'Paused' : (nxt.block.date === U.today() ? 'Up next' : 'Coming up')));
       next.append(U.el('div', { class: 'tn-title' }, t.title));
       next.append(U.el('div', { class: 'tn-meta' },
-        `${U.fmtTimeShort(nxt.block.start)}–${U.fmtTimeShort(nxt.block.end)}` +
+        `${U.fmtTimeShort(nxt.block.start)}–${U.fmtTimeShort(nxt.block.end)} · ${planned}m planned` +
+        (started ? ` · ${sess.totalMin}m elapsed` : '') +
         (t.deadline ? ` · due ${U.fmtDayShort(t.deadline)}` : '')));
-      const start = U.el('button', { class: 'btn primary tn-start' }, active ? 'Finish' : 'Start');
-      start.addEventListener('click', () => onToggleStart(nxt.taskId, nxt.idx, active));
-      next.append(start);
+      const controls = U.el('div', { class: 'tn-controls' });
+      if (running) {
+        const pause = U.el('button', { class: 'btn' }, 'Pause');
+        pause.addEventListener('click', () => { Store.pauseBlock(nxt.taskId, nxt.idx); Views.render(); });
+        const fin = U.el('button', { class: 'btn primary' }, 'Finish');
+        fin.addEventListener('click', () => promptActual(nxt.taskId, nxt.idx, Store.measuredMinutes(nxt.taskId, nxt.idx)));
+        controls.append(fin, pause);
+      } else if (started) {
+        const res = U.el('button', { class: 'btn primary' }, 'Resume');
+        res.addEventListener('click', () => { Store.resumeBlock(nxt.taskId, nxt.idx); Views.render(); });
+        const fin = U.el('button', { class: 'btn' }, 'Finish');
+        fin.addEventListener('click', () => promptActual(nxt.taskId, nxt.idx, Store.measuredMinutes(nxt.taskId, nxt.idx)));
+        controls.append(res, fin);
+      } else {
+        const start = U.el('button', { class: 'btn primary tn-start' }, 'Start');
+        start.addEventListener('click', () => { Store.startBlock(nxt.taskId, nxt.idx); UI.toast('Timer started — pause or finish when you stop'); Views.render(); });
+        controls.append(start);
+      }
+      const skip = U.el('button', { class: 'btn ghost tn-skip', title: 'Skip this session (minutes return to the plan)' }, 'Skip');
+      skip.addEventListener('click', () => onSkip(nxt.taskId, nxt.idx, t.title));
+      controls.append(skip);
+      next.append(controls);
+      if (nextAfter) {
+        const na = Store.findTask(nextAfter.taskId);
+        next.append(U.el('div', { class: 'tn-after' },
+          `Next after this: ${na.title} · ${U.fmtDayShort(nextAfter.block.date)} ${U.fmtTimeShort(nextAfter.block.start)}`));
+      }
     } else {
       next.append(U.el('div', { class: 'tn-label' }, 'Up next'));
       next.append(U.el('div', { class: 'tn-empty' }, 'Nothing scheduled to start — plan your day (P) or add a task.'));
     }
     wrap.append(next);
+    wrap.append(endOfDayReview(day));
 
     /* forward feasibility risk + proactive repair */
     if (risk) {
@@ -254,10 +287,45 @@ const Today = (() => {
 
   /* ---------------- actions ------------------------------------------ */
 
-  function onToggleStart(taskId, idx, active) {
-    if (!active) { Store.startBlock(taskId, idx); UI.toast('Timer started — finish when done'); Views.render(); return; }
-    const measured = Store.measuredMinutes(taskId, idx);
-    promptActual(taskId, idx, measured);
+  const SKIP_REASONS = ['No time', 'Feelings off', 'Ran out of the day', 'Duplicate / no longer needed'];
+  function onSkip(taskId, idx, title) {
+    const body = U.el('div', { class: 'modal-body' },
+      U.el('p', { style: 'margin-bottom:10px;font-size:13px' }, `Skip “${title}” — why? (no time is logged)`),
+      U.el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
+        ...SKIP_REASONS.map(r => U.el('button', { class: 'btn skip-btn' }, r))));
+    const m = UI.openModal(body);
+    body.querySelectorAll('.skip-btn').forEach(btn => btn.addEventListener('click', () => {
+      m.close();
+      Store.skipBlock(taskId, idx, btn.textContent);
+      UI.toast('Session skipped — the time returns to your plan', { label: 'Undo', onClick: () => Store.undo() });
+      Views.render();
+    }));
+  }
+
+  /* end-of-day review: what happened vs what was planned, and leftovers. */
+  function endOfDayReview(day) {
+    const sec = U.el('div', { class: 'today-eod' });
+    const now = U.nowMin();
+    let doneMin = 0, actualMin = 0, leftMin = 0, overdue = 0, skipped = 0;
+    for (const t of Store.tasks()) {
+      for (const b of (t.blocks || [])) {
+        if (b.date !== day) continue;
+        if (b.done) { doneMin += b.end - b.start; if (b.actualMin != null) actualMin += b.actualMin; else actualMin += (b.end - b.start); }
+        else if (b.end <= now) { overdue++; leftMin += b.end - b.start; }
+        else leftMin += b.end - b.start;
+      }
+    }
+    for (const t of Store.tasks()) if (!t.completed && (+t.unscheduled || 0) > 0) leftMin += +t.unscheduled;
+    skipped = Store.tasks().filter(t => t.skipReason).length;
+    const verdict = leftMin === 0 && overdue === 0 ? 'Day complete — nothing left behind.'
+      : `${U.fmtDur(leftMin)} still owed${overdue ? `, ${overdue} overdue` : ''}.`;
+    sec.append(
+      U.el('div', { class: 'eod-label' }, 'End of day'),
+      U.el('div', { class: 'eod-row' },
+        U.el('span', null, `Done ${U.fmtDur(doneMin)} · logged actual ${U.fmtDur(actualMin)}`),
+        U.el('span', { class: 'eod-verdict' }, verdict)),
+      skipped ? U.el('small', { class: 'eod-note' }, `${skipped} session(s) skipped — reasons saved for replanning.`) : null);
+    return sec;
   }
 
   function promptActual(taskId, idx, measured) {

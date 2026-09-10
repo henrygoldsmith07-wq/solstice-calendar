@@ -143,7 +143,9 @@ const Planning = (() => {
    * blocked) reports completion = null and CONSERVATIVELY BLOCKS dependents
    * (their gate cannot be satisfied), across arbitrary chains.
    *
-   * Reliability is a yield factor (reliable minutes = real × reliability);
+   * Reliability is a safe-capacity factor: scheduled raw minutes satisfy the
+   * same number of raw demand minutes, while reliability reduces the
+   * capacity that may be booked. It never divides progress a second time.
    * the daily task cap counts REAL task minutes (never meetings). All of
    * fixed / protected / placed work is removed from the intervals.
    * ------------------------------------------------------------------ */
@@ -173,7 +175,7 @@ const Planning = (() => {
       caps[d] = {
         iv: dc.freeIntervals.map(x => [x[0], x[1]]),   // mutable copy (already now-clipped)
         rel: clamp(reliabilityByDay && reliabilityByDay[d] != null ? reliabilityByDay[d] : 1, 0, 1),
-        capLeft: dailyCap === Infinity ? Infinity : dc.taskCapRemaining
+        capLeft: Math.max(0, dc.reliable - dc.taskWork)
       };
     }
     const ivFloor = capacityByDay ? 0 : window.start;
@@ -235,7 +237,7 @@ const Planning = (() => {
         continue;
       }
 
-      let left = need, placedRel = 0, done = false, comp = null;
+      let left = need, placed = 0, done = false, comp = null;
       const startIdx = Math.max(0, pos[gate.date] != null ? pos[gate.date] : 0);
       const endIdx = pos[dl] != null ? pos[dl] : days.length - 1;
       if (!blocked) {
@@ -248,15 +250,13 @@ const Planning = (() => {
             if (seg[1] <= s) continue;
             let real = Math.min(seg[1] - s, c.capLeft === Infinity ? (seg[1] - s) : c.capLeft);
             if (real <= 0) continue;
-            const yieldRel = real * c.rel;
-            if (yieldRel >= left) {
-              const realUse = Math.min(real, Math.ceil(left / c.rel));
-              const endMin = s + realUse;
-              seg[0] = endMin; if (c.capLeft !== Infinity) c.capLeft -= realUse;
+            if (real >= left) {
+              const endMin = s + left;
+              seg[0] = endMin; if (c.capLeft !== Infinity) c.capLeft -= left;
               comp = { date: days[i], minute: endMin }; done = true; break outer;
             }
             seg[0] = seg[1]; if (c.capLeft !== Infinity) c.capLeft -= real;
-            left -= yieldRel; placedRel += yieldRel;
+            left -= real; placed += real;
           }
         }
       }
@@ -268,7 +268,7 @@ const Planning = (() => {
       if (done) finish = maxInstant(schedEnd, comp);
       completion.set(t.id, (blocked || !done) ? null : finish);
       if (!done) {
-        const avail = Math.max(0, Math.round(placedRel));
+        const avail = Math.max(0, Math.round(placed));
         const cur = risks.get(dl) || { deadline: dl, taskIds: [], titles: [], needMin: 0, reliableMin: 0, maxDeficit: 0 };
         cur.taskIds.push(t.id); cur.titles.push(t.title || t.id);
         cur.needMin += need; cur.reliableMin += avail;

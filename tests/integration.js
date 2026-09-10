@@ -83,6 +83,7 @@ const fire = (el, type, opts = {}) => {
 
   /* ---------- A. boot ---------- */
   ok(!window.__errors.length, 'no boot errors: ' + window.__errors.join('; '));
+  eq(document.documentElement.dataset.appReady, 'true', 'boot publishes an explicit ready contract');
   // first run lands on Today (the home / execution surface)
   ok(!!$('.today'), 'first-run default view is Today');
   ok(!!$('.today-robust'), 'Today shows the robustness meter on boot');
@@ -242,6 +243,23 @@ const fire = (el, type, opts = {}) => {
   ok(!!$('.today-next .tn-start'), 'Today offers a Start action');
   $('.today-next .tn-start').click(); await sleep(20);
   ok(Store2.findTask(dtask.id).blocks[0].active === true, 'Start begins a measured session');
+  // running session offers Pause + Finish (+ Skip)
+  const btnTexts = () => $$('.today-next .tn-controls .btn').map(b => b.textContent.trim());
+  ok(btnTexts().includes('Pause'), 'running session shows Pause');
+  ok(btnTexts().includes('Finish'), 'running session shows Finish');
+  ok(btnTexts().includes('Skip'), 'session shows Skip');
+  ok(!!$('.today-eod'), 'end-of-day review is present');
+  // Pause → shows Resume
+  $$('.today-next .tn-controls .btn').find(b => b.textContent.trim() === 'Pause').click(); await sleep(20);
+  ok(Store2.sessionState(dtask.id, 0).running === false, 'Pause stops the clock');
+  ok($$('.today-next .tn-controls .btn').map(b => b.textContent.trim()).includes('Resume'), 'paused session shows Resume');
+  // Skip opens a reason chooser and returns the minutes to the plan
+  $$('.today-next .tn-controls .btn').find(b => b.textContent.trim() === 'Skip').click(); await sleep(20);
+  const skipBtn = $$('.skip-btn');
+  ok(skipBtn.length >= 2, 'Skip asks for a reason (no fabricated time)');
+  if (skipBtn.length) { skipBtn[0].click(); await sleep(20); }
+  ok(Store2.findTask(dtask.id).skipReason || Store2.findTask(dtask.id).blocks.length === 0,
+    'Skip unschedules the session and records a reason');
   // existing calendar views preserved
   window.Views.setView('week'); window.Views.render();
   ok($$('#view .evt').length >= 0 && !!$('.gv-cols'), 'week calendar view still renders after Today');

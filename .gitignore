@@ -3,4 +3,10 @@ Thumbs.db
 .DS_Store
 *.log
 
+# Playwright / CI artifacts
+test-results/
+playwright-report/
+blob-report/
+.playwright/
+
 js/aikey.local.json

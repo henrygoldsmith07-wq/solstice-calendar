@@ -6,7 +6,7 @@ const { test, expect } = require('@playwright/test');
 test.describe('proposal flow', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
-    await page.waitForSelector('#view .evt, .mday-empty, #view [class*="grid"]', { timeout: 5000 });
+    await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
   });
 
   test('create task → plan day → review → apply selected → undo', async ({ page }) => {

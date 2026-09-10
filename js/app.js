@@ -212,6 +212,10 @@ const App = (() => {
     UI.init();
     if (globalThis["TaskUI"]) TaskUI.init();
     Store.onChange(() => Views.render());
+    bindButtons();
+    bindKeys();
+    bindFileInput();
+    bindDrop();
     // Today is the home surface on first run; returning users keep their pref.
     const s = Store.settings();
     if (!s.firstRunDone) {
@@ -222,24 +226,32 @@ const App = (() => {
       if (Views.isMobile() && start === 'week') start = 'mday';
       Views.setView(start);
     }
-
-    bindButtons();
-    bindKeys();
-    bindFileInput();
-    bindDrop();
+    document.documentElement.dataset.appReady = 'true';
 
     setInterval(() => {
       Views.updateNowLine();
       UI.renderUpcoming();
       feasibilityWatchTick();
+      // keep the live session timer + feasibility honest while Today is open
+      if (Views.view && Views.view() === 'today' && globalThis.Today) Views.render();
     }, 30000);
     initReminders();
     initSubscriptions();
     feasibilityWatchTick(); // proactive check shortly after boot too
 
+    // §7 re-evaluate feasibility when the app is reopened/resumed, so a plan
+    // that went infeasible while away surfaces its repair immediately.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        feasibilityWatchTick();
+        if (Views.view && Views.view() === 'today' && globalThis.Today) Views.render();
+      }
+    });
+
     /* offline shell + installability on HTTPS deploys (Vercel etc.);
-       never registered for local dev or file:// */
-    if ('serviceWorker' in navigator && location.protocol === 'https:') {
+       localhost too, so the offline reload path is verifiable in tests */
+    if ('serviceWorker' in navigator &&
+        (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
       try { navigator.serviceWorker.register('sw.js'); } catch (e) { /* non-fatal */ }
     }
   }

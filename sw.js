@@ -1,8 +1,8 @@
 /* Solstice Calendar service worker — network-first with offline shell.
-   Deployed copies keep working with no connection; local development
-   (localhost / file://) never registers it. */
+   Deployed copies keep working with no connection; the app also registers
+   it on localhost so the offline path stays verifiable (never file://). */
 'use strict';
-const CACHE = 'solstice-v14';
+const CACHE = 'solstice-v15';
 const SHELL = [
   './', './index.html', './css/styles.css', './css/simulator.css', './manifest.webmanifest', './icon.svg',
   './js/util.js', './js/tz.js', './js/recurrence.js', './js/scheduler.js', './js/analytics.js', './js/learning.js', './js/idb.js', './js/store.js', './js/planning.js', './js/ledger.js', './js/recovery.js', './js/monitor.js', './js/nlp.js', './js/ai.js', './js/subscriptions.js', './js/ics.js',

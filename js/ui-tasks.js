@@ -265,6 +265,9 @@ const TaskUI = (() => {
 
     for (const t of openTasks) {
       const row = U.el('div', { class: 'tsk-row' + (t.unscheduled > 0 ? ' warn' : '') });
+      row.setAttribute('tabindex', '0');
+      row.setAttribute('role', 'button');
+      row.setAttribute('aria-label', `Edit task ${t.title}`);
       const check = U.el('button', { class: 'tsk-check', title: 'Mark complete' }, '');
       check.addEventListener('click', e => {
         e.stopPropagation();
@@ -305,6 +308,9 @@ const TaskUI = (() => {
       });
       row.append(check, main, act);
       row.addEventListener('click', () => openTaskModal({ task: t }));
+      row.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openTaskModal({ task: t }); }
+      });
       host.append(row);
     }
 
