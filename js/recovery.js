@@ -31,6 +31,12 @@ const Recovery = (() => {
 
   const clone = b => ({ date: b.date, start: b.start, end: b.end });
   const overlaps = (aS, aE, bS, bE) => aS < bE && bS < aE;
+  const clampRel = v => Math.max(0.5, Math.min(1, v == null ? 1 : +v));
+  function dayReliability(ctx, date) {
+    const r = ctx && ctx.reliabilityByDay;
+    const v = !r ? null : (typeof r.get === 'function' ? r.get(date) : r[date]);
+    return clampRel(v == null ? 1 : v);
+  }
 
   /* immovable segments on a day = fixed events + done blocks + protected */
   function immovableOn(ctx, date) {
@@ -71,11 +77,29 @@ const Recovery = (() => {
     return null;
   }
 
+  function occupancyExcluding(ctx, date, blk) {
+    const occ = { fixed: [], protected: [], movable: [], done: [] };
+    for (const s of (ctx.fixedByDate.get(date) || [])) occ.fixed.push({ s: s.s, e: s.e });
+    for (const t of ctx.tasks) {
+      for (let idx = 0; idx < (t.blocks || []).length; idx++) {
+        const b = t.blocks[idx];
+        if (b.date !== date || (blk && t.id === blk.taskId && idx === blk.idx)) continue;
+        const seg = { s: b.start, e: b.end };
+        if (b.done) occ.done.push(seg);
+        else if (t.flexibility === 'protected') occ.protected.push(seg);
+        else occ.movable.push(seg);
+      }
+    }
+    return occ;
+  }
+
   /* relocate a single block to the next legal slot across days, moving
      nothing else. Returns a 'move' change or null. */
   function relocateAlone(ctx, blk) {
     const dur = blk.end - blk.start;
     const win = ctx.dayWindow || { start: 480, end: 1260 };
+    const dailyCap = (ctx.caps && ctx.caps.dailyCap) || Infinity;
+    const P = globalThis.Planning;
     const gate = gateOf(ctx, blk.taskId);                         // dependency completion instant
     let startDay = blk.date < ctx.today ? ctx.today : blk.date;
     if (gate && gate.date > startDay) startDay = gate.date;
@@ -87,6 +111,12 @@ const Recovery = (() => {
       if (d < startDay) continue;
       if (ctx.holidays && ctx.holidays.has(d)) continue;
       if (blk.deadline && d > blk.deadline) continue;
+      if (P) {
+        const occ = occupancyExcluding(ctx, d, blk);
+        const nowMinute = ctx.now && ctx.now.date === d ? ctx.now.minute
+          : (d === ctx.today ? ctx.nowMin || 0 : null);
+        if (P.dayCapacity(occ, win, dailyCap, dayReliability(ctx, d), nowMinute).usable < dur) continue;
+      }
       const blockers = immovableOn(ctx, d)
         .concat(movableOn(ctx, d).filter(m => !(m.taskId === blk.taskId && m.idx === blk.idx))
           .map(m => ({ s: m.start, e: m.end })));
@@ -493,8 +523,10 @@ const Recovery = (() => {
         movable: occ.movable, done: occ.done };
       let fit = null;
       if (P) {
-        const free = P.dayCapacity(occWithFixed, win, dailyCap, 1);
-        for (const [fs, fe] of free.freeIntervals) {
+        const occupied = P.dayCapacity(occWithFixed, win, dailyCap, dayReliability(ctx, d));
+        if (occupied.usable < dur) continue;
+        const free = occupied.freeIntervals;
+        for (const [fs, fe] of free) {
           const s = Math.max(fs, earliest);
           if (fe - s >= dur) { fit = { start: s, end: s + dur }; break; }
         }
@@ -502,7 +534,6 @@ const Recovery = (() => {
         fit = earliestFit(ctx, d, dur, earliest, blockersFromLayout(layout, ctx, d, blk));
       }
       if (!fit) continue;
-      if (P && (P.dayCapacity({ ...occWithFixed, movable: [...occWithFixed.movable, { s: fit.start, e: fit.end }] }, win, dailyCap, 1).remainingClock < 0)) continue;
       return { kind: 'move', taskId: blk.taskId, idx: blk.idx, _title: blk.title,
         deadline: blk.deadline, flexibility: blk.flexibility || 'movable',
         from: { date: blk.date, start: blk.start, end: blk.end },

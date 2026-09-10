@@ -27,6 +27,9 @@ const Learning = (() => {
   const MIN_ACTUALS = 3;   // genuine reported/measured durations before we recalibrate
   const MIN_BUCKET  = 5;   // samples in a bucket (hour, weekday) before trusting it
   const CALIB_SETTLE = 8;  // settled predictions before we show a *true* probability
+  const RELIABILITY_NEUTRAL = 1;
+  const RELIABILITY_STRENGTH = 10;
+  const RELIABILITY_FLOOR = 0.5;
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const H = m => Math.floor((((m % 1440) + 1440) % 1440) / 60);
@@ -45,6 +48,39 @@ const Learning = (() => {
     return neutral + w * (observed - neutral);
   }
 
+  function loadBucket(n) {
+    if (n <= 2) return '1-2';
+    if (n <= 4) return '3-4';
+    if (n <= 8) return '5-8';
+    return '9+';
+  }
+
+  function addReliabilityEvidence(map, key, success) {
+    const e = map.get(key) || { n: 0, success: 0 };
+    e.n += 1;
+    if (success) e.success += 1;
+    map.set(key, e);
+  }
+
+  function shrunkReliability(n, success) {
+    return (RELIABILITY_NEUTRAL * RELIABILITY_STRENGTH + success) /
+      (RELIABILITY_STRENGTH + Math.max(0, n));
+  }
+
+  function weightedReliability(map, items) {
+    let weight = 0, value = 0;
+    for (const item of items || []) {
+      const e = item && map.get(item.key);
+      if (!e) continue;
+      const w = Math.max(0, item.weight == null ? 1 : item.weight);
+      if (!(w > 0)) continue;
+      weight += w;
+      value += w * shrunkReliability(e.n, e.success);
+    }
+    if (!(weight > 0)) return null;
+    return value / weight;
+  }
+
   function safeProfile() {
     return {
       ready: false, n: 0, genuineActuals: 0,
@@ -54,6 +90,9 @@ const Learning = (() => {
       byKey: new Map(),     // key -> { n, factor }
       hourReliability: new Map(),   // hour 0..23 -> 0..1
       dowReliability: new Map(),    // 0..6 -> 0..1
+      reliabilityEvidence: {         // success counts behind the shrunk day factors below
+        dow: new Map(), hour: new Map(), chunk: new Map(), project: new Map(), load: new Map()
+      },
       prefChunk: null,              // minutes, or null
       rescheduleRate: 0,            // avg reschedules per logged session
       densitySensitivity: 0.5,      // 0..1, how much a packed day hurts
@@ -116,6 +155,8 @@ const Learning = (() => {
         const h = (b.hour0 != null) ? +b.hour0 : H(b.start);
         const hb = hourAgg.get(h) || { total: 0, moved: 0 };
         hb.total++; if (b.moved) hb.moved++; hourAgg.set(h, hb);
+        const reliableBlock = !b.moved && o.completed !== false;
+        addReliabilityEvidence(P.reliabilityEvidence.hour, h, reliableBlock);
 
         if (b.date && globalThis.U) {
           const d = U.dowOf(b.date);
@@ -123,12 +164,14 @@ const Learning = (() => {
           db.total++;
           if (b.moved || o.completed === false) db.failed++;
           dowAgg.set(d, db);
+          addReliabilityEvidence(P.reliabilityEvidence.dow, d, reliableBlock);
         }
 
         const len = Math.max(0, (b.end || 0) - (b.start || 0));
         if (len > 0) {
           const cb = chunkAgg.get(lenBucket(len)) || { total: 0, done: 0 };
           cb.total++; if (o.completed) cb.done++; chunkAgg.set(lenBucket(len), cb);
+          addReliabilityEvidence(P.reliabilityEvidence.chunk, lenBucket(len), reliableBlock);
         }
 
         if (b.date) {
@@ -138,8 +181,19 @@ const Learning = (() => {
         }
       }
       void overrunThis;
+      const projectKey = keyFor(o);
+      if (projectKey) {
+        addReliabilityEvidence(P.reliabilityEvidence.project, projectKey, o.completed !== false);
+      }
     }
     P.rescheduleRate = rows.length ? reschedTotal / rows.length : 0;
+    for (const o of rows) {
+      const date = o.blocks && o.blocks[0] && o.blocks[0].date;
+      const day = date ? dayAgg.get(date) : null;
+      if (day) {
+        addReliabilityEvidence(P.reliabilityEvidence.load, loadBucket(day.tasks.size), o.completed !== false);
+      }
+    }
 
     for (const [h, v] of hourAgg) if (v.total >= MIN_BUCKET) P.hourReliability.set(h, 1 - v.moved / v.total);
     for (const [d, v] of dowAgg) if (v.total >= MIN_BUCKET) P.dowReliability.set(d, 1 - v.failed / v.total);
@@ -220,6 +274,66 @@ const Learning = (() => {
   function plannedDurationMin(task, P) {
     const est = Math.max(5, +(task && (task.estimate ?? task.estimatedDuration)) || 60);
     return Math.max(est, expectedDurationMin(task, P));
+  }
+
+  function reliabilityContext(date, taskList, window, P) {
+    const hours = [], chunks = [], projects = [];
+    let taskCount = 0;
+    const start = window ? window.start : 480;
+    const end = window ? window.end : 1260;
+    for (const t of taskList || []) {
+      if (!t || t.completed) continue;
+      if (t.deadline && t.deadline < date) continue;
+      if (t.earliestStart && t.earliestStart > date) continue;
+      const weight = t.schedulingMode === 'auto' && !t.completed
+        ? plannedDurationMin(t, P)
+        : Math.max(5, +(t.estimatedDuration || 0) || 0);
+      if (!(weight > 0)) continue;
+      taskCount += 1;
+      const key = keyFor(t);
+      if (key) projects.push({ key, weight });
+      chunks.push({ key: lenBucket(weight), weight });
+      const ranges = Array.isArray(t.preferredTimes) && t.preferredTimes.length
+        ? t.preferredTimes
+        : t.energyLevel === 'high'
+          ? [{ f: start, t: Math.min(end, 12 * 60) }]
+          : t.energyLevel === 'low'
+            ? [{ f: Math.max(start, 17 * 60), t: end }]
+            : [{ f: start, t: end }];
+      for (const r of ranges) {
+        const fromHour = Math.max(0, Math.floor(r.f / 60));
+        const toHour = Math.max(fromHour, Math.ceil(r.t / 60) - 1);
+        const span = Math.max(1, toHour - fromHour + 1);
+        for (let h = fromHour; h <= toHour; h++) hours.push({ key: ((h % 24) + 24) % 24, weight: weight / span });
+      }
+    }
+    return { hours, chunks, projects, taskCount };
+  }
+
+  function dayReliability(date, P, context) {
+    if (!P || !P.reliabilityEvidence) return 1;
+    const ctx = context || {};
+    const ev = P.reliabilityEvidence;
+    const factors = [];
+    if (globalThis.U) {
+      const entry = ev.dow.get(U.dowOf(date));
+      if (entry) factors.push(shrunkReliability(entry.n, entry.success));
+    }
+    const hour = weightedReliability(ev.hour, ctx.hours && ctx.hours.length ? ctx.hours
+      : [...ev.hour.keys()].map(key => ({ key, weight: 1 })));
+    if (hour != null) factors.push(hour);
+    const chunk = weightedReliability(ev.chunk, ctx.chunks && ctx.chunks.length ? ctx.chunks
+      : [...ev.chunk.keys()].map(key => ({ key, weight: 1 })));
+    if (chunk != null) factors.push(chunk);
+    const project = weightedReliability(ev.project, ctx.projects || []);
+    if (project != null) factors.push(project);
+    if (ctx.taskCount != null) {
+      const entry = ev.load.get(loadBucket(ctx.taskCount));
+      if (entry) factors.push(shrunkReliability(entry.n, entry.success));
+    }
+    if (!factors.length) return 1;
+    const mean = factors.reduce((n, v) => n + Math.log(Math.max(0.01, v)), 0) / factors.length;
+    return clamp(Math.exp(mean), RELIABILITY_FLOOR, 1);
   }
 
   /* Normalized per-day model used for a single-day robustness readout. */
@@ -310,7 +424,7 @@ const Learning = (() => {
       capacityFinal = 0; taskMinFinal = 0;
       for (const d of model.days) {
         const st = model.dayState[d]; if (!st) continue;
-        capacityFinal += st.taskBudget;
+        capacityFinal += st.reliable != null ? st.reliable : st.taskBudget;
         taskMinFinal += st.taskWork;
         fixedWin += st.fixedMin;
       }
@@ -367,6 +481,7 @@ const Learning = (() => {
 
   return {
     profile, safeProfile, robustnessOf, buildDayModel, expectedDurationMin, plannedDurationMin,
+    reliabilityContext, dayReliability,
     keyFor, shrink, clamp, lenBucket,
     MIN_ACTUALS, MIN_BUCKET, CALIB_SETTLE
   };

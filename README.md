@@ -20,6 +20,10 @@ double-click index.html
 node server.js          # → http://localhost:8123
 ```
 
+Development and CI standardize on **Node.js >= 24.15** (`engines.node`,
+`.github/workflows/verify.yml`). Use that runtime for `npm ci` and
+`npm run verify`.
+
 ## Deploy to Vercel
 
 The app is 100% static (no build step, no backend), so it deploys as-is:
@@ -91,11 +95,14 @@ on secure origins: desktop **notifications** for reminders and PWA install.
 - **Dark mode** (auto via system preference) and a proper light theme
 
 ### Beyond Google Calendar
-- **Today (your home screen)** — the default first-run view and the main place
-  work *happens*: current **schedule robustness** (0–100), your **next task**
-  with a **Start/Finish** timer that measures *real* elapsed effort,
-  **upcoming feasibility risk**, a suggested **repair**, today's timeline, and
-  detected risks. Press `T` or tap *Today*.
+- **Today (your home screen)** — the default first-run view and the place work
+  *happens*. Answers *"what should I do now?"*: current **schedule robustness**
+  (0–100) with an honest historical-success estimate, the **current/next task**
+  with a **Start · Pause · Resume · Finish** timer that measures *real* elapsed
+  effort (persisted across reloads — never fabricated), a **Skip** with a
+  reason, **"Next after this"**, remaining-day timeline, **upcoming feasibility
+  risk** with a one-tap **repair**, and an **end-of-day review** (done vs
+  logged actual, what's still owed). Press `T` or tap *Today*.
 - **Adaptive learning loop** — Plan → Monitor → Predict failure → Repair →
   Execute → Learn → Better plan. Every plan is recorded as a *prediction*,
   every completion *settles* it against what really happened, and the gap
@@ -219,7 +226,7 @@ to *Local* — no key is needed and no code path can reach the network.
 
 ```
 npm install          # jsdom, for the integration tests
-npm test             # 584 assertions across 16 suites
+npm test             # 608 assertions across 17 suites
 npm run verify       # the local gate: lint + typecheck + every node suite
 npm run verify:ci    # verify + browser E2E + accessibility (needs Playwright)
 ```
@@ -257,16 +264,21 @@ tagged specs).
   earliest-deadline-first result (reliability-weighted) as the "Thursday is
   becoming infeasible" signal; no longer computes its own capacity.
 - `js/store.js` — persistence, calendars, events + tasks, undo/redo, the
-  Start-session timer, prediction/outcome recording, `buildDayStates` /
-  `monitorStatus` / `repairContext` (validate + feasibility + robustness
-  hooks), and the central `validateSchedule` (incl. soft daily task-cap check)
+  execution **session** API (`startBlock`/`pauseBlock`/`resumeBlock`/
+  `completeBlock`/`skipBlock`/`sessionState` — accumulated genuine elapsed
+  time, persisted, never fabricated), prediction/outcome recording,
+  `buildDayStates` / `monitorStatus` / `repairContext` (validate +
+  feasibility + robustness hooks), and the central `validateSchedule`
+  (incl. soft daily task-cap check)
 - `js/nlp.js` — offline natural-language event parser
 - `js/ai.js` — optional cloud providers (OpenRouter/Gemini/Mistral)
   behind an explicit opt-in abstraction
 - `js/ics.js` — iCalendar import/export (TZID/VTIMEZONE aware)
 - `js/views.js` — all views + pointer/drag interactions
-- `js/today.js` — **the Today execution surface** (robustness, next task +
-  Start, timeline, risks, reviewable repairs)
+- `js/today.js` — **the Today execution surface**: robustness meter, the
+  current/next session with Start·Pause·Resume·Finish·Skip, "Next after this",
+  remaining-day timeline, forward-feasibility risk with a one-tap reviewable
+  repair, and an end-of-day review (done vs logged actual, what's still owed)
 - `js/ui.js`, `js/ui-tasks.js` — editor, popovers, dialogs, sidebar,
   search, settings; task panel + proposal review modal
 - `js/app.js` — bootstrap, shortcuts, reminders, drag-drop import

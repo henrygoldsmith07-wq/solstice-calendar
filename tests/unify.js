@@ -113,7 +113,39 @@ for (const [label, hm] of [['08:00',480],['12:00',720],['20:00',1200]]) {
   eq(comp && comp.minute, 1080, '§5 completion is the actual latest scheduled block end (18:00)');
 }
 
-/* §6 property: a fully-placed schedule is never falsely infeasible */
+/* §7 exact cross-engine agreement on one shared hypothetical state */
+{
+  clean();
+  const calId = Store.cals()[0].id;
+  Store.events().push(Store.normalize({ id:'fixed', uid:'fixed', calId, title:'Fixed',
+    date:D(0), start:540, end:1260, recur:null, exdates:[], overrides:{} }));
+  const p = Store.addTask({ id:'xp', title:'Pre', estimatedDuration:60, minimumBlock:60, maximumBlock:60, deadline:D(0) });
+  const c = Store.addTask({ id:'xc', title:'Child', estimatedDuration:60, minimumBlock:60, maximumBlock:60, deadline:D(1), dependencies:[p.id] });
+  const days = [TODAY,D(1)], now = { date:TODAY, minute:480 };
+  const pre = Store.preplanState(null, { days, now });
+  Store.scheduleTasks(null, { days, now });
+  const byId = Object.fromEntries(Store.tasks().map(t=>[t.id,t]));
+  for (const id of [p.id,c.id]) {
+    const blocks = (byId[id].blocks||[]).slice().sort((x,y)=>x.date<y.date?-1:1||x.start-y.start);
+    eq(byId[id].unscheduled||0, 0, `exact agreement schedules ${id} fully`);
+    const latest = { date: blocks[blocks.length-1].date, minute: blocks[blocks.length-1].end };
+    eq(pre.built.gates.get(id), latest, `planning completion equals latest ${id} block end`);
+    const gate = pre.built.earliestStartByTask.get(id);
+    const first = { date: blocks[0].date, minute: blocks[0].start };
+    ok(first.date > gate.date || (first.date === gate.date && first.minute >= gate.minute),
+      `scheduler never starts ${id} before the planning gate`);
+  }
+  eq(pre.built.earliestStartByTask.get(p.id), { date: D(0), minute: 480 },
+    'constrained prerequisite starts exactly at its legal gate');
+  const firstChild = byId[c.id].blocks.slice().sort((x,y)=>x.date<y.date?-1:1||x.start-y.start)[0];
+  const lastPre = byId[p.id].blocks.slice().sort((x,y)=>x.date<y.date?-1:1||x.start-y.start).pop();
+  ok(firstChild.date > lastPre.date || (firstChild.date === lastPre.date && firstChild.start >= lastPre.end),
+    'scheduler respects the exact dependency instant');
+  const use = {};
+  for (const t of Object.values(byId)) for (const b of t.blocks||[]) use[b.date]=(use[b.date]||0)+(b.end-b.start);
+  ok(days.every(d=>(use[d]||0) <= pre.effDaily[d]+1), 'scheduler task usage never exceeds planning safe capacity');
+  eq(Store.monitorStatus(days, now).analysis.ok, true, 'deadline status agrees once fully placed');
+}
 {
   let seed = 7; const rng = () => (seed = (seed*1103515245+12345)&0x7fffffff)/0x7fffffff;
   let mismatches = 0, cases = 0;

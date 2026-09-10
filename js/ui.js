@@ -28,12 +28,22 @@ const UI = (() => {
   function closeTop() { const f = closeStack.pop(); if (f) { f(); return true; } return false; }
 
   function openModal(content, opts = {}) {
+    const opener = document.activeElement;
     const scrim = U.el('div', { class: 'scrim' });
     const modal = U.el('div', { class: 'modal' + (opts.small ? ' small' : '') });
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
     modal.append(content);
     scrim.append(modal);
     scrim.addEventListener('pointerdown', e => { if (e.target === scrim) close(); });
-    const close = () => { scrim.remove(); const i = closeStack.indexOf(close); if (i >= 0) closeStack.splice(i, 1); };
+    const close = () => {
+      scrim.remove();
+      const i = closeStack.indexOf(close);
+      if (i >= 0) closeStack.splice(i, 1);
+      if (opener && opener.isConnected && typeof opener.focus === 'function') {
+        try { opener.focus({ preventScroll: true }); } catch (e) { /* noop */ }
+      }
+    };
     pushClose(close);
     document.body.append(scrim);
     return { scrim, modal, close };

@@ -167,20 +167,41 @@ const Scheduler = (() => {
     const busyByDate = new Map();
     for (const b of busy) busyByDate.set(b.date, [...(busyByDate.get(b.date) || []), { s: b.s, e: b.e }]);
     /** @type {Map<string,{s:number,e:number}[]>} */
-    const oursByDate = new Map(); // segments placed by this plan
+    const oursByDate = new Map(); // pre-existing task work + segments placed by this plan
+    if (opts.initialTaskSegments) {
+      for (const [d, segs] of opts.initialTaskSegments) {
+        oursByDate.set(d, (segs || []).map(s => ({ s: s.s, e: s.e })));
+      }
+    }
     /** @type {Map<string,number>} */
     const load = new Map(); // task-minutes per day (existing + newly placed)
     // Seed with authoritative existing task-work load (protected + done + kept
     // pending) so the daily cap matches what the shared model / monitor use.
     // Fixed meetings are intentionally excluded from this budget.
     if (opts.initialTaskLoad) for (const [d, m] of opts.initialTaskLoad) load.set(d, m);
-    const streak = new Map();              // continuous work run per day
+    if (effDaily && opts.initialTaskLoad) {
+      for (const [d, m] of opts.initialTaskLoad) {
+        if (effDaily[d] != null) placedEff.set(d, (placedEff.get(d) || 0) + m);
+      }
+    }
     const placements = new Map();
     const tasksById = new Map((tasksIn || []).map(t => [t.id, t]));
     let planFeasibility = { possible: true, blockers: [] };
 
     const committedLoad = d =>
-      (busyByDate.get(d) || []).reduce((n, s) => n + (s.e - s.s), 0);
+      ([...(busyByDate.get(d) || []), ...(oursByDate.get(d) || [])]).reduce((n, s) => n + (s.e - s.s), 0);
+    const trailingRun = (d, cur) => {
+      const segs = [...(oursByDate.get(d) || [])].sort((a, b) => a.s - b.s || a.e - b.e);
+      let run = 0, pos = cur;
+      for (let i = segs.length - 1; i >= 0; i--) {
+        const s = segs[i];
+        if (s.s >= pos) continue;
+        if (s.e < pos) break;
+        if (s.e === pos) { run += s.e - s.s; pos = s.s; }
+        else break;
+      }
+      return run;
+    };
     /* taskLoad = only minutes placed by THIS plan — used for daily cap.
        Fixed events don't count toward the task-work budget; they already
        block windows via subtraction. */
@@ -312,8 +333,8 @@ const Scheduler = (() => {
 
     // ---- ordering: dependencies first, then pressure/flex/priority ---
     const ranked = [...tasksIn].sort((a, b) =>
-      demandOf(b) - demandOf(a) ||
       (FLEX_W[a.flexibility] ?? 1) - (FLEX_W[b.flexibility] ?? 1) ||
+      demandOf(b) - demandOf(a) ||
       (PRIORITY_W[a.priority] ?? 1) - (PRIORITY_W[b.priority] ?? 1) ||
       cmpStr(a.deadline || '9999-12-31', b.deadline || '9999-12-31') ||
       cmpStr(String(a.id), String(b.id)));
@@ -431,7 +452,6 @@ const Scheduler = (() => {
       if (capLeft <= 0) return [];
 
       const placed = [];
-      let streakHere = streak.get(day) || 0;
 
       for (let round = 0; round < 3 && owed > 0; round++) {
         const busyHere = [...(busyByDate.get(day) || []), ...(oursByDate.get(day) || [])];
@@ -440,6 +460,7 @@ const Scheduler = (() => {
         for (const [f0, wEnd] of frees) {
           let cur = Math.max(f0, minStartMin);
           while (owed > 0 && wEnd - cur >= Math.min(minB, owed)) {
+            const streakHere = trailingRun(day, cur);
             let len = Math.min(owed, maxB, wEnd - cur);
             if (!splittable) len = Math.min(owed, wEnd - cur);
             // analytics: prefer historically reliable chunk lengths
@@ -478,7 +499,6 @@ const Scheduler = (() => {
             oursByDate.set(day, [...(oursByDate.get(day) || []), { s: st, e: st + len }]);
             load.set(day, (load.get(day) || 0) + len);
             owed -= len;
-            streakHere = gapNeed ? len : streakHere + len;
             cur = st + len;
             if (!splittable) break;
           }
@@ -488,7 +508,6 @@ const Scheduler = (() => {
         if (!frees.length) break;
         // a break may have been inserted → recompute intervals once more
       }
-      streak.set(day, streakHere);
       return placed;
     }
   }
