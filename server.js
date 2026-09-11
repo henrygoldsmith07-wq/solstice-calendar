@@ -26,6 +26,14 @@ http.createServer((req, res) => {
   if (!file.startsWith(ROOT)) { res.writeHead(403); return res.end(); }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404); return res.end('not found'); }
+    /* test hook: a `solstice_sw_variant=<n>` cookie makes sw.js be served
+       with a different cache version, so e2e tests can stage a "new version
+       available" update on demand (SW script fetches bypass page route
+       interception but do send cookies) */
+    const m = /(?:^|;\s*)solstice_sw_variant=(\d+)/.exec(req.headers.cookie || '');
+    if (p === '/sw.js' && m) {
+      data = String(data).replace(/const CACHE = 'solstice-v\d+';/, `const CACHE = 'solstice-v${m[1]}';`);
+    }
     res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
     res.end(data);
   });

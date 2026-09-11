@@ -2648,7 +2648,7 @@ const Store = (() => {
     COLORS, HOLIDAY_CAL,
     events, cals, settings, setSetting, findEvent, calById, allCals, visibleCalIds, getData,
     onChange,
-    persistenceStatus, retryPersistence, onPersistenceChange, rebase, onSessionEvent,
+    persistenceStatus, retryPersistence, onPersistenceChange, rebase, onSessionEvent, hasActiveSession: hasActiveLocalRun,
     tx, undo, redo, canUndo, canRedo, lastUndoLabel,
     addCal, updateCal, setCalVisible, deleteCal,
     addEvent, updateEvent, replaceEvent, removeEvent,

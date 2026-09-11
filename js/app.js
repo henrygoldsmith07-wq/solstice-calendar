@@ -304,15 +304,78 @@ const App = (() => {
        localhost too, so the offline reload path is verifiable in tests */
     if ('serviceWorker' in navigator &&
         (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-      try { navigator.serviceWorker.register('sw.js'); } catch (e) { /* non-fatal */ }
+      try { initServiceWorker(); } catch (e) { /* non-fatal */ }
     }
+  }
+
+  /* ---------------- §13/§14 safe service-worker updates ----------------
+     A new worker DOWNLOADS and WAITS. It is activated only when the user
+     asks — and the prompt is deferred while anything risky is in flight:
+     a running timer, unsaved/errored persistence, an open modal, or a
+     repair proposal under review. */
+
+  let pendingSW = null;
+  let swReloaded = false;
+  let lastUpdatePrompt = 0;
+
+  function unsafeForUpdate() {
+    if (Store.persistenceStatus().state !== 'saved') return true;   // saving/unsaved/error
+    if (Store.hasActiveSession && Store.hasActiveSession()) return true; // timer running
+    if (document.querySelector('.scrim')) return true;              // modal edit open
+    if (document.querySelector('.today-repair')) return true;       // repair proposal review
+    return false;
+  }
+
+  function activatePendingSW() {
+    if (!pendingSW) return false;
+    lastUpdatePrompt = Date.now();
+    if (unsafeForUpdate()) { promptUpdate(); return false; }        // deferred — ask again later
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (swReloaded) return;
+      swReloaded = true;
+      location.reload();          // adopt the new version cleanly
+    });
+    pendingSW.postMessage({ type: 'SKIP_WAITING' });
+    pendingSW = null;
+    return true;
+  }
+
+  function promptUpdate(force) {
+    if (!force && Date.now() - lastUpdatePrompt < 60000) return;    // don't spam
+    lastUpdatePrompt = Date.now();
+    UI.toast('A new Solstice version is ready.', { label: 'Update now', onClick: () => activatePendingSW() });
+  }
+
+  function initServiceWorker() {
+    navigator.serviceWorker.register('sw.js');
+    navigator.serviceWorker.addEventListener('message', e => {
+      if (e.data && e.data.type === 'sw-waiting') { pendingSW = e.source; promptUpdate(); }
+    });
+    navigator.serviceWorker.ready.then(reg => {
+      if (reg.waiting) { pendingSW = reg.waiting; promptUpdate(); }
+      reg.addEventListener('updatefound', () => {
+        const nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener('statechange', () => {
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+            pendingSW = nw; promptUpdate();
+          }
+        });
+      });
+    });
+    // deferred prompt: re-offer once whatever blocked it is gone
+    setInterval(() => { if (pendingSW) promptUpdate(true); }, 60000);
   }
 
   document.readyState === 'loading'
     ? document.addEventListener('DOMContentLoaded', boot)
     : boot();
 
-  return { applyTheme, toggleTheme };
+  return {
+    applyTheme, toggleTheme,
+    /* §13/§14 test + power-user surface for the deferred update flow */
+    _swUpdate: { pending: () => !!pendingSW, unsafe: unsafeForUpdate, activate: activatePendingSW }
+  };
 })();
 
 if (typeof globalThis !== "undefined") { const _g = /** @type {any} */ (globalThis); _g["App"] = App; }
