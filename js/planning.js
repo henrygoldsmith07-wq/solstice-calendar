@@ -293,18 +293,31 @@ const Planning = (() => {
   }
 
 
-  /* Physical-overbook detection straight from the shared day states: a day
-     whose wall-clock occupancy leaves no usable time while work is owed. */
-  function overbookFromStates(dayStates, window, days) {
+  /* Physical-overbook detection from the RAW (unmerged, unclipped) occupancy.
+     Two invariants can genuinely break, unlike the old dead check:
+
+       1. rawClippedMin > winMin  — overlapping occupancy inside the window
+         (merged intervals would hide it; raw minutes cannot exceed the day).
+       2. a segment extends outside the task window — placement where no
+         task work is allowed (e.g. a manual move to 06:00 on an 08:00-21:00
+         day).
+
+     occ: { [ymd]: { fixed:[{s,e}], protected:[], movable:[], done:[] } } — raw. */
+  function overbookFromStates(occ, window, days) {
     const out = [];
     for (const d of days) {
-      const st = dayStates[d];
-      if (!st) continue;
-      const loadMin = st.winMin - st.remainingClock;   // occupied wall time
-      if (loadMin > st.winMin + 5)
-        out.push({ date: d, loadMin, capMin: st.winMin });
+      const day = occ[d];
+      if (!day) continue;
+      const all = [...(day.fixed || []), ...(day.protected || []), ...(day.movable || []), ...(day.done || [])];
+      let rawClipped = 0, outOfWindow = 0;
+      for (const g of all) {
+        if (g.e <= g.s) continue;
+        if (g.s < window.start || g.e > window.end) outOfWindow++;
+        rawClipped += Math.max(0, Math.min(window.end, g.e) - Math.max(window.start, g.s));
+      }
+      if (rawClipped > window.end - window.start || outOfWindow > 0)
+        out.push({ date: d, loadMin: rawClipped, capMin: window.end - window.start, outOfWindow });
     }
-    void window;
     return out;
   }
 
