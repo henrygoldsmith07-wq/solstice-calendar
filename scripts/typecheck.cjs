@@ -14,7 +14,7 @@ const MODULES = {
   util: 'U', tz: 'TZ', recurrence: 'Recur', scheduler: 'Scheduler',
   analytics: 'Analytics', learning: 'Learning', idb: 'IDB', store: 'Store',
   ledger: 'Ledger', recovery: 'Recovery', monitor: 'Monitor', planning: 'Planning', nlp: 'NLP', ai: 'AI',
-  ics: 'ICS', subscriptions: 'Subs', views: 'Views', ui: 'UI',
+  ics: 'ICS', subscriptions: 'Subs', sync: 'Sync', views: 'Views', ui: 'UI',
   'ui-tasks': 'TaskUI', reminders: 'Reminders', assistant: 'Assistant',
   today: 'Today'
 };
@@ -32,7 +32,7 @@ function buildStub(excludeGlobal) {
     'localStorage', 'fetch', 'indexedDB', 'matchMedia', 'Notification',
     'requestAnimationFrame', 'AbortSignal', 'console', 'setTimeout',
     'clearTimeout', 'setInterval', 'clearInterval', 'Blob', 'URL',
-    'FileReader', 'innerWidth', 'innerHeight', 'CSS', 'BroadcastChannel']) {
+    'FileReader', 'innerWidth', 'innerHeight', 'CSS', 'BroadcastChannel', 'URLSearchParams']) {
     if (!declared.has(v)) { lines.push(`declare var ${v}: any;`); declared.add(v); }
   }
   return lines.join('\n') + '\n';

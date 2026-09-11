@@ -6,7 +6,7 @@ const CACHE = 'solstice-v16';
 const SHELL = [
   './', './index.html', './css/styles.css', './css/simulator.css', './manifest.webmanifest', './icon.svg',
   './js/util.js', './js/tz.js', './js/recurrence.js', './js/scheduler.js', './js/analytics.js', './js/learning.js', './js/idb.js', './js/store.js', './js/planning.js', './js/ledger.js', './js/recovery.js', './js/monitor.js', './js/nlp.js', './js/ai.js', './js/subscriptions.js', './js/ics.js',
-  './js/views.js', './js/ui.js', './js/ui-tasks.js', './js/reminders.js', './js/assistant.js', './js/today.js', './js/simulator.js', './js/app.js'
+  './js/sync.js', './js/views.js', './js/ui.js', './js/ui-tasks.js', './js/reminders.js', './js/assistant.js', './js/today.js', './js/simulator.js', './js/app.js'
 ];
 
 /* §13: install only precaches — the worker WAITS instead of taking over,

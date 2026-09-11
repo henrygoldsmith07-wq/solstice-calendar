@@ -262,6 +262,7 @@ const App = (() => {
     Store.onChange(() => Views.render());
     bindButtons();
     bindPersistenceStatus();
+    initSync();
     bindKeys();
     bindFileInput();
     bindDrop();
@@ -365,6 +366,68 @@ const App = (() => {
     });
     // deferred prompt: re-offer once whatever blocked it is gone
     setInterval(() => { if (pendingSW) promptUpdate(true); }, 60000);
+  }
+
+  /* ---------------- §15–§19 calendar sync integration ----------------
+     Provider code stays in js/sync.js; here we only (a) feed local event
+     mutations to the connector layer's offline queue, (b) flush queues when
+     the network returns, and (c) surface unresolved conflicts. Local-only
+     mode never touches any of this (pushLocalChange no-ops unconnected). */
+
+  function wrapEventMutationsForSync() {
+    const orig = {
+      addEvent: Store.addEvent.bind(Store),
+      replaceEvent: Store.replaceEvent.bind(Store),
+      updateEvent: Store.updateEvent.bind(Store),
+      removeEvent: Store.removeEvent.bind(Store)
+    };
+    Store.addEvent = ev => { const r = orig.addEvent(ev); try { Sync.pushLocalChange(r.id, 'update'); } catch (e) { /* sync is best-effort */ } return r; };
+    Store.replaceEvent = ev => { const r = orig.replaceEvent(ev); try { Sync.pushLocalChange(ev.id, 'update'); } catch (e) { /* best-effort */ } return r; };
+    Store.updateEvent = (id, patch) => { const r = orig.updateEvent(id, patch); try { Sync.pushLocalChange(id, 'update'); } catch (e) { /* best-effort */ } return r; };
+    Store.removeEvent = id => { try { Sync.pushLocalChange(id, 'delete'); } catch (e) { /* best-effort */ } return orig.removeEvent(id); };
+  }
+
+  function maybeShowSyncConflicts() {
+    if (document.querySelector('.scrim')) return;                       // never stack on a modal
+    const conflicts = Sync.listConflicts();
+    if (!conflicts.length) return;
+    const c = conflicts[0];
+    const content = U.el('div', { class: 'conflict-dlg' },
+      U.el('h3', null, 'Conflict detected'),
+      U.el('p', null, `This event changed both here and on ${c.provider === 'google' ? 'Google' : 'the provider'}:`),
+      U.el('pre', { class: 'tf-summary' },
+        'Local:  ' + (c.local ? `${c.local.title}` : '(deleted here)') + '\n' +
+        'Remote: ' + (c.remote ? `${c.remote.title}` : '(deleted remotely)')),
+      U.el('p', { class: 'muted' }, 'Solstice will not overwrite either side without your choice.'));
+    const row = U.el('div', { class: 'btn-row' });
+    content.setAttribute('role', 'dialog');
+    const mk = (label, choice) => {
+      const b = U.el('button', { class: 'btn primary' }, label);
+      b.addEventListener('click', async () => {
+        await Sync.resolveConflict(c.provider, c.remoteCalendarId, c.remoteEventId, choice);
+        scrim.remove();
+        maybeShowSyncConflicts();
+      });
+      return b;
+    };
+    row.append(mk('Keep local', 'local'), mk('Keep remote', 'remote'), mk('Review later', 'review'));
+    content.append(row);
+    const scrim = U.el('div', { class: 'scrim' }, content);
+    document.body.append(scrim);
+  }
+
+  function initSync() {
+    wrapEventMutationsForSync();
+    window.addEventListener('online', () => {
+      Sync.getStatus().forEach(async st => {
+        if (!st.connected) return;
+        try {
+          await Sync.flushQueue(st.provider);
+          maybeShowSyncConflicts();
+        } catch (e) { /* queue stays persisted; retried on next online */ }
+      });
+    });
+    Store.onChange(() => maybeShowSyncConflicts());
   }
 
   document.readyState === 'loading'

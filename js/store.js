@@ -121,6 +121,7 @@ const Store = (() => {
       blocksByTask.get(b.taskId).push(b);
     }
     const subs = await driver.getAll('subscriptions');
+    const syncRows = await driver.getAll('syncState');
     db = {
       events: ev.map(e => normalize(e)),
       tasks: tk.map(row => {
@@ -148,12 +149,14 @@ const Store = (() => {
       outcomes: Array.isArray(oc) ? oc : [],
       predictions: Array.isArray(pr) ? pr : [],
       settings: {},
-      subs: Array.isArray(subs) ? subs : []
+      subs: Array.isArray(subs) ? subs : [],
+      syncState: {}
     };
     for (const row of st) {
       if (row.key === 'meta' || row.key === 'legacyImported') continue;
       db.settings[row.key] = row.value;
     }
+    for (const row of syncRows) db.syncState[row.key] = row.value;
     prefs = loadPrefs();
     db.settings = { ...DEFAULT_SETTINGS, ...db.settings, ...prefs };
     if (!Array.isArray(db.events)) db.events = [];
@@ -315,7 +318,7 @@ const Store = (() => {
     ['events', 'id'], ['tasks', 'id'], ['calendars', 'id'],
     ['settings', 'key'], ['reminders', 'id'],
     ['scheduleBlocks', 'taskId|i'], ['history', 'seq'],
-    ['subscriptions', 'id'], ['analytics', 'id'], ['predictions', 'id']
+    ['subscriptions', 'id'], ['analytics', 'id'], ['predictions', 'id'], ['syncState', 'key']
   ];
 
   function rowsOf(store) {
@@ -346,6 +349,8 @@ const Store = (() => {
       case 'subscriptions': return db.subs || [];
       case 'analytics': return db.outcomes || [];
       case 'predictions': return db.predictions || [];
+      case 'syncState':
+        return Object.entries(db.syncState || {}).map(([key, value]) => ({ key, value }));
       case 'settings':
         return Object.entries(db.settings)
           .filter(([k]) => !IDB.UI_PREF_KEYS.includes(k))
@@ -354,7 +359,9 @@ const Store = (() => {
     }
   }
   const rowKey = (store, row) => store === 'scheduleBlocks'
-    ? row.taskId + '|' + row.i : String(row[store === 'settings' ? 'key' : 'id']);
+    ? row.taskId + '|' + row.i
+    : store === 'history' ? String(row.seq)
+    : String(row[store === 'settings' || store === 'syncState' ? 'key' : 'id']);
 
 /** @type {Map<string,Map<string,string>>} */
   let persisted = new Map(PERSIST_STORES.map(([s]) => [s, new Map()]));
@@ -568,10 +575,29 @@ const Store = (() => {
     notify();
   };
 
+  /* ---- §15 sync metadata (durable, in the syncState store; feeds the
+     connector layer's per-remote-item maps, sync cursors and the offline
+     mutation queue). Everything here participates in the normal durability
+     pipeline (diff → IndexedDB write → revision guard → retry). ---- */
+  const getSyncRow  = key => (db.syncState || {})[key];
+  const allSyncRows = () => ({ ...(db.syncState || {}) });
+  function setSyncRow(key, value) {
+    if (!db.syncState) db.syncState = {};
+    db.syncState[key] = value;
+    save();
+    notify();
+  }
+  function delSyncRow(key) {
+    if (db.syncState && key in db.syncState) {
+      delete db.syncState[key];
+      save();
+      notify();
+    }
+  }
+
   /* fired reminders (durable, in the reminders store) */
   const getFired = () => firedReminders;
-  function markFired(id) {
-    if (firedReminders.has(id)) return;
+  function markFired(id) {    if (firedReminders.has(id)) return;
     firedReminders.add(id);
     save();
   }
@@ -734,11 +760,16 @@ const Store = (() => {
     return ev;
   }
 
+  /* strictly monotonic stamp: two edits can never share an 'updated' value,
+     which the sync layer uses to detect local edits vs adopted remote ones */
+  let _lastStamp = 0;
+  function stamp() { const n = Date.now(); _lastStamp = n > _lastStamp ? n : _lastStamp + 1; return _lastStamp; }
+
   function addEvent(ev) {
     ev.id = ev.id || U.uid();
     ev.uid = ev.uid || ev.id;
     ev.created = ev.created || Date.now();
-    ev.updated = Date.now();
+    ev.updated = stamp();
     normalize(ev);
     tx('Event created', () => { db.events.push(ev); });
     return ev;
@@ -747,7 +778,7 @@ const Store = (() => {
   function updateEvent(id, patch) {
     tx('Event updated', () => {
       const ev = db.events.find(e => e.id === id);
-      if (ev) { Object.assign(ev, patch, { updated: Date.now() }); normalize(ev); }
+      if (ev) { Object.assign(ev, patch, { updated: stamp() }); normalize(ev); }
     });
   }
 
@@ -2649,6 +2680,7 @@ const Store = (() => {
     events, cals, settings, setSetting, findEvent, calById, allCals, visibleCalIds, getData,
     onChange,
     persistenceStatus, retryPersistence, onPersistenceChange, rebase, onSessionEvent, hasActiveSession: hasActiveLocalRun,
+    getSyncRow, allSyncRows, setSyncRow, delSyncRow,
     tx, undo, redo, canUndo, canRedo, lastUndoLabel,
     addCal, updateCal, setCalVisible, deleteCal,
     addEvent, updateEvent, replaceEvent, removeEvent,
