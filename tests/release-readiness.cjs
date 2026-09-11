@@ -95,6 +95,16 @@ function summarize(passed, out) {
       : (productionReady ? 'All gates passed, including deployed smoke against production.'
         : 'Production readiness NOT verified — see gates.'),
     gates,
+    knownIssues: productionReady ? [] : [
+      'Vercel blocks production deployments account/project-side: Vercel DOES create the GitHub ' +
+      'deployment request on every push, then reports "Deployment was blocked" — while GitHub CI ' +
+      'passes on the same SHA. Repository-side vercel.json is not the cause (per task §11, no ' +
+      'speculative config changes). Dashboard checklist for the project owner: (1) project paused ' +
+      'or Hobby usage/concurrency limit, (2) Settings > Git > approval required for production ' +
+      'deployments, (3) Vercel GitHub app permissions / repo connection needs re-authorization, ' +
+      '(4) team/account restrictions or billing hold. After unblocking: run ' +
+      'SOLSTICE_PROD_URL=https://<prod> npm run release:verify to gate production readiness.'
+    ],
     totalMs: Date.now() - t0
   };
   fs.writeFileSync(OUT, JSON.stringify(record, null, 2) + '\n');
