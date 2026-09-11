@@ -119,7 +119,7 @@ const Routines = (() => {
   /* deficit for the CURRENT period (§22: target − done − pending) */
   function deficit(routine, todayYmd) {
     const key = periodKeyOf(todayYmd, routine);
-    const { pend, done } = occurrences(routine);
+    const pend = occurrences(routine).pend;
     const pendIn = pend.filter(t => !t.routineKey || t.routineKey === key).length;
     const doneIn = doneDatesInPeriod(routine, todayYmd).length;
     return Math.max(0, routine.frequency - doneIn - pendIn);
