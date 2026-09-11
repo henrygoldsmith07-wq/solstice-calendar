@@ -107,6 +107,16 @@ const Store = (() => {
 
   /* ---- hydration ---- */
 
+  /* §24 corrupted-data quarantine: detect → isolate → preserve valid data →
+     report. Quarantined rows are SKIPPED (never written back, never wiped);
+     the report is exposed via Store.integrityReport() so the UI/export path
+     can tell the user exactly what was isolated and why. */
+  const integrity = [];
+  function quarantine(store, key, reason) {
+    integrity.push({ store, key: key == null ? null : String(key), reason: String(reason || 'unparseable row'), at: Date.now() });
+  }
+  function integrityReport() { return { quarantined: integrity.slice() }; }
+
   /* Loads every row from the driver into memory. Used by init() AND by the
      §6 multi-tab rebase path, so a clean tab can adopt newer committed state
      without a full page reload. */
@@ -117,14 +127,38 @@ const Store = (() => {
 
     const blocksByTask = new Map();
     for (const b of sb) {
+      if (!b || typeof b.taskId !== 'string' || !Number.isFinite(+b.i)) {
+        quarantine('scheduleBlocks', b && (b.taskId + '|' + b.i), 'missing/garbage key fields');
+        continue;
+      }
       if (!blocksByTask.has(b.taskId)) blocksByTask.set(b.taskId, []);
       blocksByTask.get(b.taskId).push(b);
     }
     const subs = await driver.getAll('subscriptions');
     const syncRows = await driver.getAll('syncState');
     db = {
-      events: ev.map(e => normalize(e)),
-      tasks: tk.map(row => {
+      events: [],
+      tasks: [],
+      cals: ca.length ? ca : seed().cals,
+      outcomes: Array.isArray(oc) ? oc : [],
+      predictions: Array.isArray(pr) ? pr.filter(p => p && p.id != null) : [],
+      settings: {},
+      subs: Array.isArray(subs) ? subs : [],
+      syncState: {}
+    };
+    /* §24: hydrate row-by-row with quarantine — one malformed row must never
+       crash boot, and must never trigger a database wipe. Bad rows are
+       isolated and reported; every valid row loads normally. */
+    for (const e of ev) {
+      try {
+        if (!e || typeof e.id !== 'string') { quarantine('events', e && e.id, 'missing id'); continue; }
+        normalize(e);
+        db.events.push(e);
+      } catch (err2) { quarantine('events', e && e.id, err2 && err2.message); }
+    }
+    for (const row of tk) {
+      try {
+        if (!row || typeof row.id !== 'string') { quarantine('tasks', row && row.id, 'missing id'); continue; }
         const blocks = (blocksByTask.get(row.id) || [])
           .sort((a, b) => a.i - b.i)
           .map(b => {
@@ -143,20 +177,18 @@ const Store = (() => {
             if (b.actualMin != null) blk.actualMin = b.actualMin;
             return blk;
           });
-        return { ...row, blocks };
-      }),
-      cals: ca.length ? ca : seed().cals,
-      outcomes: Array.isArray(oc) ? oc : [],
-      predictions: Array.isArray(pr) ? pr : [],
-      settings: {},
-      subs: Array.isArray(subs) ? subs : [],
-      syncState: {}
-    };
+        db.tasks.push({ ...row, blocks });
+      } catch (err2) { quarantine('tasks', row && row.id, err2 && err2.message); }
+    }
     for (const row of st) {
+      if (!row || row.key == null) continue;
       if (row.key === 'meta' || row.key === 'legacyImported') continue;
       db.settings[row.key] = row.value;
     }
-    for (const row of syncRows) db.syncState[row.key] = row.value;
+    for (const row of syncRows) {
+      if (!row || row.key == null) { quarantine('syncState', row && row.key, 'missing key'); continue; }
+      db.syncState[row.key] = row.value;
+    }
     prefs = loadPrefs();
     db.settings = { ...DEFAULT_SETTINGS, ...db.settings, ...prefs };
     if (!Array.isArray(db.events)) db.events = [];
@@ -2680,7 +2712,7 @@ const Store = (() => {
     events, cals, settings, setSetting, findEvent, calById, allCals, visibleCalIds, getData,
     onChange,
     persistenceStatus, retryPersistence, onPersistenceChange, rebase, onSessionEvent, hasActiveSession: hasActiveLocalRun,
-    getSyncRow, allSyncRows, setSyncRow, delSyncRow,
+    getSyncRow, allSyncRows, setSyncRow, delSyncRow, integrityReport,
     tx, undo, redo, canUndo, canRedo, lastUndoLabel,
     addCal, updateCal, setCalVisible, deleteCal,
     addEvent, updateEvent, replaceEvent, removeEvent,

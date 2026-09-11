@@ -1,0 +1,23 @@
+{
+  "generatedAt": "2026-09-11T21:29:49.529Z",
+  "node": "v24.19.0",
+  "dataset": {
+    "events": 5000,
+    "tasks": 300,
+    "outcomes": 2500,
+    "predictions": 2500
+  },
+  "metrics": {
+    "coldBoot": 12,
+    "ingest5000Events": 36,
+    "ingest300Tasks": 16,
+    "schedule300Tasks": 2861,
+    "record2500Outcomes": 28,
+    "recurrenceExpansion1Week": 916,
+    "recurrenceExpansion1Year": 1926,
+    "monitorRecompute": 6902,
+    "recoveryGeneration": 11367,
+    "fullHydration": 344,
+    "postHydrationWeekExpand": 938
+  }
+}
