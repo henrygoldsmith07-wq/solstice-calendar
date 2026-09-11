@@ -86,6 +86,19 @@ test.describe('scheduling lifecycle', () => {
     await expect(primary).toBeVisible();
     await primary.click();
     await expect(page.locator('.toast').filter({ hasText: /Applied \d+ change/ }).last()).toBeVisible();
+    // the repair toast is not enough: the applied state must actually settle
+    const repaired = await page.evaluate(() => {
+      const S = window.Store;
+      const pending = S.tasks().flatMap(t => (t.blocks || []).map(b => ({ ...b, taskId: t.id })))
+        .filter(b => !b.done);
+      const conflicts = S.findConflicts().filter(c => c.blockIdx != null &&
+        pending.some(b => b.taskId === c.taskId && S.findTask(c.taskId).blocks[c.blockIdx] === b));
+      const report = S.tasks().find(x => x.title.includes('Lifecycle'));
+      const rb = report && report.blocks[0];
+      return { conflicts: conflicts.length, reportOverrun: !!rb && rb.end > rb.start + 60 };
+    });
+    expect(repaired.conflicts).toBe(0);
+    expect(repaired.reportOverrun).toBe(true);
 
     // 8. Finish recorded genuine learning (never fabricated allocation)
     const learned = await page.evaluate(({ id }) => {
@@ -124,13 +137,34 @@ test.describe('scheduling lifecycle', () => {
       const S = window.Store, U = window.U;
       const sim = S.tasks().flatMap(t => (t.blocks || []).map(b => ({ ...b, taskId: t.id })));
       const v = S.validateSchedule(sim, {});
-      const past = sim.filter(b => !b.done &&
-        (b.date < U.today() || (b.date === U.today() && b.start < U.nowMin())));
+      const pending = sim.filter(b => !b.done);
+      const past = pending.filter(b =>
+        b.date < U.today() || (b.date === U.today() && b.start < U.nowMin()));
+      const byDate = new Map();
+      for (const b of pending) {
+        if (!byDate.has(b.date)) byDate.set(b.date, []);
+        byDate.get(b.date).push(b);
+      }
+      const overlaps = [];
+      for (const [date, list] of byDate) {
+        const sorted = [...list].sort((a, b) => a.start - b.start);
+        for (let i = 1; i < sorted.length; i++) {
+          if (sorted[i].start < sorted[i - 1].end) {
+            overlaps.push(`${date}:${sorted[i - 1].taskId}/${sorted[i].taskId}`);
+          }
+        }
+      }
+      const taskById = new Map(S.tasks().map(t => [t.id, t]));
+      const overdue = pending.filter(b => taskById.get(b.taskId)?.deadline && b.date > taskById.get(b.taskId).deadline);
       return { valid: v.valid, rules: v.violations.map(x => x.rule), past: past.length,
+        overlaps, overdue: overdue.length, caps: (v.capViolations || []).length,
         outcomes: S.outcomes().length };
     });
     expect({ valid: truth.valid, rules: truth.rules }).toEqual({ valid: true, rules: [] });
     expect(truth.past).toBe(0);
+    expect(truth.overlaps).toEqual([]);
+    expect(truth.overdue).toBe(0);
+    expect(truth.caps).toBe(0);
     expect(truth.outcomes).toBeGreaterThan(0);
   });
 
