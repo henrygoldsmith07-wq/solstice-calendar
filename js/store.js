@@ -211,6 +211,7 @@ const Store = (() => {
   async function persist(label) {
     if (!driver) return;
     const ops = [];
+    const nextPersisted = new Map();
     for (const [s] of PERSIST_STORES) {
       if (s === 'history') continue;
       const prev = persisted.get(s) || new Map();
@@ -224,15 +225,21 @@ const Store = (() => {
       }
       for (const k of prev.keys()) if (!cur.has(k)) dels.push(k);
       if (puts.length || dels.length) ops.push({ store: s, puts, dels });
-      persisted.set(s, cur);
+      nextPersisted.set(s, cur);
     }
-    if (label && historyQueue.length) {
-      ops.push({ store: 'history', puts: [...historyQueue] });
-      const histMap = persisted.get('history') || new Map();
-      historyQueue.forEach(e => { histMap.set(String(e.seq), JSON.stringify(e)); });
-      historyQueue.length = 0;
-    }
+    const histEntries = (label && historyQueue.length) ? [...historyQueue] : [];
+    if (histEntries.length) ops.push({ store: 'history', puts: histEntries });
     if (ops.length) await driver.write(ops);
+    /* Only advance the dirty-diff baseline after the write has succeeded. If
+       IndexedDB rejects (quota/transaction abort), the next save must retry the
+       same rows instead of treating the failed write as persisted. */
+    for (const [s, cur] of nextPersisted) persisted.set(s, cur);
+    if (histEntries.length) {
+      const histMap = persisted.get('history') || new Map();
+      histEntries.forEach(e => histMap.set(String(e.seq), JSON.stringify(e)));
+      persisted.set('history', histMap);
+      historyQueue.splice(0, histEntries.length);
+    }
   }
 
   function save(label) {
@@ -284,15 +291,33 @@ const Store = (() => {
 
   /* ---------------- undo / redo (snapshot per user action) ---------------- */
 
-  const snap = () => JSON.stringify({ events: db.events, tasks: db.tasks, cals: db.cals });
+  const snap = () => JSON.stringify({
+    events: db.events, tasks: db.tasks, cals: db.cals,
+    outcomes: db.outcomes || [], predictions: db.predictions || [], subs: db.subs || []
+  });
+  let txDepth = 0;
   function tx(label, fn) {
+    /* Nested transactions must collapse into the outer user action; otherwise
+       event operations inside applyChanges create multiple undo entries and
+       one "undo" only rolls back half of the visible change. */
+    if (txDepth > 0) return fn();
+    txDepth++;
     const undoState = snap();
-    fn();
-    undoStack.push({ label, undoState, redoState: snap() });
-    if (undoStack.length > 80) undoStack.shift();
-    redoStack.length = 0;
-    save(label);
-    notify();
+    let result;
+    try {
+      result = fn();
+    } finally {
+      txDepth--;
+      const redoState = snap();
+      if (undoState !== redoState) {
+        undoStack.push({ label, undoState, redoState });
+        if (undoStack.length > 80) undoStack.shift();
+        redoStack.length = 0;
+      }
+      save(label);
+      notify();
+    }
+    return result;
   }
   function undo() {
     const entry = undoStack.pop();
@@ -301,6 +326,9 @@ const Store = (() => {
     db.events = restore.events;
     db.tasks = restore.tasks || [];
     db.cals = restore.cals;
+    db.outcomes = restore.outcomes || [];
+    db.predictions = restore.predictions || [];
+    db.subs = restore.subs || [];
     redoStack.push(entry);
     save();
     notify();
@@ -313,6 +341,9 @@ const Store = (() => {
     db.events = restore.events;
     db.tasks = restore.tasks || [];
     db.cals = restore.cals;
+    db.outcomes = restore.outcomes || [];
+    db.predictions = restore.predictions || [];
+    db.subs = restore.subs || [];
     undoStack.push(entry);
     save();
     notify();
@@ -804,11 +835,11 @@ const Store = (() => {
       (other.blocks || []).forEach((ob, oidx) => {
         if (ob.done || ob.date !== b.date) return;
         if (other.id === taskId && oidx === blockIdx) return; // skip self
-        dayBlocks.push({ taskId: other.id, idx: oidx, title: other.title,
+        dayBlocks.push({ taskId: other.id, idx: oidx, title: other.title, date: ob.date,
           start: ob.start, end: ob.end });
       });
     }
-    dayBlocks.push({ taskId, idx: blockIdx, title: t.title,
+    dayBlocks.push({ taskId, idx: blockIdx, title: t.title, date: b.date,
       start: b.start, end: newEnd }); // extended version of self
     dayBlocks.sort((a, b2) => a.start - b2.start);
 
@@ -1011,14 +1042,27 @@ const Store = (() => {
   function scheduleTasks(ids, opts = {}) {
     const { planIn, res, days } = computePlan(ids, opts);
     if (!planIn.length) return [];
+    /* A plan the engine declared impossible (e.g. a dependency cycle makes
+       buildPlan early-return without placements for the non-cycle tasks) must
+       NEVER be committed — otherwise every task missing from `res` is rewritten
+       to an empty block list and its scheduled work silently vanishes. Treat
+       the whole batch as a no-op and tell the caller why. */
+    const cycleBlocked = !!(res._feasibility &&
+      (res._feasibility.blockers || []).some(b => /Dependency cycle/i.test(b)));
+    if (cycleBlocked) {
+      console.warn('scheduleTasks skipped (dependency cycle):',
+        res._feasibility.blockers.join('; '));
+      return [];
+    }
     tx(opts.scope === 'day' ? 'Day planned' : 'Week planned', () => {
       for (const p of planIn) {
         const t = findTask(p.id);
         if (!t) continue;
+        if (!res.has(p.id)) continue;   // planner returned nothing for this id → keep its blocks
         const r = res.get(p.id) ||
-          { blocks: [], unscheduled: p.estimatedDuration - p.doneMinutes };
+          { blocks: [], unscheduled: 0 };
         t.blocks = [...p._kept, ...r.blocks.map(b => ({ ...b, origin: 'plan' }))];
-        t.unscheduled = r.unscheduled || 0;
+        t.unscheduled = Math.max(0, r.unscheduled || 0);
         t.updatedAt = Date.now();
       }
       /* P0: validate the produced schedule */
@@ -1036,8 +1080,8 @@ const Store = (() => {
     // settle it later (never using allocation as the "actual").
     recordPlanPredictions(planIn, res, days);
     return planIn.map(p => {
-      const r = res.get(p.id) || { blocks: [], unscheduled: p.estimatedDuration };
-      return { id: p.id, scheduled: r.blocks.length, unscheduled: r.unscheduled || 0 };
+      const r = res.get(p.id) || { blocks: [], unscheduled: 0 };
+      return { id: p.id, scheduled: r.blocks.length, unscheduled: Math.max(0, r.unscheduled || 0) };
     });
   }
 
@@ -1074,6 +1118,7 @@ const Store = (() => {
   function diffPlan(planIn, res) {
     const changes = [];
     for (const p of planIn) {
+      if (!res.has(p.id)) continue;    // planner gave no result → never diff into a wipe
       const r = res.get(p.id) || { blocks: [] };
       const oldList = [...p._oldPending].sort(cmpBlock);
       const newList = [...r.blocks].sort(cmpBlock);
@@ -1114,23 +1159,37 @@ const Store = (() => {
   function applyChanges(changes, opts = {}) {
     if (!changes || !changes.length) return 0;
 
-    /* P0: simulate mutations on a copy, validate before committing */
+    /* P0: simulate mutations on a copy, validate before committing.  The
+       simulation must use the same per-task bottom-up order as the real
+       transaction below, otherwise remove+move lists can validate a different
+       final state than the one that is actually stored. */
     const simTasks = JSON.parse(JSON.stringify(db.tasks));
     const simById = new Map(simTasks.map(t2 => [t2.id, t2]));
+    const simByTask = new Map();
     for (const c of changes) {
       if (!c.taskId) continue;
-      const st = simById.get(c.taskId);
+      if (!simByTask.has(c.taskId)) simByTask.set(c.taskId, []);
+      simByTask.get(c.taskId).push(c);
+    }
+    for (const [taskId, list] of simByTask) {
+      const st = simById.get(taskId);
       if (!st) continue;
-      switch (c.kind) {
-        case 'remove': if (st.blocks[c.idx]) st.blocks.splice(c.idx, 1); break;
-        case 'move': case 'resize': {
-          const b = st.blocks[c.idx];
-          if (b) { Object.assign(b, c.to); b.done = false; }
-          break;
+      list.sort((a, b) => (b.idx ?? -1) - (a.idx ?? -1));
+      for (const c of list) {
+        switch (c.kind) {
+          case 'remove':
+            if (st.blocks[c.idx]) st.blocks.splice(c.idx, 1);
+            break;
+          case 'move': case 'resize': {
+            const b = st.blocks[c.idx];
+            if (b) { Object.assign(b, c.to); }
+            break;
+          }
+          case 'add':
+            st.blocks.push({ ...c.block, done: false });
+            st.blocks.sort((a, b2) => U.cmp(a.date, b2.date) || a.start - b2.start);
+            break;
         }
-        case 'add':
-          st.blocks.push({ ...c.block, done: false });
-          break;
       }
     }
     const simBlocks = simTasks.flatMap(t2 =>
@@ -1138,13 +1197,35 @@ const Store = (() => {
     );
     const preCheck = validateSchedule(simBlocks, {});
     if (!preCheck.valid) {
-      console.warn('applyChanges rejected:', preCheck.violations.map(v2 => v2.message));
-      return -1;
+      /* An unrelated historical invalid state must not permanently wedge every
+         future apply. Only reject changes that make the schedule WORSE: compare
+         violation counts per rule/task/date before and after. */
+      const currentBlocks = db.tasks.flatMap(t2 =>
+        (t2.blocks||[]).map(b2 => ({ date:b2.date, start:b2.start, end:b2.end, done:b2.done, taskId:t2.id }))
+      );
+      const violationKey = v => `${v.rule}|${v.taskId||''}|${v.date||''}`;
+      const baseline = new Map();
+      for (const v of validateSchedule(currentBlocks, {}).violations) {
+        const k = violationKey(v);
+        baseline.set(k, (baseline.get(k) || 0) + 1);
+      }
+      const newViolations = [];
+      for (const v of preCheck.violations) {
+        const k = violationKey(v);
+        const left = baseline.get(k) || 0;
+        if (left > 0) baseline.set(k, left - 1);
+        else newViolations.push(v);
+      }
+      if (newViolations.length) {
+        console.warn('applyChanges rejected:', newViolations.map(v2 => v2.message));
+        return -1;
+      }
     }
     tx('Schedule updated', () => {
       // group per task so index-removals don't invalidate later indices
       const byTask = new Map();
       for (const c of changes) {
+        if (!c.taskId) continue;
         if (!byTask.has(c.taskId)) byTask.set(c.taskId, []);
         byTask.get(c.taskId).push(c);
       }
@@ -1161,7 +1242,15 @@ const Store = (() => {
               break;
             case 'move': case 'resize': {
               const b = t.blocks[c.idx];
-              if (b) { Object.assign(b, c.to, { moved: true }); delete b.origin; }
+              if (b) {
+                Object.assign(b, c.to, { moved: true });
+                delete b.origin;
+                if (!b.done) {
+                  b.accruedMs = 0;
+                  delete b.runStart;
+                  delete b.startedAt;
+                }
+              }
               t.rescheduleCount = (t.rescheduleCount || 0) + 1; // analytics
               break;
             }
@@ -1337,73 +1426,87 @@ const Store = (() => {
      Called after initial planning, replanning, overrun repair,
      and any drag-induced change. */
   function validateSchedule(blocks, context) {
+    void context;
     const violations = [];
-    if (!blocks || !blocks.length) return { valid: true, violations };
+    if (!blocks || !blocks.length) return { valid: true, violations, capViolations: [] };
+    const pendingBlocks = blocks.filter(b => !b.done);
+    if (!pendingBlocks.length) return { valid: true, violations, capViolations: [] };
     const tasksById2 = new Map(db.tasks.map(t2 => [t2.id, t2]));
     const s = db.settings;
     const cap = s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity;
+    let minDate = pendingBlocks[0].date, maxDate = pendingBlocks[0].date;
+    for (const b of pendingBlocks) {
+      if (!b.date) continue;
+      if (U.cmp(b.date, minDate) < 0) minDate = b.date;
+      if (U.cmp(b.date, maxDate) > 0) maxDate = b.date;
+    }
 
-    /* build fixed segments */
+    /* fixed event collisions use the same recurrence expansion as the planner;
+       checking only the base event date misses weekly meetings and multi-day
+       occurrences. Done blocks are historical, so pending work is what the
+       validator can actually reject. */
     const fixedSegs = [];
-    for (const ev of db.events) {
-      for (const date of [ev.date]) {
-        if (ev.start == null) continue;
-        let ss = ev.start, dd = date;
+    if (minDate && maxDate) {
+      for (const occ of expand(U.addDays(minDate, -1), U.addDays(maxDate, 1), { all: true })) {
+        if (occ.isTask || occ.isHoliday || occ.start == null) continue;
+        let ss = occ.start, dd = occ.date;
         while (ss >= 1440) { ss -= 1440; dd = U.addDays(dd, 1); }
-        const ee = Math.min(1440, ev.end > ev.start ? ev.end : 1440);
-        fixedSegs.push({ date: dd, start: ss, end: ee });
+        const ee = Math.min(1440, occ.end > occ.start ? occ.end : 1440);
+        if (ee > ss) fixedSegs.push({ date: dd, start: ss, end: ee });
+        if (occ.end <= occ.start) {
+          fixedSegs.push({ date: U.addDays(occ.date, 1), start: 0, end: Math.min(1440, occ.end) });
+        }
       }
     }
 
-    /* group blocks by date+taskId for overlap checks */
-    const byDateTask = new Map();
+    const byDateAll = new Map();
     for (const b of blocks) {
-      const key = b.date + '|' + b.taskId;
-      if (!byDateTask.has(key)) byDateTask.set(key, []);
-      byDateTask.get(key).push(b);
+      if (!b.date) continue;
+      if (!byDateAll.has(b.date)) byDateAll.set(b.date, []);
+      byDateAll.get(b.date).push(b);
     }
 
-    /* check each block */
-    for (const b of blocks) {
+    /* per-pending hard placement checks */
+    for (const b of pendingBlocks) {
       const t = tasksById2.get(b.taskId);
       const label = t ? t.title : b.taskId;
       const len = b.end - b.start;
 
       /* min block */
       if (t && len < (t.minimumBlock || 5)) {
-        violations.push({ rule: 'min-block', taskId: b.taskId, message:
+        violations.push({ rule: 'min-block', taskId: b.taskId, date: b.date, message:
           `${label}: block ${len}m < minimumBlock ${t.minimumBlock}m` });
       }
       /* max block */
       if (t && t.maximumBlock && len > t.maximumBlock) {
-        violations.push({ rule: 'max-block', taskId: b.taskId, message:
+        violations.push({ rule: 'max-block', taskId: b.taskId, date: b.date, message:
           `${label}: block ${len}m > maximumBlock ${t.maximumBlock}m` });
       }
       /* deadline */
       if (t && t.deadline && b.date > t.deadline) {
-        violations.push({ rule: 'deadline', taskId: b.taskId, message:
+        violations.push({ rule: 'deadline', taskId: b.taskId, date: b.date, message:
           `${label}: scheduled ${b.date} after deadline ${t.deadline}` });
       }
       /* earliest start */
       if (t && t.earliestStart && b.date < t.earliestStart) {
-        violations.push({ rule: 'earliest-start', taskId: b.taskId, message:
+        violations.push({ rule: 'earliest-start', taskId: b.taskId, date: b.date, message:
           `${label}: scheduled ${b.date} before earliestStart ${t.earliestStart}` });
       }
       /* holiday prohibition */
-      if (s.holidays && holidaysFor(Number(b.date.slice(0,4)))
+      if (s.holidays && b.date && holidaysFor(Number(b.date.slice(0, 4)))
           .some(h => h.date === b.date)) {
-        violations.push({ rule: 'holiday', taskId: b.taskId, message:
+        violations.push({ rule: 'holiday', taskId: b.taskId, date: b.date, message:
           `${label}: scheduled on holiday ${b.date}` });
       }
-      /* §1 task-window bounds: no task work where the planner may not book */
+      /* §1 task-window bounds: no future task work where the planner may not book */
       if (b.start < (s.taskWindowStart || 8 * 60) || b.end > (s.taskWindowEnd || 21 * 60)) {
-        violations.push({ rule: 'window-bounds', taskId: b.taskId, message:
+        violations.push({ rule: 'window-bounds', taskId: b.taskId, date: b.date, message:
           `${label}: block ${U.fmtTimeShort(b.start)}–${U.fmtTimeShort(b.end)} lies outside the task window` });
       }
       /* fixed event collision */
       for (const seg of fixedSegs) {
         if (b.date === seg.date && b.start < seg.end && seg.start < b.end) {
-          violations.push({ rule: 'fixed-collision', taskId: b.taskId, message:
+          violations.push({ rule: 'fixed-collision', taskId: b.taskId, date: b.date, message:
             `${label}: overlaps fixed commitment on ${b.date}` });
         }
       }
@@ -1411,20 +1514,34 @@ const Store = (() => {
       void cap; // checked at aggregate level below
     }
 
-    /* task-block overlap within same day */
-    for (const [, list] of byDateTask) {
-      if (list.length < 2) continue;
-      const sorted2 = [...list].sort((a,b) => a.start - b.start);
-      for (let i = 1; i < sorted2.length; i++) {
-        if (sorted2[i].start < sorted2[i-1].end) {
-          violations.push({ rule: 'task-overlap', taskId: sorted2[i].taskId, message:
-            `Blocks overlap on ${sorted2[i].date}` });
+    /* any task block — including a historical done block — may make a pending
+       block impossible. The pending block is the only one that can be moved,
+       so it is the source of the violation. */
+    const overlapSeen = new Set();
+    for (const b of pendingBlocks) {
+      for (const other of byDateAll.get(b.date) || []) {
+        if (other === b) continue;
+        if (b.start < other.end && other.start < b.end) {
+          const x = { taskId: b.taskId, start: b.start, end: b.end };
+          const y = { taskId: other.taskId, start: other.start, end: other.end };
+          const order = U.cmp(x.taskId, y.taskId) || (x.start - y.start) || (x.end - y.end);
+          const pairKey = order <= 0 ? JSON.stringify([b.date, x, y]) : JSON.stringify([b.date, y, x]);
+          if (overlapSeen.has(pairKey)) continue;
+          overlapSeen.add(pairKey);
+          violations.push({ rule: 'task-overlap', taskId: b.taskId, date: b.date, message:
+            `Pending work overlaps ${other.taskId} on ${b.date}` });
         }
       }
     }
 
     /* §1 duplicate blocks: the same task booked twice at the identical slot
        (merge would hide this from capacity math; validation must not). */
+    const byDateTask = new Map();
+    for (const b of pendingBlocks) {
+      const key = b.date + '|' + b.taskId;
+      if (!byDateTask.has(key)) byDateTask.set(key, []);
+      byDateTask.get(key).push(b);
+    }
     const dupSeen = new Set();
     for (const [key, list] of byDateTask) {
       const slots = new Map();
@@ -1435,7 +1552,7 @@ const Store = (() => {
           if (!dupSeen.has(dupKey)) {
             dupSeen.add(dupKey);
             const t = tasksById2.get(b.taskId);
-            violations.push({ rule: 'duplicate-block', taskId: b.taskId, message:
+            violations.push({ rule: 'duplicate-block', taskId: b.taskId, date: b.date, message:
               `${t ? t.title : b.taskId}: duplicate block on ${b.date} ${U.fmtTimeShort(b.start)}–${U.fmtTimeShort(b.end)}` });
           }
         } else slots.set(slot, b);
@@ -1444,12 +1561,12 @@ const Store = (() => {
 
     /* Daily task-work cap — reported as SOFT capViolations (not a hard rule,
        so an over-cap day is flagged for the monitor/recovery but a legitimate
-       apply is never rejected). The cap binds TASK work only: meetings are
-       calendar events, never present in `blocks`, so they cannot consume it. */
+       apply is never rejected). The cap binds FUTURE task work only: done
+       history and meetings do not consume tomorrow's bookable cap. */
     const capViolations = [];
     if (cap !== Infinity) {
       const byDateCap = new Map();
-      for (const b of blocks) {
+      for (const b of pendingBlocks) {
         const arr = byDateCap.get(b.date) || [];
         arr.push(b); byDateCap.set(b.date, arr);
       }
@@ -1459,21 +1576,24 @@ const Store = (() => {
       }
     }
 
-    /* dependency order */
+    /* dependency order: pending work must start after the latest known
+       completion point of each prerequisite, whether that prerequisite is
+       done or still scheduled. */
     for (const t of db.tasks) {
+      const myPending = (t.blocks || []).filter(b => !b.done).sort((a, b) => U.cmp(a.date, b.date) || a.start - b.start);
+      if (!myPending.length) continue;
+      const firstMy = myPending[0];
       for (const dep of t.dependencies || []) {
         const depTask = tasksById2.get(dep);
         if (!depTask) continue;
-        const myBlocks = (t.blocks||[]).filter(b => !b.done);
-        const depLastDone = (depTask.blocks||[])
-          .filter(b => b.done)
-          .sort((a,b) => U.cmp(a.date,b.date) || a.start-b.start)
+        const depLast = (depTask.blocks || [])
+          .filter(b => b.date && b.end > b.start)
+          .sort((a, b) => U.cmp(a.date, b.date) || a.end - b.end)
           .pop();
-        if (!myBlocks.length || !depLastDone) continue;
-        const firstMy = myBlocks.sort((a,b) => U.cmp(a.date,b.date) || a.start-b.start)[0];
-        if (U.cmp(firstMy.date, depLastDone.date) < 0 ||
-            (firstMy.date === depLastDone.date && firstMy.start < depLastDone.end)) {
-          violations.push({ rule: 'dependency-order', taskId: t.id, message:
+        if (!depLast) continue;
+        if (U.cmp(firstMy.date, depLast.date) < 0 ||
+            (firstMy.date === depLast.date && firstMy.start < depLast.end)) {
+          violations.push({ rule: 'dependency-order', taskId: t.id, date: firstMy.date, message:
             `${t.title} starts before dependency ${depTask.title} completes` });
         }
       }

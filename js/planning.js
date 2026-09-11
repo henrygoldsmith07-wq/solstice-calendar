@@ -243,7 +243,8 @@ const Planning = (() => {
 
       let left = need, placed = 0, done = false, comp = null;
       const startIdx = Math.max(0, pos[gate.date] != null ? pos[gate.date] : 0);
-      const endIdx = pos[dl] != null ? pos[dl] : days.length - 1;
+      const overdue = dl < today;
+      const endIdx = overdue ? -1 : (pos[dl] != null ? pos[dl] : days.length - 1);
       if (!blocked) {
         outer:
         for (let i = startIdx; i <= endIdx && i < days.length; i++) {
@@ -309,11 +310,19 @@ const Planning = (() => {
       const day = occ[d];
       if (!day) continue;
       const all = [...(day.fixed || []), ...(day.protected || []), ...(day.movable || []), ...(day.done || [])];
+      const taskPlacements = [...(day.protected || []), ...(day.movable || [])];
       let rawClipped = 0, outOfWindow = 0;
       for (const g of all) {
         if (g.e <= g.s) continue;
-        if (g.s < window.start || g.e > window.end) outOfWindow++;
         rawClipped += Math.max(0, Math.min(window.end, g.e) - Math.max(window.start, g.s));
+      }
+      /* Only task placements can violate the task window. Fixed calendar
+         events may legitimately sit before/after the task window (early
+         meetings, late commitments); flagging them creates an unrepairable
+         "overbooked" risk that recovery can never clear. */
+      for (const g of taskPlacements) {
+        if (g.e <= g.s) continue;
+        if (g.s < window.start || g.e > window.end) outOfWindow++;
       }
       if (rawClipped > window.end - window.start || outOfWindow > 0)
         out.push({ date: d, loadMin: rawClipped, capMin: window.end - window.start, outOfWindow });
