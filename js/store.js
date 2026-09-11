@@ -1395,6 +1395,11 @@ const Store = (() => {
         violations.push({ rule: 'holiday', taskId: b.taskId, message:
           `${label}: scheduled on holiday ${b.date}` });
       }
+      /* §1 task-window bounds: no task work where the planner may not book */
+      if (b.start < (s.taskWindowStart || 8 * 60) || b.end > (s.taskWindowEnd || 21 * 60)) {
+        violations.push({ rule: 'window-bounds', taskId: b.taskId, message:
+          `${label}: block ${U.fmtTimeShort(b.start)}–${U.fmtTimeShort(b.end)} lies outside the task window` });
+      }
       /* fixed event collision */
       for (const seg of fixedSegs) {
         if (b.date === seg.date && b.start < seg.end && seg.start < b.end) {
@@ -1415,6 +1420,25 @@ const Store = (() => {
           violations.push({ rule: 'task-overlap', taskId: sorted2[i].taskId, message:
             `Blocks overlap on ${sorted2[i].date}` });
         }
+      }
+    }
+
+    /* §1 duplicate blocks: the same task booked twice at the identical slot
+       (merge would hide this from capacity math; validation must not). */
+    const dupSeen = new Set();
+    for (const [key, list] of byDateTask) {
+      const slots = new Map();
+      for (const b of list) {
+        const slot = `${b.start}|${b.end}`;
+        if (slots.has(slot)) {
+          const dupKey = key + '|' + slot;
+          if (!dupSeen.has(dupKey)) {
+            dupSeen.add(dupKey);
+            const t = tasksById2.get(b.taskId);
+            violations.push({ rule: 'duplicate-block', taskId: b.taskId, message:
+              `${t ? t.title : b.taskId}: duplicate block on ${b.date} ${U.fmtTimeShort(b.start)}–${U.fmtTimeShort(b.end)}` });
+          }
+        } else slots.set(slot, b);
       }
     }
 
@@ -2058,12 +2082,13 @@ const Store = (() => {
     const built = Planning.build({ today, days: daysList, window, dailyCap, tasks,
       occupancyByDay: states.occ, reliabilityByDay: states.reliabilityByDay, now: states.now });
 
-    const overbook = Planning.overbookFromStates(built.dayState, window, daysList);
+    const overbook = Planning.overbookFromStates(states.occ, window, daysList);
     const rb = planRobustness(daysList);
 
     const merged = [...overbook.map(o => ({ kind: 'overbooked', date: o.date, deadline: o.date,
       taskIds: [], titles: [], needMin: Math.round(o.loadMin), reliableMin: Math.round(o.capMin),
-      deficitMin: Math.round(o.loadMin - o.capMin), severity: 'high' })), ...built.risks]
+      deficitMin: Math.max(0, Math.round(o.loadMin - o.capMin)),
+      outOfWindow: !!o.outOfWindow, severity: 'high' })), ...built.risks]
       .sort((a, b) => b.deficitMin - a.deficitMin);
     const top = merged[0] || null;
     const analysis = { ok: merged.length === 0, robustness: rb.score, risks: merged, top,

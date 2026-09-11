@@ -8,5 +8,6 @@ test-results/
 playwright-report/
 blob-report/
 .playwright/
+release-state.json
 
 js/aikey.local.json
