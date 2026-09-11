@@ -22,12 +22,22 @@ function btn(page, name) { return page.getByRole('button', { name }); }
 test.describe('Today execution', () => {
   test.beforeEach(async ({ page }) => { await ready(page); });
 
-  // FIXME: the Finish → promptActual → completeBlock flow does not persist
-  // `completed` in the browser (node tests/execution.js proves the Store
-  // logic works 16/16). Likely a UI re-render race between the modal
-  // actual-btn click and the page state. Needs dedicated investigation.
-  test.fixme('Start → Pause → reload → Resume → Finish', async ({ page }) => {
+  /* One deterministic 60m block per task: quick-add fragments mid-day starts
+     into 25m pieces, and completeBlock only marks the task completed when
+     every block is done — the suite pins a single block instead. */
+  async function singleBlock(page, title) {
+    await page.evaluate(t => {
+      const S = window.Store;
+      const task = S.tasks().find(x => x.title.includes(t));
+      S.updateTask(task.id, { minimumBlock: 60, maximumBlock: 120 });
+      S.scheduleTasks([task.id]);
+    }, title);
+    await openToday(page);
+  }
+
+  test('Start → Pause → reload → Resume → Finish', async ({ page }) => {
     await createAndOpen(page, 'Exec flow');
+    await singleBlock(page, 'Exec flow');
     await btn(page, 'Start').click();
     await expect(btn(page, 'Pause')).toBeVisible();
     await btn(page, 'Pause').click();
@@ -94,9 +104,9 @@ test.describe('Today execution', () => {
     expect(/done|complete|owed/i.test(eod)).toBe(true);
   });
 
-  // FIXME: same browser-specific completion issue as above
-  test.fixme('completing earlier than planned logs the shorter duration', async ({ page }) => {
+  test('completing earlier than planned logs the shorter duration', async ({ page }) => {
     await createAndOpen(page, 'Quick win');
+    await singleBlock(page, 'Quick win');
     await btn(page, 'Start').click();
     await btn(page, 'Finish').click();
     const done = page.locator('.modal .actual-btn').last();

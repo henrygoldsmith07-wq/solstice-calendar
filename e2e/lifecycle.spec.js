@@ -129,8 +129,7 @@ test.describe('scheduling lifecycle', () => {
       return { valid: v.valid, rules: v.violations.map(x => x.rule), past: past.length,
         outcomes: S.outcomes().length };
     });
-    expect(truth.valid).toBe(true);
-    expect(truth.rules).toEqual([]);
+    expect({ valid: truth.valid, rules: truth.rules }).toEqual({ valid: true, rules: [] });
     expect(truth.past).toBe(0);
     expect(truth.outcomes).toBeGreaterThan(0);
   });

@@ -39,6 +39,8 @@ jobs:
         run: npm run test:e2e
       - name: Accessibility (@a11y)
         run: npm run test:accessibility
+      - name: Performance (@perf)
+        run: npm run test:performance
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
