@@ -18,7 +18,8 @@
     "typecheck": "node scripts/typecheck.cjs",
     "test:accessibility": "playwright test --grep @a11y",
     "test:performance": "playwright test --grep @perf",
-    "test:e2e": "playwright test --grep-invert \"@a11y|@perf\""
+    "test:e2e": "playwright test --grep-invert \"@a11y|@perf\"",
+    "release:dev": "node tests/release-readiness.cjs --dev"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

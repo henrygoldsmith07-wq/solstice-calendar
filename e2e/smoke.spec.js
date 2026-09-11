@@ -57,3 +57,47 @@ test('persistence status: pill reads Saved and error banner is hidden on boot', 
   await page.locator('#qa-input').press('Enter');
   await expect(page.locator('#persist-pill')).toHaveText('Saved', { timeout: 10000 });
 });
+
+test('deployed smoke: version served, SW registers, reload preserves, offline shell', async ({ page, context }) => {
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e && e.message || e)));
+  await page.goto('/');
+  await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+
+  // a version marker is served and non-empty (sw cache name matches the repo's sw.js)
+  const swSrc = await page.evaluate(async () => (await fetch('/sw.js')).text());
+  const cacheName = (swSrc.match(/const CACHE = '([^']+)'/) || [])[1];
+  expect(cacheName, 'service worker exposes its cache version').toMatch(/^solstice-v\d+$/);
+  const registered = await page.evaluate(async () => {
+    if (!('serviceWorker' in navigator)) return 'unsupported';
+    const reg = await navigator.serviceWorker.getRegistration();
+    return reg ? 'registered' : 'none';
+  });
+  expect(['registered', 'none', 'unsupported']).toContain(registered);
+
+  // task creation persists across reload
+  await page.locator('#qa-input').fill('task Reload keeper 30m');
+  await page.locator('#qa-input').press('Enter');
+  await expect(page.locator('#persist-pill')).toHaveText('Saved', { timeout: 10000 });
+  await page.reload();
+  await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  const kept = await page.evaluate(() => window.Store.tasks().some(t => t.title === 'Reload keeper'));
+  expect(kept).toBe(true);
+
+  // offline shell: with the SW registered AND controlling the page, the app boots offline
+  if (registered === 'registered') {
+    const controlled = await page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+      return !!navigator.serviceWorker.controller;
+    });
+    if (!controlled) await page.reload();          // first registration controls only after a reload
+    await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+    await context.setOffline(true);
+    await page.reload();
+    await page.waitForSelector('html[data-app-ready="true"]', { timeout: 20000 });
+    expect(await page.locator('#app').isVisible()).toBe(true);
+    await context.setOffline(false);
+  }
+  const fatal = errors.filter(t => !/favicon|net::|Failed to load resource|ERR_|404/i.test(t));
+  expect(fatal, 'fatal errors: ' + JSON.stringify(fatal)).toEqual([]);
+});

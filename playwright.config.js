@@ -8,13 +8,13 @@ module.exports = defineConfig({
   retries: 0,   // no broad retries: deterministic failures must stay visible
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : [['list']],
   use: {
-    baseURL: 'http://localhost:8123',
+    baseURL: process.env.SOLSTICE_SMOKE_URL || 'http://localhost:8123',
     headless: true,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure'
   },
-  webServer: {
+  webServer: process.env.SOLSTICE_SMOKE_URL ? undefined : {
     command: 'node server.js',
     port: 8123,
     reuseExistingServer: true,
