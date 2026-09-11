@@ -240,6 +240,17 @@ const IDB = (() => {
   /* ---------------- IndexedDB driver ---------------- */
 
   function idbDriver(db) {
+    /* scheduleBlocks uses an array keyPath ([taskId, i]) while the Store's
+       diff layer addresses rows with 'taskId|i' strings — translate back so
+       deletions of shrunk block lists actually land (otherwise stale rows
+       survive and resurrect as ghost blocks on the next reload). */
+    function keyFor(name, k) {
+      if (name === 'scheduleBlocks' && typeof k === 'string') {
+        const p = k.lastIndexOf('|');
+        if (p >= 0) return [k.slice(0, p), Number(k.slice(p + 1))];
+      }
+      return k;
+    }
     async function getAll(name) {
       const rows = await new Promise((res, rej) => {
         const r = db.transaction(name, 'readonly').objectStore(name).getAll();
@@ -254,7 +265,7 @@ const IDB = (() => {
         const tx = db.transaction(names, 'readwrite');
         for (const op of ops) {
           const st = tx.objectStore(op.store);
-          for (const k of op.dels || []) st.delete(k);
+          for (const k of op.dels || []) st.delete(keyFor(op.store, k));
           for (const row of op.puts || []) st.put(row);
         }
         tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error);

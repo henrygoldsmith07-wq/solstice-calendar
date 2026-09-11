@@ -56,22 +56,27 @@ test.describe('Today execution', () => {
     await createAndOpen(page, 'Skip me');
     const skipBtn = page.locator('.today-next .tn-skip');
     await expect(skipBtn).toBeVisible();
-    skipBtn.click();
+    const before = await page.evaluate(() => {
+      const t = window.Store.tasks().find(x => x.title.includes('Skip me'));
+      return t.blocks.length;
+    });
+    await skipBtn.click();
     const reason = page.locator('.skip-btn').first();
     await expect(reason).toBeVisible();
-    reason.click();
+    await reason.click();
     const after = await page.evaluate(() => {
       const t = window.Store.tasks().find(x => x.title.includes('Skip me'));
       return { blocks: t.blocks.length, reason: t.skipReason || '' };
     });
-    expect(after.blocks).toBe(0);
+    // skip removes exactly the one session; the reason is genuine, never fabricated
+    expect(after.blocks).toBe(before - 1);
     expect(after.reason.length).toBeGreaterThan(0);
     await page.locator('.toast button', { hasText: 'Undo' }).first().click();
     const restored = await page.evaluate(() => {
       const t = window.Store.tasks().find(x => x.title.includes('Skip me'));
       return t.blocks.length;
     });
-    expect(restored).toBe(1);
+    expect(restored).toBe(before);
   });
 
   test('Next after this and end-of-day review are visible', async ({ page }) => {

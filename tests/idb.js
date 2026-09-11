@@ -193,6 +193,24 @@ async function rawOpen(version, onUpgrade) {
   await drvB.write([{ store: 'history', puts: [{ seq: 1, label: 'x', state: '{}' }] }]);
   eq((await drvB.getAll('history')).length, 1, 'history store writable via driver');
 
+  /* ---------------- scenario C: scheduleBlocks dels land ----------------
+     The Store's diff layer addresses block rows with 'taskId|i' strings
+     while the IndexedDB store uses the array keyPath [taskId, i]. A shrunk
+     block list must delete the stale rows — otherwise they resurrect as
+     ghost blocks on the next reload. */
+  await drvB.write([{ store: 'scheduleBlocks', puts: [
+    { taskId: 'ghost', i: 0, date: '2026-09-11', start: 540, end: 600, done: false },
+    { taskId: 'ghost', i: 1, date: '2026-09-11', start: 600, end: 630, done: false }
+  ] }]);
+  eq((await drvB.getAll('scheduleBlocks')).filter(b => b.taskId === 'ghost').length,
+    2, 'scheduleBlocks: two rows written');
+  await drvB.write([{ store: 'scheduleBlocks',
+    puts: [{ taskId: 'ghost', i: 0, date: '2026-09-11', start: 540, end: 630, done: true }],
+    dels: ['ghost|1'] }]);
+  const ghostRows = (await drvB.getAll('scheduleBlocks')).filter(b => b.taskId === 'ghost');
+  eq(ghostRows.length, 1, 'scheduleBlocks: stale string-keyed del removes the row');
+  eq(ghostRows[0] && ghostRows[0].done, true, 'scheduleBlocks: surviving row is the updated one');
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
