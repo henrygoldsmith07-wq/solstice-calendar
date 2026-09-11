@@ -32,7 +32,7 @@ function buildStub(excludeGlobal) {
     'localStorage', 'fetch', 'indexedDB', 'matchMedia', 'Notification',
     'requestAnimationFrame', 'AbortSignal', 'console', 'setTimeout',
     'clearTimeout', 'setInterval', 'clearInterval', 'Blob', 'URL',
-    'FileReader', 'innerWidth', 'innerHeight', 'CSS']) {
+    'FileReader', 'innerWidth', 'innerHeight', 'CSS', 'BroadcastChannel']) {
     if (!declared.has(v)) { lines.push(`declare var ${v}: any;`); declared.add(v); }
   }
   return lines.join('\n') + '\n';

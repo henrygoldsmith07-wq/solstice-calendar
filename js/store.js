@@ -107,8 +107,10 @@ const Store = (() => {
 
   /* ---- hydration ---- */
 
-  async function init() {
-    driver = await IDB.init();
+  /* Loads every row from the driver into memory. Used by init() AND by the
+     §6 multi-tab rebase path, so a clean tab can adopt newer committed state
+     without a full page reload. */
+  async function hydrate() {
     const [ev, tk, ca, st, sb, rm, oc, pr] = await Promise.all(
       ['events', 'tasks', 'calendars', 'settings', 'scheduleBlocks', 'reminders', 'analytics', 'predictions']
         .map(s2 => driver.getAll(s2)));
@@ -158,13 +160,145 @@ const Store = (() => {
     if (!Array.isArray(db.tasks)) db.tasks = [];
     firedReminders = new Set(rm.map(r => r.id));
 
+    /* §7: a persisted ACTIVE run belongs to whichever tab is still alive and
+       running it. Probe the other tabs; contested runs are banked as paused
+       here (no phantom timers in tabs that did not start them), uncontested
+       runs (same-tab reload) keep running. */
+    const activeKeys = [];
+    for (const t2 of db.tasks) (t2.blocks || []).forEach((b2, i2) => {
+      if (b2.active && b2.runStart != null) activeKeys.push(t2.id + '|' + i2);
+    });
+    let contested = new Set();
+    if (activeKeys.length) contested = await probeSessionOwnership(activeKeys);
+    if (contested.size) {
+      const now = Date.now();
+      for (const t2 of db.tasks) (t2.blocks || []).forEach((b2, i2) => {
+        if (b2.active && b2.runStart != null && contested.has(t2.id + '|' + i2)) {
+          b2.accruedMs = (b2.accruedMs || 0) + Math.max(0, now - b2.runStart);
+          b2.active = false; b2.runStart = null; b2.pausedAt = now;
+        }
+      });
+    }
+
     snapshotPersisted();
     /* Baseline equals the freshly hydrated memory, so the store starts in the
        `saved` state. Any mutation afterwards diffs against this snapshot and is
        retried until a real IndexedDB commit succeeds. */
     persistDirty = false;
     setState('saved');
+    if (contested.size) save('Session banked from another tab');
     notify();
+  }
+
+  async function init() {
+    driver = await IDB.init();
+    try { knownRev = (await driver.getMeta()).rev || 0; } catch (e) { knownRev = 0; }
+    initCrossTab();
+    await hydrate();
+  }
+
+  /* ---------------- §6/§7 cross-tab coordination ---------------- */
+
+  const tabId = 'tab-' + Math.random().toString(36).slice(2, 10);
+  let knownRev = null;          // last revision this tab committed or adopted
+  let staleDetected = false;    // a newer commit exists that this tab has not adopted
+  /** @type {any} */
+  let bc = null;
+  const sessionListeners = [];
+  const remoteRuns = new Map(); // blockKey -> owning tabId (live execution sessions)
+
+  function bcPost(msg) { try { if (bc) bc.postMessage(msg); } catch (e) { /* channel closed */ } }
+
+  function onSessionEvent(fn) { sessionListeners.push(fn); }
+
+  function hasActiveLocalRun() {
+    for (const t of db.tasks) for (const b of (t.blocks || []))
+      if (b.active && b.runStart != null) return true;
+    return false;
+  }
+
+  /* Adopt newer committed state from another tab. Only safe when this tab is
+     clean; a dirty tab never silently rebases (and its writes will be
+     rejected as stale by the revision check instead). */
+  async function maybeRebase(remoteRev) {
+    if (remoteRev != null && knownRev != null && remoteRev <= knownRev) return;
+    if (remoteRev != null) {
+      knownRev = Math.max(knownRev || 0, remoteRev);
+    } else {
+      // user/test-driven rebase: adopt whatever revision is actually on disk
+      try { knownRev = (await driver.getMeta()).rev || 0; } catch (e) { /* keep current */ }
+    }
+    if (persistDirty || persistRunning || hasActiveLocalRun()) {
+      staleDetected = true;
+      notifyPersistence();
+      return;                   // stop and warn — no silent overwrite either way
+    }
+    staleDetected = false;
+    await hydrate();
+    undoStack.length = 0; redoStack.length = 0; // snapshots reference pre-rebase state
+    notify();
+  }
+
+  /* §7: ask every live tab whether it holds one of the given block sessions.
+     Returns the subset held elsewhere — the calling tab must NOT adopt those
+     as running timers. Resolves quickly (≤70ms) even with no responders. */
+  function probeSessionOwnership(keys) {
+    return new Promise(res => {
+      if (!bc) { res(new Set()); return; }
+      const found = new Set();
+      const probeTag = ++probeSeq;
+      const onMsg = e => {
+        const m = e && e.data;
+        if (m && m.type === 'session' && m.kind === 'held' && m.tag === probeTag && m.owner !== tabId) {
+          for (const k of (m.keys || [])) found.add(k);
+        }
+      };
+      bc.addEventListener('message', onMsg);
+      bcPost({ type: 'session', kind: 'probe', keys, tag: probeTag, owner: tabId });
+      setTimeout(() => { try { bc.removeEventListener("message", onMsg); } catch (e2) { /* closed */ } res(found); }, 250);
+    });
+  }
+
+  function heldSessionKeys() {
+    const keys = new Set();
+    for (const k of remoteRuns.keys()) keys.add(k);
+    for (const t2 of db.tasks) (t2.blocks || []).forEach((b2, i2) => {
+      if (b2.active && b2.runStart != null) keys.add(t2.id + '|' + i2);
+    });
+    return [...keys];
+  }
+
+  let probeSeq = 0;
+
+  function initCrossTab() {
+    try { bc = new BroadcastChannel('solstice-sync'); } catch (e) { bc = null; }
+    if (!bc) return;
+    bc.onmessage = e => {
+      const m = e && e.data;
+      if (!m) return;
+      if (m.type === 'commit' && typeof m.rev === 'number') {
+        maybeRebase(m.rev).catch(err2 => console.error('rebase failed', err2));
+      } else if (m.type === 'session') {
+        if (m.kind === 'probe') {
+          const mine = (m.keys || []).filter(k => heldSessionKeys().includes(k));
+          if (mine.length) bcPost({ type: 'session', kind: 'held', keys: mine, tag: m.tag, owner: tabId });
+        } else if (m.kind === 'start' && m.owner !== tabId) {
+          remoteRuns.set(m.key, m.owner);
+          // single-owner rule: lowest tabId wins; a losing local run banks its time
+          const [tid, idxStr] = String(m.key).split('|');
+          const idx = Number(idxStr);
+          const t = findTask(tid); const b = t && t.blocks[idx];
+          if (b && b.active && m.owner < tabId) {
+            pauseBlock(tid, idx);
+            for (const fn of sessionListeners) { try { fn({ kind: 'conflict-yield', key: m.key }); } catch (err2) { console.error(err2); } }
+          }
+          for (const fn of sessionListeners) { try { fn({ kind: 'remote-start', key: m.key, owner: m.owner }); } catch (err2) { console.error(err2); } }
+        } else if (m.kind === 'stop') {
+          remoteRuns.delete(m.key);
+          for (const fn of sessionListeners) { try { fn({ kind: 'remote-stop', key: m.key }); } catch (err2) { console.error(err2); } }
+        }
+      }
+    };
   }
 
   /* ---- diff-based delta writer ---- */
@@ -233,7 +367,8 @@ const Store = (() => {
   let _fault = null;
   async function writeOps(ops) {
     if (_fault) await _fault(ops);
-    await driver.write(ops);
+    const newRev = await driver.write(ops, knownRev != null ? knownRev : undefined);
+    if (typeof newRev === 'number') knownRev = newRev;
   }
 
   /* Build the delta for the CURRENT cycle (does not advance the baseline). */
@@ -313,9 +448,20 @@ const Store = (() => {
           commitCycle(cycle);
           persistAttempt = 0;
           persistenceError = null;
+          staleDetected = false;
+          bcPost({ type: 'commit', rev: knownRev });   // §6: other tabs rebase now
         } catch (e) {
           persistAttempt++;
           persistenceError = e;
+          if (e && e.code === 'stale-rev') {
+            /* §6: this tab drifted behind a newer commit. Do NOT retry and do
+               NOT overwrite — surface the staleness and wait for the user. */
+            staleDetected = true;
+            persistDirty = true;
+            setState('error');
+            rejectFlush(e);
+            break;                  // leave the loop; state stays retained
+          }
           persistDirty = true;
           setState('error');
           rejectFlush(e);            // truthful: caller can await this
@@ -325,8 +471,9 @@ const Store = (() => {
     } finally {
       persistRunning = false;
       /* A save() may have landed after we cleared dirty but before the loop
-         exited; keep the loop honest by draining anything that arrived late. */
-      if (persistDirty && !persistRunning && driver) runLoop();
+         exited; keep the loop honest by draining anything that arrived late.
+         A stale tab must NOT spin-retry — it waits for rebase/reload. */
+      if (persistDirty && !staleDetected && !persistRunning && driver) runLoop();
     }
   }
 
@@ -340,6 +487,7 @@ const Store = (() => {
   function persistenceStatus() {
     return { state: persistenceState, attempts: persistAttempt,
       error: persistenceError ? String(persistenceError) : null,
+      stale: staleDetected, tabId,
       unsaved: !!persistDirty, busy: persistRunning };
   }
   function resolveFlush() {
@@ -364,6 +512,7 @@ const Store = (() => {
      retained for the next flush()/retryPersistence(). */
   function flush() {
     if (!driver) return Promise.reject(err(new Error('no storage driver')));
+    if (staleDetected) return Promise.reject(err(persistenceError || new Error('stale revision — reload to pick up the newer state')));
     if (persistenceState === 'saved' && !persistDirty) return Promise.resolve();
     return new Promise((res, rej) => {
       flushWaiters.push({ res, rej });
@@ -372,12 +521,19 @@ const Store = (() => {
       runLoop();
     });
   }
-  /* Force an immediate retry of a failed write (user clicked "Retry"). */
+  /* Force an immediate retry of a failed write (user clicked "Retry").
+     Refuses to retry when the failure is a stale-revision conflict: the only
+     safe action there is to rebase/reload, never to overwrite newer data. */
   function retryPersistence() {
+    if (staleDetected) return Promise.reject(err(persistenceError || new Error('stale revision — reload to pick up the newer state')));
     if (retryWakeup) retryWakeup();
     if (!persistRunning && driver && (persistDirty || persistenceError)) runLoop();
     return flush();
   }
+
+  /* §6: adopt newer committed state from another tab (used automatically on
+     remote commit when clean; exposed for a user-driven rebase). */
+  function rebase() { return maybeRebase(null); }
 
   function save(label) {
     if (!driver) return;
@@ -736,8 +892,12 @@ const Store = (() => {
   }
 
   function removeTask(id) {
+    const t = findTask(id);
+    if (t) (t.blocks || []).forEach((b, i) => {
+      if (b.active || remoteRuns.has(id + '|' + i)) bcPost({ type: 'session', kind: 'stop', key: id + '|' + i });
+    });
     tx('Task deleted', () => {
-      db.tasks = db.tasks.filter(t => t.id !== id);
+      db.tasks = db.tasks.filter(t2 => t2.id !== id);
       // dangling dependencies cleaned lazily by normalize on next edit
     });
   }
@@ -837,10 +997,17 @@ const Store = (() => {
     };
   }
 
-  /* Start (or first-start) a session. */
+  /* Start (or first-start) a session. §7: only one tab may own the active
+     run for a block — a start while another tab holds the session is refused. */
   function startBlock(id, idx) {
     const t = findTask(id);
     if (!t || !t.blocks[idx]) return null;
+    const key = id + '|' + idx;
+    const holder = remoteRuns.get(key);
+    if (holder && holder !== tabId) {
+      for (const fn of sessionListeners) { try { fn({ kind: 'conflict', key, holder }); } catch (e2) { console.error(e2); } }
+      return null;
+    }
     const b = t.blocks[idx];
     if (b.done || b.active) return null;
     tx('Session started', () => {
@@ -851,6 +1018,7 @@ const Store = (() => {
       b.moved = b.moved || false;
       if (b.hour0 == null) b.hour0 = Math.floor(b.start / 60);
     });
+    bcPost({ type: 'session', kind: 'start', key, owner: tabId });
     return { startedAt: b.startedAt, runStart: b.runStart };
   }
 
@@ -862,6 +1030,7 @@ const Store = (() => {
       b.accruedMs = (b.accruedMs || 0) + (Date.now() - b.runStart);
       b.runStart = null; b.active = false; b.pausedAt = Date.now();
     });
+    bcPost({ type: 'session', kind: 'stop', key: id + '|' + idx });
     return { accruedMin: Math.round((b.accruedMs || 0) / 60000) };
   }
 
@@ -871,6 +1040,7 @@ const Store = (() => {
     if (!b || b.done || b.active) return null;
     if (b.startedAt == null) return startBlock(id, idx);
     tx('Session resumed', () => { b.runStart = Date.now(); b.active = true; b.pausedAt = null; });
+    bcPost({ type: 'session', kind: 'start', key: id + '|' + idx, owner: tabId });
     return { runStart: b.runStart };
   }
 
@@ -924,6 +1094,7 @@ const Store = (() => {
         t.completed = false; t.completedAt = null;
       }
     });
+    bcPost({ type: 'session', kind: 'stop', key: id + '|' + idx }); // §7: no other tab keeps showing a running timer
     return {
       done: nowDone,
       plannedDur: planned,
@@ -2469,7 +2640,7 @@ const Store = (() => {
     COLORS, HOLIDAY_CAL,
     events, cals, settings, setSetting, findEvent, calById, allCals, visibleCalIds, getData,
     onChange,
-    persistenceStatus, retryPersistence, onPersistenceChange,
+    persistenceStatus, retryPersistence, onPersistenceChange, rebase, onSessionEvent,
     tx, undo, redo, canUndo, canRedo, lastUndoLabel,
     addCal, updateCal, setCalVisible, deleteCal,
     addEvent, updateEvent, replaceEvent, removeEvent,
@@ -2491,7 +2662,7 @@ const Store = (() => {
     _persistence: {
       setFault(fn) { _fault = fn; },
       setRetryDelay(ms) { retryDelayOverride = ms; },
-      reset() { _fault = null; retryDelayOverride = null; persistAttempt = 0; persistenceError = null; }
+      reset() { _fault = null; retryDelayOverride = null; persistAttempt = 0; persistenceError = null; staleDetected = false; }
     }
   };
 })();

@@ -222,8 +222,31 @@ const App = (() => {
         : st.state === 'error' ? 'Not saved'
         : 'Saved';
       pill.dataset.state = st.state;
-      if (banner) banner.hidden = st.state !== 'error';
+      if (banner) {
+        if (st.stale) {
+          banner.hidden = false;
+          banner.querySelector('strong').textContent = 'This tab is out of date';
+          const msg = banner.querySelector('#persist-banner-msg');
+          if (msg) msg.textContent = 'Another Solstice window changed the calendar. Reload to pick up the newer state — retrying here would overwrite it.';
+        } else {
+          banner.hidden = st.state !== 'error';
+          banner.querySelector('strong').textContent = 'Changes not saved';
+          const msg = banner.querySelector('#persist-banner-msg');
+          if (msg) msg.textContent = 'Browser storage is currently unavailable. Your changes are kept in memory.';
+        }
+      }
+      const reloadBtn = U.$('#btn-persist-reload');
+      const retryBtn = U.$('#btn-persist-retry');
+      const backupBtn = U.$('#btn-persist-backup');
+      if (reloadBtn) reloadBtn.hidden = !st.stale;
+      if (retryBtn) retryBtn.hidden = st.stale;
+      if (backupBtn) backupBtn.hidden = st.stale;
     }
+    on('#btn-persist-reload', () => { location.reload(); });
+    Store.onSessionEvent(e => {
+      if (e.kind === 'conflict') UI.toast('This block is already running in another Solstice window');
+      else if (e.kind === 'conflict-yield') UI.toast('Timer moved to your other Solstice window');
+    });
     render(Store.persistenceStatus());
     Store.onPersistenceChange(render);
   }

@@ -224,13 +224,23 @@ const IDB = (() => {
       async getAll(name) {
         return Object.values(ensure(name)).map(r => JSON.parse(JSON.stringify(r)));
       },
-      async write(ops) {
+      /* §6 multi-tab: optimistic revision check. `expectRev` must match the
+         stored rev or the write is rejected (code 'stale-rev') instead of
+         silently last-write-winning. On success the rev is bumped atomically
+         with the data and the new rev is returned. */
+      async write(ops, expectRev) {
+        if ((blob.meta.rev || 0) !== (expectRev != null ? expectRev : (blob.meta.rev || 0))) {
+          const e = /** @type {any} */ (new Error('stale revision: another tab committed newer state'));
+          e.code = 'stale-rev'; throw e;
+        }
         for (const op of ops) {
           const st = ensure(op.store);
           for (const k of op.dels || []) delete st[k];
           for (const row of op.puts || []) st[keyOf(op.store, row)] = row;
         }
+        blob.meta = { ...blob.meta, rev: (blob.meta.rev || 0) + 1 };
         saveBlob(blob);
+        return blob.meta.rev;
       },
       async getMeta() { return { ...(blob.meta || {}) }; },
       async setMeta(patch) { blob.meta = { ...blob.meta, ...patch }; saveBlob(blob); }
@@ -258,17 +268,38 @@ const IDB = (() => {
       });
       return rows.map(r => JSON.parse(JSON.stringify(r)));
     }
-    async function write(ops) {
+    /* §6 multi-tab: data + revision bump happen in ONE transaction, and the
+       write only proceeds if the on-disk rev still matches the writer's
+       `expectRev`. A tab that drifted behind is rejected ('stale-rev') before
+       touching a single row — no silent last-write-win. */
+    async function write(ops, expectRev) {
       if (!ops.length) return;
       const names = [...new Set(ops.map(o => o.store))];
-      await new Promise((res, rej) => {
+      if (!names.includes('settings')) names.push('settings');
+      return await new Promise((res, rej) => {
         const tx = db.transaction(names, 'readwrite');
-        for (const op of ops) {
-          const st = tx.objectStore(op.store);
-          for (const k of op.dels || []) st.delete(keyFor(op.store, k));
-          for (const row of op.puts || []) st.put(row);
-        }
-        tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error);
+        const metaStore = tx.objectStore('settings');
+        const metaReq = metaStore.get('meta');
+        metaReq.onsuccess = () => {
+          const meta = (metaReq.result && metaReq.result.value) || {};
+          if (expectRev != null && (meta.rev || 0) !== expectRev) {
+            tx.abort();
+            const e = /** @type {any} */ (new Error('stale revision: another tab committed newer state'));
+            e.code = 'stale-rev';
+            rej(e);
+            return;
+          }
+          const nextRev = (meta.rev || 0) + 1;
+          for (const op of ops) {
+            const st = tx.objectStore(op.store);
+            for (const k of op.dels || []) st.delete(keyFor(op.store, k));
+            for (const row of op.puts || []) st.put(row);
+          }
+          metaStore.put({ key: 'meta', value: { ...meta, rev: nextRev } });
+          tx.oncomplete = () => res(nextRev);
+          tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error);
+        };
+        metaReq.onerror = () => rej(metaReq.error);
       });
     }
     async function getMeta() {

@@ -23,3 +23,8 @@ declare const Recovery: any;
 declare const Today: any;
 declare const Monitor: any;
 declare const Planning: any;
+
+// Browser/platform globals used by the persistence layer.
+declare const BroadcastChannel: any;
+declare const indexedDB: any;
+declare const navigator: any;

@@ -102,8 +102,9 @@ window.addEventListener('unhandledrejection', e => window.__errors.push('rejecti
         <strong>Changes not saved</strong>
         <span id="persist-banner-msg">Browser storage is currently unavailable. Your changes are kept in memory.</span>
       </div>
-      <button id="btn-persist-retry" class="btn-text" type="button">Retry</button>
-      <button id="btn-persist-backup" class="btn-text" type="button">Export backup</button>
+      <button id="btn-persist-retry" class="btn-text" type="button" hidden>Retry</button>
+      <button id="btn-persist-backup" class="btn-text" type="button" hidden>Export backup</button>
+      <button id="btn-persist-reload" class="btn-text" type="button" hidden>Reload</button>
     </div>
     <div id="view" class="view" tabindex="0"></div>
   </main>
