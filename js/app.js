@@ -203,6 +203,31 @@ const App = (() => {
     } catch (e) { /* the watch must never break the app */ }
   }
 
+  /* ---------------- persistence status (never silently assume "saved") ---------------- */
+
+  function bindPersistenceStatus() {
+    const pill = U.$('#persist-pill');
+    const banner = U.$('#persist-banner');
+    const on = (id, fn) => { const el = U.$(id); if (el) el.addEventListener('click', fn); };
+    on('#btn-persist-retry', () => { Store.retryPersistence().catch(() => { /* banner stays up until it recovers */ }); });
+    on('#btn-persist-backup', () => {
+      const data = { ...Store.getData(), subs: Store.getSubs(), outcomes: Store.outcomes(),
+        predictions: Store.predictions(), exportedAt: new Date().toISOString() };
+      ICS.download('solstice-backup-' + U.today() + '.json', JSON.stringify(data, null, 2));
+    });
+    function render(st) {
+      if (!pill) return;
+      pill.textContent = st.state === 'saving' ? 'Saving…'
+        : st.state === 'unsaved' ? 'Unsaved'
+        : st.state === 'error' ? 'Not saved'
+        : 'Saved';
+      pill.dataset.state = st.state;
+      if (banner) banner.hidden = st.state !== 'error';
+    }
+    render(Store.persistenceStatus());
+    Store.onPersistenceChange(render);
+  }
+
   /* ---------------- boot ---------------- */
 
   async function boot() {
@@ -213,6 +238,7 @@ const App = (() => {
     if (globalThis["TaskUI"]) TaskUI.init();
     Store.onChange(() => Views.render());
     bindButtons();
+    bindPersistenceStatus();
     bindKeys();
     bindFileInput();
     bindDrop();

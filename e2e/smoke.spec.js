@@ -46,3 +46,14 @@ test('post-deploy smoke: app shell, storage, Today, create, plan, no fatal error
   const fatal = errors.filter(t => !/favicon|net::|Failed to load resource|ERR_|serviceWorker|404|not registered/i.test(t));
   expect(fatal, 'fatal console errors: ' + JSON.stringify(fatal)).toEqual([]);
 });
+
+test('persistence status: pill reads Saved and error banner is hidden on boot', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await expect(page.locator('#persist-pill')).toHaveText('Saved');
+  await expect(page.locator('#persist-banner')).toBeHidden();
+  // a normal edit keeps the store at (or returning to) Saved — never stuck unsaved
+  await page.locator('#qa-input').fill('task Persist status 30m');
+  await page.locator('#qa-input').press('Enter');
+  await expect(page.locator('#persist-pill')).toHaveText('Saved', { timeout: 10000 });
+});

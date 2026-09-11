@@ -66,6 +66,7 @@ window.addEventListener('unhandledrejection', e => window.__errors.push('rejecti
         <span class="sim-launch-mark">✦</span><span class="sim-launch-label">Robustness</span>
       </button>
       <div class="topbar-spacer"></div>
+      <div id="persist-pill" class="persist-pill" data-state="saved" title="Storage status">Saved</div>
       <div class="qa-wrap">
         <span class="qa-icon">
           <svg viewBox="0 0 24 24"><path d="M13 2L4 14h6l-1 8 9-12h-6z"/></svg>
@@ -96,6 +97,14 @@ window.addEventListener('unhandledrejection', e => window.__errors.push('rejecti
         <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 100 20 10 10 0 000-20zm0 16.2a1.3 1.3 0 110-2.6 1.3 1.3 0 010 2.6zm2-6.1c-.7.6-1 .9-1 1.6v.3h-2v-.5c0-1.3.6-2 1.5-2.7.6-.5.9-.8.9-1.4 0-.7-.6-1.2-1.4-1.2-.9 0-1.5.5-1.6 1.5H8.2c.1-2.2 1.6-3.5 3.8-3.5 2.1 0 3.6 1.2 3.6 3 .0 1.1-.5 1.9-1.6 2.9z"/></svg>
       </button>
     </header>
+    <div id="persist-banner" class="persist-banner" role="alert" hidden>
+      <div class="persist-banner-text">
+        <strong>Changes not saved</strong>
+        <span id="persist-banner-msg">Browser storage is currently unavailable. Your changes are kept in memory.</span>
+      </div>
+      <button id="btn-persist-retry" class="btn-text" type="button">Retry</button>
+      <button id="btn-persist-backup" class="btn-text" type="button">Export backup</button>
+    </div>
     <div id="view" class="view" tabindex="0"></div>
   </main>
   <button id="fab-plus" class="fab m-only" aria-label="New event">+</button>
