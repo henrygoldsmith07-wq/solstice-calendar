@@ -56,16 +56,33 @@ const Store = (() => {
   let firedReminders = new Set();
   /** @type {any} */
   let driver = null;           // IDB driver (idb | ls fallback)
-  let persistQueued = false;
-  let persistChain = Promise.resolve();
   const undoStack = [];
   const redoStack = [];
   const listeners = [];
+  const persistenceListeners = [];
 
-  /* ---------------- change bus ---------------- */
+  /* ---- first-class persistence state (durability contract) ----
+     saved    : every change is durably committed; baseline is current
+     saving   : an IndexedDB write is in flight
+     unsaved  : there are changes in memory that have not yet committed
+     error    : a write failed; the rows + history are RETAINED and will be
+                retried with bounded exponential backoff. Nothing is dropped. */
+  let persistenceState = 'saved';
+  let persistenceError = null;
+  let persistDirty = false;     // something is waiting to be written
+  let persistRunning = false;   // the write loop is active
+  let persistAttempt = 0;       // consecutive failed attempts (resets on success)
+  let lastLabel = null;         // label for the history entry the next cycle writes
+  let retryWakeup = null;       // resolves the current backoff sleep early
+  let retryDelayOverride = null;
+  const RETRY_BASE_MS = 300, RETRY_MAX_MS = 15000;
 
   function onChange(fn) { listeners.push(fn); }
+  function onPersistenceChange(fn) { persistenceListeners.push(fn); }
   function notify() { for (const fn of listeners) { try { fn(); } catch (e) { console.error(e); } } }
+  function notifyPersistence() {
+    for (const fn of persistenceListeners) { try { fn(persistenceStatus()); } catch (e) { console.error(e); } }
+  }
 
   /* ---------------- persistence ---------------- */
 
@@ -142,7 +159,11 @@ const Store = (() => {
     firedReminders = new Set(rm.map(r => r.id));
 
     snapshotPersisted();
-    await persist(); // flush hydration-time writes (sample data etc.)
+    /* Baseline equals the freshly hydrated memory, so the store starts in the
+       `saved` state. Any mutation afterwards diffs against this snapshot and is
+       retried until a real IndexedDB commit succeeds. */
+    persistDirty = false;
+    setState('saved');
     notify();
   }
 
@@ -206,54 +227,166 @@ const Store = (() => {
 
   const historyQueue = [];
   let historySeq = 0;
-  let lastLabelValue = null;
 
-  async function persist(label) {
-    if (!driver) return;
+  /* ---- test fault-injection hook: called with the ops of a write cycle;
+     throw to make the cycle fail. Persists baseline only on success. ---- */
+  let _fault = null;
+  async function writeOps(ops) {
+    if (_fault) await _fault(ops);
+    await driver.write(ops);
+  }
+
+  /* Build the delta for the CURRENT cycle (does not advance the baseline). */
+  function buildCycle(label) {
     const ops = [];
-    const nextPersisted = new Map();
+    const plan = [];        // [{store, key, json}]  keys we intend to put
+    const planDels = [];    // [{store, key}]       keys we intend to delete
     for (const [s] of PERSIST_STORES) {
       if (s === 'history') continue;
       const prev = persisted.get(s) || new Map();
-      const rows = rowsOf(s);
       const cur = new Map();
       const puts = [], dels = [];
-      for (const r of rows) {
+      for (const r of rowsOf(s)) {
         const k = rowKey(s, r), j = JSON.stringify(r);
         cur.set(k, j);
-        if (prev.get(k) !== j) puts.push(JSON.parse(j));
+        if (prev.get(k) !== j) { puts.push(JSON.parse(j)); plan.push({ store: s, key: k, json: j }); }
       }
-      for (const k of prev.keys()) if (!cur.has(k)) dels.push(k);
+      for (const k of prev.keys()) if (!cur.has(k)) { dels.push(k); planDels.push({ store: s, key: k }); }
       if (puts.length || dels.length) ops.push({ store: s, puts, dels });
-      nextPersisted.set(s, cur);
     }
-    const histEntries = (label && historyQueue.length) ? [...historyQueue] : [];
-    if (histEntries.length) ops.push({ store: 'history', puts: histEntries });
-    if (ops.length) await driver.write(ops);
-    /* Only advance the dirty-diff baseline after the write has succeeded. If
-       IndexedDB rejects (quota/transaction abort), the next save must retry the
-       same rows instead of treating the failed write as persisted. */
-    for (const [s, cur] of nextPersisted) persisted.set(s, cur);
-    if (histEntries.length) {
-      const histMap = persisted.get('history') || new Map();
-      histEntries.forEach(e => histMap.set(String(e.seq), JSON.stringify(e)));
-      persisted.set('history', histMap);
-      historyQueue.splice(0, histEntries.length);
+    const histEntries = label && historyQueue.length ? historyQueue.slice() : [];
+    if (histEntries.length) ops.push({ store: 'history', puts: histEntries.map(h => ({ ...h })) });
+    return { ops, plan, planDels, histCount: histEntries.length, dirty: ops.length > 0 };
+  }
+
+  /* Advance the baseline using the PRE-BUILT plan (re-verified against the
+     current rows so a mid-flight edit is not swallowed). */
+  function commitCycle(cycle) {
+    const touched = new Set();
+    for (const p of cycle.plan) touched.add(p.store);
+    for (const d of cycle.planDels) touched.add(d.store);
+    const current = new Map();   // store -> Map(key -> json) at success time
+    for (const s of touched) {
+      const m = new Map();
+      for (const r of rowsOf(s)) m.set(rowKey(s, r), JSON.stringify(r));
+      current.set(s, m);
+    }
+    for (const { store, key, json } of cycle.plan) {
+      const m = persisted.get(store) || new Map();
+      if ((current.get(store) || new Map()).get(key) === json) m.set(key, json);
+      persisted.set(store, m);
+    }
+    for (const { store, key } of cycle.planDels) {
+      if (!(current.get(store) || new Map()).has(key)) {
+        const m = persisted.get(store) || new Map();
+        m.delete(key);
+        persisted.set(store, m);
+      }
+    }
+    if (cycle.histCount) historyQueue.splice(0, cycle.histCount);
+  }
+
+  async function sleepBackoff() {
+    const delay = (retryDelayOverride != null)
+      ? retryDelayOverride
+      : Math.min(RETRY_MAX_MS, RETRY_BASE_MS * Math.pow(2, persistAttempt - 1));
+    await new Promise(res => { retryWakeup = res; setTimeout(res, delay); });
+    retryWakeup = null;
+  }
+
+  async function runLoop() {
+    if (persistRunning || !driver) return;
+    persistRunning = true;
+    try {
+      for (;;) {
+        const cycle = buildCycle(lastLabel);
+        lastLabel = null;
+        if (!cycle.dirty) {
+          persistDirty = false;
+          setState('saved');
+          resolveFlush();
+          break;
+        }
+        setState('saving');
+        try {
+          await writeOps(cycle.ops);
+          commitCycle(cycle);
+          persistAttempt = 0;
+          persistenceError = null;
+        } catch (e) {
+          persistAttempt++;
+          persistenceError = e;
+          persistDirty = true;
+          setState('error');
+          rejectFlush(e);            // truthful: caller can await this
+          await sleepBackoff();       // retain rows, retry safely in background
+        }
+      }
+    } finally {
+      persistRunning = false;
+      /* A save() may have landed after we cleared dirty but before the loop
+         exited; keep the loop honest by draining anything that arrived late. */
+      if (persistDirty && !persistRunning && driver) runLoop();
     }
   }
 
-  function save(label) {
-    if (label) lastLabelValue = label;
-    if (label && driver) historyQueue.push({ seq: ++historySeq, ts: Date.now(), label, state: snap() });
-    if (persistQueued || !driver) return;
-    persistQueued = true;
-    persistChain = persistChain.then(async () => {
-      persistQueued = false;
-      try { await persist(lastLabelValue); lastLabelValue = null; }
-      catch (e) { console.error('persist failed', e); }
+  /* ---- public persistence surface (§1, §4) ---- */
+
+  /** @type {Array<{res:Function, rej:Function}>} */
+  let flushWaiters = [];
+  function setState(s) {
+    if (persistenceState !== s) { persistenceState = s; notifyPersistence(); }
+  }
+  function persistenceStatus() {
+    return { state: persistenceState, attempts: persistAttempt,
+      error: persistenceError ? String(persistenceError) : null,
+      unsaved: !!persistDirty, busy: persistRunning };
+  }
+  function resolveFlush() {
+    const waiters = flushWaiters; flushWaiters = [];
+    for (const w of waiters) w.res();
+  }
+  function rejectFlush(e) {
+    const waiters = flushWaiters; flushWaiters = [];
+    for (const w of waiters) w.rej(err(e));
+  }
+  function err(e) {
+    const x = /** @type {any} */ (new Error('Persistence failed: ' + (e && e.message || e)));
+    x.name = 'PersistenceError';
+    x.code = 'persist-failed';
+    x.cause = e;
+    return x;
+  }
+  /* Resolves when the CURRENT in-memory state is durably committed.
+     Rejects (with a PersistenceError) the first time a write cannot be
+     completed, so a caller can distinguish "memory updated" from
+     "durably committed". A rejected flush still leaves every dirty row
+     retained for the next flush()/retryPersistence(). */
+  function flush() {
+    if (!driver) return Promise.reject(err(new Error('no storage driver')));
+    if (persistenceState === 'saved' && !persistDirty) return Promise.resolve();
+    return new Promise((res, rej) => {
+      flushWaiters.push({ res, rej });
+      persistDirty = true;
+      if (persistenceState === 'saved') setState('unsaved');
+      runLoop();
     });
   }
-  async function flush() { await persistChain; }
+  /* Force an immediate retry of a failed write (user clicked "Retry"). */
+  function retryPersistence() {
+    if (retryWakeup) retryWakeup();
+    if (!persistRunning && driver && (persistDirty || persistenceError)) runLoop();
+    return flush();
+  }
+
+  function save(label) {
+    if (!driver) return;
+    if (label) lastLabel = label;
+    if (label) historyQueue.push({ seq: ++historySeq, ts: Date.now(), label, state: snap() });
+    persistDirty = true;
+    if (persistenceState === 'saved') setState('unsaved');
+    runLoop();
+  }
 
   /* ---------------- accessors ---------------- */
 
@@ -2336,6 +2469,7 @@ const Store = (() => {
     COLORS, HOLIDAY_CAL,
     events, cals, settings, setSetting, findEvent, calById, allCals, visibleCalIds, getData,
     onChange,
+    persistenceStatus, retryPersistence, onPersistenceChange,
     tx, undo, redo, canUndo, canRedo, lastUndoLabel,
     addCal, updateCal, setCalVisible, deleteCal,
     addEvent, updateEvent, replaceEvent, removeEvent,
@@ -2352,7 +2486,13 @@ const Store = (() => {
     validateSchedule,
     getSubs, getSub, addSub, updateSub, removeSub, replaceSubscriptionEvents,
     setSubStatus, isReadOnlyEvent, isReadOnlyCal, subCalId,
-    init, ready, flush, getFired, markFired
+    init, ready, flush, getFired, markFired,
+    /* test-only hooks: deterministic persistence fault injection */
+    _persistence: {
+      setFault(fn) { _fault = fn; },
+      setRetryDelay(ms) { retryDelayOverride = ms; },
+      reset() { _fault = null; retryDelayOverride = null; persistAttempt = 0; persistenceError = null; }
+    }
   };
 })();
 
