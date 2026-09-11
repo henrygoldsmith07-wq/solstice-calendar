@@ -385,7 +385,7 @@ const Sync = (() => {
   }
 
   function createLocalFromRemote(p, c, remoteRow) {
-    const patch = applyRemoteToLocal(remoteRow, null);
+    const patch = applyRemoteToLocal(remoteRow);
     const ev = S().addEvent(patch);
     setMap(p, c, remoteRow.remoteEventId, {
       localId: ev.id, remoteVersion: remoteRow.remoteVersion,

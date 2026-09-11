@@ -263,6 +263,7 @@ const App = (() => {
     bindButtons();
     bindPersistenceStatus();
     initSync();
+    initRoutines();
     bindKeys();
     bindFileInput();
     bindDrop();
@@ -428,6 +429,20 @@ const App = (() => {
       });
     });
     Store.onChange(() => maybeShowSyncConflicts());
+  }
+
+  /* §21/§22: keep routine occurrences in sync with reality — materialize on
+     boot and whenever the calendar day changes (deficit-based, spacing-aware,
+     through the authoritative scheduler). */
+  function initRoutines() {
+    let lastDay = U.today();
+    try { Routines.materializeAll(lastDay); } catch (e) { console.error('routines', e); }
+    setInterval(() => {
+      if (U.today() !== lastDay) {
+        lastDay = U.today();
+        try { Routines.materializeAll(lastDay); } catch (e) { console.error('routines', e); }
+      }
+    }, 60000);
   }
 
   document.readyState === 'loading'

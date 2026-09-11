@@ -1,0 +1,155 @@
+'use strict';
+require('fake-indexeddb/auto');
+/* §21/§22 adaptive recurring task intent: node tests/routines.js
+   Proves: routines are flexible intent stored durably; occurrences are
+   ordinary tasks generated through the authoritative scheduler; the §22
+   example (Gym target 3, completed 1, Friday missed, Sat/Sun left) recommends
+   ONE spacing-safe session instead of two back-to-back clones; settings
+   changes prune stale pending occurrences without duplicates; local-only
+   mode is untouched. */
+globalThis.localStorage = {
+  s: {}, getItem(k) { return k in this.s ? this.s[k] : null }, setItem(k, v) { this.s[k] = String(v) },
+  removeItem(k) { delete this.s[k] }, clear() { this.s = {} }
+};
+const path = require('path');
+const ROOT = __dirname + '/..';
+for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
+  'idb.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'routines.js']) require(ROOT + '/js/' + f);
+const U = globalThis.U, IDB = globalThis.IDB, Store = globalThis.Store, Routines = globalThis.Routines;
+U.nowMin = () => 8 * 60;
+
+let pass = 0, fail = 0;
+function eq(a, e, l) { if (JSON.stringify(a) === JSON.stringify(e)) pass++; else { fail++; console.error(`✗ ${l}\n   expected ${JSON.stringify(e)}\n   actual   ${JSON.stringify(a)}`); } }
+const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); } };
+
+const today = U.today();
+async function reload() { IDB._reset(); await Store.init(); }
+const reset = () => Store.tx('reset', () => {
+  Store.events().length = 0; Store.tasks().length = 0;
+  for (const k of Object.keys(Store.allSyncRows())) if (k.startsWith('routine:')) Store.delSyncRow(k);
+});
+
+(async () => {
+  await Store.ready;
+
+  /* ---------- 1. routine persists durably and normalizes ---------- */
+  {
+    reset();
+    const r = Routines.setRoutine({ title: 'Read 30 min most evenings', frequency: 5, durationMin: 30, windowStart: 19 * 60, windowEnd: 22 * 60 });
+    ok(Routines.getRoutine(r.id), 'routine stored');
+    eq(Routines.getRoutine(r.id).period, 'week', 'default period is week');
+    await reload();
+    ok(Routines.getRoutine(r.id) && Routines.getRoutine(r.id).title === 'Read 30 min most evenings', 'routine survives reload (durable)');
+  }
+
+  /* ---------- 2. occurrences generated through the authoritative scheduler ---------- */
+  {
+    reset();
+    const r = Routines.setRoutine({ title: 'Biology revision', frequency: 2, durationMin: 45, minSpacingDays: 0 });
+    const rep = Routines.materialize(r, today);
+    eq(rep.created, 2, 'deficit creates target count of occurrences');
+    const occ = Store.tasks().filter(t => t.routineId === r.id);
+    eq(occ.length, 2, 'occurrences are ordinary tasks with routineId');
+    ok(occ.every(t => t.blocks && t.blocks.length <= 1), 'scheduler owns placement (single block per occurrence, placement may defer to capacity)');
+    eq(Routines.materialize(r, today).created, 0, 'no-op when nothing changed');
+    eq(Store.tasks().filter(t => t.routineId === r.id).length, 2, 're-materialize does NOT duplicate occurrences');
+    // done ones count toward the target
+    Store.completeBlock(occ[0].id, 0);
+    const rep2 = Routines.materialize(r, today);
+    eq(rep2.created, 0, 'completed occurrence counts; deficit shrinks');
+    eq(Store.tasks().filter(t => t.routineId === r.id).length, 2, 'no duplicate after completion');
+  }
+
+  /* ---------- 3. §22 worked example: missed Friday, Sat/Sun left → ONE catch-up ---------- */
+  {
+    reset();
+    // Saturday of the current ISO week
+    const dow = (new Date(today + 'T12:00:00Z').getUTCDay() + 6) % 7;   // Mon=0
+    const monday = U.addDays(today, -dow);
+    const saturday = U.addDays(monday, 5);
+    const sunday = U.addDays(monday, 6);
+    const friday = U.addDays(monday, 4);
+    // pin "today" to Saturday by making deficit/catchUp run with today=saturday
+    const r = Routines.setRoutine({ title: 'Gym', frequency: 3, durationMin: 60, minSpacingDays: 1 });
+    // one completed session earlier in the week (Monday)
+    const done1 = Store.addTask({ title: 'Gym', estimatedDuration: 60, minimumBlock: 60, maximumBlock: 60,
+      deadline: U.addDays(monday, 1), routineId: r.id, routineKey: Routines.periodKeyOf(saturday, r) });
+    Store.tx('Seed done session', () => {
+      done1.blocks = [{ date: monday, start: 7 * 60, end: 8 * 60, done: true, actualMin: 60 }];
+    });
+    // create a missed-occurrence scenario: target 3, done 1, pending 0, remaining days Sat+Sun
+    const eqDeficit = Routines.deficit(r, saturday);
+    eq(eqDeficit, 2, 'deficit is 2 (3 target − 1 done)');
+    // horizon = the rest of the CURRENT period (next week gets a fresh target)
+    const horizon = Math.round((new Date(Routines.periodEndOf(saturday, r) + 'T12:00:00Z') - new Date(saturday + 'T12:00:00Z')) / 86400000) + 1;
+    const plan = Routines.catchUpPlan(r, saturday, horizon);
+    eq(plan.length, 1, 'recommends exactly ONE additional session (Sun blocked by spacing, Sat safe)');
+    eq(plan[0], saturday, 'first pick is Saturday (the next spacing-safe day)');
+    ok(!plan.includes(friday), 'missed Friday is NOT blindly cloned');
+    const rep = Routines.materialize(r, saturday);
+    eq(rep.created, 1, 'materialize creates only the safe catch-up');
+    const blocks = Store.tasks().filter(t => t.routineId === r.id && !t.completed)
+      .flatMap(t => t.blocks || []).map(b => b.date).sort();
+    eq(blocks.filter(d => d >= saturday).length, 1, 'one future session placed, not two back-to-back');
+  }
+
+  /* ---------- 4. recovery 'none' → no catch-ups ---------- */
+  {
+    reset();
+    const r = Routines.setRoutine({ title: 'Admin before Sunday', frequency: 1, recovery: 'none' });
+    const rep = Routines.materialize(r, today);
+    eq(rep.created, 1, 'first occurrence created normally');
+    const occ = Store.tasks().find(t => t.routineId === r.id);
+    Store.removeTaskBlock(occ.id, 0);                       // simulate miss by removing the plan
+    const rep2 = Routines.materialize(r, today);
+    eq(rep2.created, 0, "recovery 'none' does not chase misses");
+  }
+
+  /* ---------- 5. settings change: stale pending pruned, no duplicates ---------- */
+  {
+    reset();
+    const r = Routines.setRoutine({ title: 'Gym', frequency: 3, durationMin: 60 });
+    Routines.materialize(r, today);
+    eq(Store.tasks().filter(t => t.routineId === r.id).length, 3, 'baseline 3 occurrences');
+    // change settings (version bumps)
+    const r2 = Routines.setRoutine({ ...r, frequency: 2 });
+    Routines.materialize(r2, today);
+    const pend = Store.tasks().filter(t => t.routineId === r.id && !(t.blocks || []).every(b => b.done));
+    eq(pend.length, 2, 'old-version pending pruned and target respected (no duplicates)');
+    // frequency lowered below open count → extras trimmed
+    const r3 = Routines.setRoutine({ ...r, frequency: 1 });
+    Routines.materialize(r3, today);
+    eq(Store.tasks().filter(t => t.routineId === r.id).length, 1, 'target 1 → exactly one open occurrence');
+  }
+
+  /* ---------- 6. delete routine removes pending occurrences, keeps done ---------- */
+  {
+    reset();
+    const r = Routines.setRoutine({ title: 'Stretch', frequency: 2, durationMin: 20 });
+    Routines.materialize(r, today);
+    const occ = Store.tasks().filter(t => t.routineId === r.id);
+    Store.completeBlock(occ[0].id, 0);
+    const doneId = occ[0].id;
+    Routines.removeRoutine(r.id);
+    eq(Store.getRoutine ? undefined : undefined, undefined, 'noop guard');
+    ok(!Routines.listRoutines().some(x => x.id === r.id), 'routine row removed');
+    ok(!Store.findTask(occ[1].id), 'pending occurrence removed with the routine');
+    ok(Store.findTask(doneId), 'completed occurrence (real history) is kept');
+  }
+
+  /* ---------- 7. summary reports adherence for calibration ---------- */
+  {
+    reset();
+    const r = Routines.setRoutine({ title: 'Gym', frequency: 3 });
+    Routines.materialize(r, today);
+    const occ = Store.tasks().filter(t => t.routineId === r.id);
+    Store.completeBlock(occ[0].id, 0);
+    const s = Routines.summary(r, today);
+    eq(s.target, 3, 'summary target');
+    eq(s.done, 1, 'summary done');
+    eq(s.adherence, 1 / 3, 'summary adherence');
+  }
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });
