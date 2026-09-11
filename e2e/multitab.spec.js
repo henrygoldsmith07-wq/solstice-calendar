@@ -68,9 +68,15 @@ test('active timer ownership: only one tab owns the running session', async ({ c
     return window.Store.flush().then(() => window.Store.startBlock(i, 0));
   }, [id]);
   expect(startA && startA.startedAt != null).toBe(true);
-  // B must see the remote claim and refuse to double-start
+  // B must see the remote claim and refuse to double-start; under suite load
+  // the broadcast/probe may need a moment, so poll the rebase outcome
   const startB = await b.evaluate(async ([i]) => {
-    await window.Store.rebase();
+    for (let n = 0; n < 8; n++) {
+      await window.Store.rebase();
+      const st = window.Store.sessionState(i, 0);
+      if (st && !st.running) return window.Store.startBlock(i, 0);
+      await new Promise(r => setTimeout(r, 150));
+    }
     return window.Store.startBlock(i, 0);
   }, [id]);
   expect(startB).toBe(null);

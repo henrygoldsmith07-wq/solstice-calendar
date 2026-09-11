@@ -169,7 +169,15 @@ const Store = (() => {
       if (b2.active && b2.runStart != null) activeKeys.push(t2.id + '|' + i2);
     });
     let contested = new Set();
-    if (activeKeys.length) contested = await probeSessionOwnership(activeKeys);
+    if (activeKeys.length) {
+      // claims already learned via broadcast count immediately — the probe is
+      // only for races the channel has not delivered yet
+      for (const k of activeKeys) if (remoteRuns.has(k)) contested.add(k);
+      if (contested.size < activeKeys.length) {
+        const probed = await probeSessionOwnership(activeKeys);
+        for (const k of probed) contested.add(k);
+      }
+    }
     if (contested.size) {
       const now = Date.now();
       for (const t2 of db.tasks) (t2.blocks || []).forEach((b2, i2) => {
