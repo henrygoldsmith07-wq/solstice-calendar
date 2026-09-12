@@ -21,6 +21,55 @@
  */
 'use strict';
 
+/* ================= shared adapter helpers (§1–§6, §17) ================= */
+
+/* §4: the external-calendar horizon — never sync unlimited history by
+   accident. Past 90 days supports editing/conflict context; 18 months of
+   future supports planning and recurrence expansion. Internal constant; a
+   change is detected via the cursor fingerprint and forces a safe resync. */
+const SYNC_HORIZON = { pastDays: 90, futureDays: 545 };
+
+function horizonWindow() {
+  const U = globalThis.U;
+  const today = U.today();
+  return {
+    past: globalThis.SyncDates.addDays(today, -SYNC_HORIZON.pastDays),
+    future: globalThis.SyncDates.addDays(today, SYNC_HORIZON.futureDays),
+    fingerprint: SYNC_HORIZON.pastDays + '/' + SYNC_HORIZON.futureDays
+  };
+}
+function rfc3339Utc(ymd) { return ymd + 'T00:00:00Z'; }
+
+/* is a provider event inside the horizon? (start/end are provider shapes) */
+function inHorizon(start, end) {
+  if (!start) return false;
+  const D = globalThis.SyncDates;
+  const dateOf = s => (s && (s.date || (s.dateTime || '').slice(0, 10))) || null;
+  const sd = dateOf(start);
+  const edIncl = end ? D.exclusiveEndToInclusive(dateOf(end)) : sd;   // provider exclusive → inclusive
+  const hz = horizonWindow();
+  if (sd && edIncl) return !(edIncl < hz.past || sd > hz.future);
+  return true;                                   // recurring masters without parseable dates: keep
+}
+
+/* §17 error classes — thrown by adapters, classified by SyncCore */
+function httpError(what, r) {
+  const e = new Error(what + ' ' + r.status);
+  const retryAfter = parseFloat(r.headers && (r.headers.get('retry-after') || ''));
+  const anyErr = /** @type {any} */ (e);
+  if (r.status === 401 || r.status === 403) { anyErr.code = 'auth'; anyErr.authState = r.status === 401 ? 'expired' : 'forbidden'; }
+  else if (r.status === 429) { anyErr.code = 'rate'; anyErr.retryAfterSec = Number.isFinite(retryAfter) ? retryAfter : 60; }
+  else if (r.status >= 500) anyErr.code = 'outage';
+  else if (r.status === 404 || r.status === 410) anyErr.code = 'invalid-cursor';
+  else anyErr.code = 'unknown';
+  anyErr.status = r.status;
+  return e;
+}
+async function safeJson(r) {
+  try { return await r.json(); }
+  catch (e) { const err = /** @type {any} */ (new Error('malformed provider payload (not JSON)')); err.code = 'malformed'; throw err; }
+}
+
 /* ================= provider adapters (translation only) ================= */
 
 const GoogleAdapter = {
@@ -29,8 +78,8 @@ const GoogleAdapter = {
 
   async listCalendars(t) {
     const r = await t.fetch(`${this.api}/users/me/calendarList?minAccessRole=writer`);
-    if (!r.ok) throw new Error('google listCalendars ' + r.status);
-    const j = await r.json();
+    if (!r.ok) throw httpError('google listCalendars', r);
+    const j = await safeJson(r);
     return (j.items || []).map(c => ({
       remoteCalendarId: c.id,
       name: c.summary || c.id,
@@ -40,20 +89,36 @@ const GoogleAdapter = {
     }));
   },
 
-  /* incremental pull via syncToken (§16). cursor = { syncToken, nextSyncToken } */
+  /* §1: paginated incremental pull. Every page is fetched before the new
+     syncToken is handed back — the caller persists the cursor only after the
+     COMPLETE round, so an intermediate failure keeps the previous cursor. */
   async pull(t, remoteCalendarId, cursor) {
-    const q = new URLSearchParams({ maxResults: '250', showDeleted: 'true', singleEvents: 'false' });
-    if (cursor && cursor.syncToken) q.set('syncToken', cursor.syncToken);
-    const r = await t.fetch(`${this.api}/calendars/${encodeURIComponent(remoteCalendarId)}/events?` + q);
-    if (r.status === 410) return { reset: true, events: [], deleted: [], cursor: null }; // token expired → full resync
-    if (!r.ok) throw new Error('google pull ' + r.status);
-    const j = await r.json();
     const events = [], deleted = [];
-    for (const it of (j.items || [])) {
-      if (it.status === 'cancelled') { deleted.push(it.id); continue; }
-      events.push(this.toLocal(it));
+    let pageToken, syncToken = cursor && cursor.syncToken;
+    for (;;) {
+      const q = new URLSearchParams({ maxResults: '250', showDeleted: 'true', singleEvents: 'false' });
+      if (syncToken) q.set('syncToken', syncToken);
+      if (pageToken) q.set('pageToken', pageToken);
+      // §4 horizon bounds the FIRST (full) sync; incremental rounds return changes
+      if (!syncToken && !pageToken) {
+        q.set('timeMin', rfc3339Utc(Sync.horizon().past));
+        q.set('timeMax', rfc3339Utc(Sync.horizon().future));
+      }
+      const r = await t.fetch(`${this.api}/calendars/${encodeURIComponent(remoteCalendarId)}/events?` + q);
+      if (r.status === 410) return { reset: true, events: [], deleted: [], cursor: null };
+      if (!r.ok) throw httpError('google pull', r);
+      const j = await safeJson(r);
+      for (const it of (j.items || [])) {
+        if (!it || !it.id) continue;                       // malformed item — skip
+        if (it.status === 'cancelled') { deleted.push(it.id); continue; }
+        if (!inHorizon(it.start, it.end)) continue;        // §4: never import outside the horizon
+        events.push(this.toLocal(it));
+      }
+      if (j.nextPageToken) { pageToken = j.nextPageToken; continue; }
+      syncToken = j.nextSyncToken || syncToken;            // only after the last page
+      break;
     }
-    return { events, deleted, cursor: { syncToken: j.nextSyncToken || (cursor && cursor.syncToken) } };
+    return { events, deleted, cursor: syncToken ? { syncToken } : null };
   },
 
   versionOf(remote) { return remote.etag || String(remote.updated || ''); },
@@ -66,9 +131,10 @@ const GoogleAdapter = {
       title: it.summary || '',
       notes: it.description || '',
       location: it.location || '',
-      recurrence: it.recurrence || null,          // raw RRULE rows for §16 recurring support
+      recurrence: it.recurrence || null,
       recurringEventId: it.recurringEventId || null,
-      start: it.start || {},                      // {date} all-day | {dateTime, timeZone}
+      originalStart: it.originalStart || null,
+      start: it.start || {},
       end: it.end || {},
       status: it.status || 'confirmed'
     };
@@ -76,51 +142,40 @@ const GoogleAdapter = {
 
   toRemote(ev) {
     const remote = { summary: ev.title || '', description: ev.notes || '', location: ev.location || '' };
-    if (ev.start == null) { remote.start = { date: ev.date }; remote.end = { date: ev.enddate || ev.date }; }
-    else {
-      remote.start = { dateTime: rfctime(ev.date, ev.start), timeZone: ev.tz || undefined };
-      remote.end = { dateTime: rfctime(ev.enddate && ev.enddate > ev.date ? ev.enddate : ev.date, ev.end % 1440 === 0 && ev.end > ev.start ? 0 : ev.end % 1440), timeZone: ev.tz || undefined };
+    if (ev.start == null) {
+      // §5: Solstice enddate INCLUSIVE → provider end EXCLUSIVE
+      remote.start = { date: ev.date };
+      remote.end = { date: SyncDates.inclusiveEndToExclusive(ev.enddate || ev.date) };
+    } else {
+      const tz = ev.tz || undefined;
+      remote.start = { dateTime: SyncDates.toRfc3339(ev.date, ev.start, tz), timeZone: tz || undefined };
+      const endDate = ev.enddate && ev.enddate > ev.date ? ev.enddate : ev.date;
+      const endMin = (ev.enddate && ev.enddate > ev.date) ? ev.end : (ev.end % 1440 === 0 && ev.end > ev.start ? 0 : ev.end % 1440);
+      remote.end = { dateTime: SyncDates.toRfc3339(endDate, endMin, tz), timeZone: tz || undefined };
     }
-    if (ev.recur && !ev.isTask) remote.recurrence = remoteRecurrence(ev);
+    const rows = SyncRecurrence.solsticeToGoogle(ev);
+    if (rows) remote.recurrence = rows;
     return remote;
   },
 
   async pushCreate(t, remoteCalendarId, remoteEvent) {
     const r = await t.fetch(`${this.api}/calendars/${encodeURIComponent(remoteCalendarId)}/events`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(remoteEvent) });
-    if (!r.ok) throw new Error('google pushCreate ' + r.status);
-    return r.json();
+    if (!r.ok) throw httpError('google pushCreate', r);
+    return safeJson(r);
   },
   async pushUpdate(t, remoteCalendarId, remoteEventId, remoteEvent) {
     const r = await t.fetch(`${this.api}/calendars/${encodeURIComponent(remoteCalendarId)}/events/${encodeURIComponent(remoteEventId)}`,
       { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(remoteEvent) });
-    if (!r.ok) throw new Error('google pushUpdate ' + r.status);
-    return r.json();
+    if (!r.ok) throw httpError('google pushUpdate', r);
+    return safeJson(r);
   },
   async pushDelete(t, remoteCalendarId, remoteEventId) {
     const r = await t.fetch(`${this.api}/calendars/${encodeURIComponent(remoteCalendarId)}/events/${encodeURIComponent(remoteEventId)}`,
       { method: 'DELETE' });
-    if (!r.ok && r.status !== 410) throw new Error('google pushDelete ' + r.status); // 410 = already gone
+    if (!r.ok && r.status !== 410 && r.status !== 404) throw httpError('google pushDelete', r);
   }
 };
-
-/* RFC3339 local-time serialization (no zone math beyond the event's own tz —
-   the provider stores the offset it is given). */
-function rfctime(dateYmd, minutes) {
-  const mm = String(Math.floor(minutes % 60)).padStart(2, '0');
-  const hh = String(Math.floor(minutes / 60)).padStart(2, '0');
-  return `${dateYmd}T${hh}:${mm}:00`;
-}
-
-/* local recur {freq:D|W|M|Y, interval, byday?, until?} → RFC5545 RRULE rows */
-function remoteRecurrence(ev) {
-  const r = ev.recur;
-  const map = { D: 'DAILY', W: 'WEEKLY', M: 'MONTHLY', Y: 'YEARLY' };
-  const parts = [`FREQ=${map[r.freq]}`, `INTERVAL=${r.interval || 1}`];
-  if (Array.isArray(r.byday) && r.byday.length) parts.push(`BYDAY=${r.byday.join(',')}`);
-  if (r.until) parts.push(`UNTIL=${r.until.replace(/-/g, '')}T235959Z`);
-  return ['RRULE:' + parts.join(';')];
-}
 
 const MicrosoftAdapter = {
   provider: 'microsoft',
@@ -128,8 +183,8 @@ const MicrosoftAdapter = {
 
   async listCalendars(t) {
     const r = await t.fetch(`${this.api}/calendars?$select=id,name,color,isDefaultCalendar&$top=100`);
-    if (!r.ok) throw new Error('microsoft listCalendars ' + r.status);
-    const j = await r.json();
+    if (!r.ok) throw httpError('ms listCalendars', r);
+    const j = await safeJson(r);
     return (j.value || []).map(c => ({
       remoteCalendarId: c.id,
       name: c.name || c.id,
@@ -139,26 +194,35 @@ const MicrosoftAdapter = {
     }));
   },
 
-  /* delta pull via @odata.deltaLink (§18 — same contract as Google's syncToken) */
+  /* §3: Graph delta contract. The initial round uses a BOUNDED calendarView
+     window (§4 horizon), follows @odata.nextLink until @odata.deltaLink, and
+     returns the deltaLink only after the entire round succeeds — any page
+     failure throws, so the caller keeps the previous stable link. */
   async pull(t, remoteCalendarId, cursor) {
-    let url;
-    if (cursor && cursor.deltaLink) url = cursor.deltaLink;
-    else {
-      const base = remoteCalendarId === 'primary'
-        ? `${this.api}/calendarView/delta`
-        : `${this.api}/calendars/${encodeURIComponent(remoteCalendarId)}/events/delta`;
-      url = base + '?$select=id,changeKey,subject,bodyPreview,location,start,end,recurrence,seriesMasterId,isCancelled&$top=100';
-    }
-    const r = await t.fetch(url.startsWith('http') ? url : 'https://graph.microsoft.com/v1.0' + url);
-    if (!r.ok) throw new Error('microsoft pull ' + r.status);
-    const j = await r.json();
     const events = [], deleted = [];
-    for (const it of (j.value || [])) {
-      if (it['@removed'] || it.isCancelled) { deleted.push(it.id); continue; }
-      events.push(this.toLocal(it));
+    let url = cursor && cursor.deltaLink;
+    if (!url) {
+      const base = remoteCalendarId === 'primary' ? `${this.api}/calendarView/delta`
+        : `${this.api}/calendars/${encodeURIComponent(remoteCalendarId)}/calendarView/delta`;
+      url = base + '?startDateTime=' + rfc3339Utc(Sync.horizon().past) +
+        '&endDateTime=' + rfc3339Utc(Sync.horizon().future) +
+        '&$select=id,changeKey,subject,bodyPreview,location,start,end,recurrence,seriesMasterId,isCancelled,originalStart' +
+        '&$top=100';
     }
-    const dl = (j['@odata.deltaLink'] || '');
-    return { events, deleted, cursor: { deltaLink: dl || (cursor && cursor.deltaLink) || '' } };
+    for (;;) {
+      const r = await t.fetch(url.startsWith('http') ? url : 'https://graph.microsoft.com/v1.0' + url);
+      if (!r.ok) throw httpError('ms pull', r);
+      const j = await safeJson(r);
+      for (const it of (j.value || [])) {
+        if (!it || !it.id) continue;
+        if (it['@removed'] || it.isCancelled) { deleted.push(it.id); continue; }
+        if (!inHorizon(it.start, it.end)) continue;
+        events.push(this.toLocal(it));
+      }
+      if (j['@odata.nextLink']) { url = j['@odata.nextLink']; continue; }   // follow pages verbatim — no extra params
+      if (j['@odata.deltaLink']) return { events, deleted, cursor: { deltaLink: j['@odata.deltaLink'] } };
+      return { events, deleted, cursor: (cursor && cursor.deltaLink) ? { deltaLink: cursor.deltaLink } : null };
+    }
   },
 
   versionOf(remote) { return remote.changeKey || ''; },
@@ -173,6 +237,7 @@ const MicrosoftAdapter = {
       location: (it.location && it.location.displayName) || '',
       recurrence: it.recurrence ? [it.recurrence] : null,   // Graph pattern object, kept verbatim
       recurringEventId: it.seriesMasterId || null,
+      originalStart: it.originalStart || null,
       start: it.start || {},
       end: it.end || {},
       status: it.isCancelled ? 'cancelled' : 'confirmed'
@@ -182,13 +247,19 @@ const MicrosoftAdapter = {
   toRemote(ev) {
     const remote = { subject: ev.title || '', location: { displayName: ev.location || '' } };
     if (ev.start == null) {
+      // §5: exclusive end on export; Graph all-day instants are UTC-normalized
       remote.start = { dateTime: ev.date + 'T00:00:00.000', timeZone: 'UTC' };
-      remote.end = { dateTime: (ev.enddate || ev.date) + 'T00:00:00.000', timeZone: 'UTC' };
+      remote.end = { dateTime: SyncDates.inclusiveEndToExclusive(ev.enddate || ev.date) + 'T00:00:00.000', timeZone: 'UTC' };
       remote.isAllDay = true;
     } else {
-      remote.start = { dateTime: ev.date + 'T' + rfctime(ev.date, ev.start).slice(11), timeZone: ev.tz || 'UTC' };
-      remote.end = { dateTime: ev.date + 'T' + rfctime(ev.date, ev.end).slice(11), timeZone: ev.tz || 'UTC' };
+      const tz = ev.tz || 'UTC';
+      remote.start = { dateTime: SyncDates.toRfc3339(ev.date, ev.start, tz).slice(0, 19), timeZone: tz };
+      const endDate = ev.enddate && ev.enddate > ev.date ? ev.enddate : ev.date;
+      const endMin = (ev.enddate && ev.enddate > ev.date) ? ev.end : (ev.end % 1440 === 0 && ev.end > ev.start ? 0 : ev.end % 1440);
+      remote.end = { dateTime: SyncDates.toRfc3339(endDate, endMin, tz).slice(0, 19), timeZone: tz };
     }
+    const g = SyncRecurrence.solsticeToGraph(ev);
+    if (g) remote.recurrence = g;
     return remote;
   },
 
@@ -196,18 +267,18 @@ const MicrosoftAdapter = {
     const base = remoteCalendarId === 'primary' ? `${this.api}/events`
       : `${this.api}/calendars/${encodeURIComponent(remoteCalendarId)}/events`;
     const r = await t.fetch(base, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(remoteEvent) });
-    if (!r.ok) throw new Error('microsoft pushCreate ' + r.status);
-    return r.json();
+    if (!r.ok) throw httpError('ms pushCreate', r);
+    return safeJson(r);
   },
   async pushUpdate(t, remoteCalendarId, remoteEventId, remoteEvent) {
     const r = await t.fetch(`${this.api}/events/${encodeURIComponent(remoteEventId)}`,
       { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(remoteEvent) });
-    if (!r.ok) throw new Error('microsoft pushUpdate ' + r.status);
-    return r.json();
+    if (!r.ok) throw httpError('ms pushUpdate', r);
+    return safeJson(r);
   },
   async pushDelete(t, remoteCalendarId, remoteEventId) {
     const r = await t.fetch(`${this.api}/events/${encodeURIComponent(remoteEventId)}`, { method: 'DELETE' });
-    if (!r.ok && r.status !== 404) throw new Error('microsoft pushDelete ' + r.status);
+    if (!r.ok && r.status !== 404 && r.status !== 410) throw httpError('ms pushDelete', r);
   }
 };
 
@@ -321,21 +392,123 @@ const Sync = (() => {
 
   function applyRemoteToLocal(remoteRow) {
     const patch = { title: remoteRow.title, notes: remoteRow.notes, location: remoteRow.location };
-    const s = remoteRow.start || {}, e = remoteRow.end || {};
-    if (s.date) {                             // all-day
-      patch.date = s.date; patch.start = null; patch.end = null; patch.enddate = e.date || s.date;
+    const st = remoteRow.start || {}, en = remoteRow.end || {};
+    const D = globalThis.SyncDates;
+    if (st.date) {                                          // §5 all-day: exclusive end → inclusive enddate
+      patch.date = st.date; patch.start = null; patch.end = null;
+      patch.enddate = D.exclusiveEndToInclusive(en.date || st.date);
       patch.tz = undefined;
-    } else {
-      const dt = s.dateTime || '';
-      patch.date = dt.slice(0, 10);
-      patch.start = (+dt.slice(11, 13) || 0) * 60 + (+dt.slice(14, 16) || 0);
-      const ed = (e.dateTime || '').slice(0, 10) || patch.date;
-      patch.end = (+e.dateTime.slice(11, 13) || 0) * 60 + (+e.dateTime.slice(14, 16) || 0);
-      patch.enddate = ed > patch.date || patch.end <= patch.start ? (ed > patch.date ? ed : null) : null;
-      patch.tz = s.timeZone && s.timeZone !== 'UTC' ? s.timeZone : undefined;
-      if (patch.enddate && patch.enddate <= patch.date) patch.enddate = patch.enddate > patch.date ? patch.enddate : null;
+    } else {                                                // §6 timed: instant-based, DST-correct
+      const f = D.timedToLocalFields(st.dateTime, en.dateTime || st.dateTime, st.timeZone);
+      if (!f) { const e = /** @type {any} */ (new Error('malformed provider datetime')); e.code = 'malformed'; throw e; }
+      Object.assign(patch, f);
     }
     return patch;
+  }
+
+  /* §9: exceptions on a recurring series → Solstice overrides/exdates on the
+     master's local event. Deleted occurrences become exdates; edited ones
+     become overrides keyed by the ORIGINAL slot date. */
+  function applySeriesException(remoteRow, masterMap) {
+    const masterEv = masterMap && masterMap.localId ? S().findEvent(masterMap.localId) : null;
+    if (!masterEv) return { applied: false };
+    const origDate = remoteRow.originalStart && (remoteRow.originalStart.date ||
+      (remoteRow.originalStart.dateTime || '').slice(0, 10));
+    if (!origDate) return { applied: false };
+    if (remoteRow.status === 'cancelled') {
+      if (!masterEv.exdates) masterEv.exdates = [];
+      if (!masterEv.exdates.includes(origDate)) {
+        S().updateEvent(masterEv.id, { exdates: [...masterEv.exdates, origDate] });
+      }
+      return { applied: true, exdate: origDate };
+    }
+    const patch = applyRemoteToLocal(remoteRow);
+    const overrides = { ...(masterEv.overrides || {}) };
+    overrides[origDate] = { ...(overrides[origDate] || {}), ...patch, date: origDate };
+    S().updateEvent(masterEv.id, { overrides });
+    return { applied: true, override: origDate };
+  }
+
+  /* classify a provider row: series master / exception / standalone (§9) */
+  function classifyRemote(provider, remoteRow) {
+    const raw = remoteRow;
+    if (provider === 'google') return SyncRecurrence.googleMasterToSolstice(raw);
+    // Microsoft: seriesMasterId set → exception; own recurrence → master
+    if (remoteRow.recurringEventId) {
+      const orig = remoteRow.originalStart && (remoteRow.originalStart.dateTime || remoteRow.originalStart.date);
+      return { kind: 'exception', originalDate: orig ? String(orig).slice(0, 10) : null };
+    }
+    if (remoteRow.recurrence) {
+      const res = SyncRecurrence.graphToSolstice(remoteRow.recurrence[0]);
+      if (res.providerOwned) return { kind: 'master', providerOwned: true, reason: res.reason, raw: remoteRow.recurrence };
+      return { kind: 'master', recur: res.recur };
+    }
+    return { kind: 'standalone', recur: null };
+  }
+
+  /* ---- §16 health + §17 error classes + §18 backoff ---- */
+  const healthKey = (p, c) => 'health:' + p + ':' + c;
+  function noteHealth(p, c, patch) {
+    const h = S().getSyncRow(healthKey(p, c)) || { consecutiveFailures: 0 };
+    const next = { ...h, ...patch, lastAttemptAt: Date.now() };
+    if (patch.lastErrorKind) {
+      next.consecutiveFailures = (h.consecutiveFailures || 0) + 1;
+      next.lastErrorAt = Date.now();
+      if (patch.lastErrorKind === 'auth') next.authState = patch.authState || 'expired';
+    }
+    if (patch.lastSuccessAt) { next.consecutiveFailures = 0; next.authState = 'ok'; }
+    S().setSyncRow(healthKey(p, c), next);
+    return next;
+  }
+  function classifyError(e) {
+    if (e && e.code) return e.code;
+    const msg = String(e && (e.message || e));
+    if (/fetch|network|ECONN|internet/i.test(msg)) return 'offline';
+    return 'unknown';
+  }
+  function backoffSeconds(e, consecutiveFailures) {
+    if (e && e.code === 'rate' && e.retryAfterSec) return Math.min(3600, e.retryAfterSec);
+    const base = Math.min(1800, 30 * Math.pow(2, Math.max(0, consecutiveFailures - 1)));   // 30s → 30min cap
+    return base;
+  }
+
+  /* ---- §19 single-owner sync across tabs ---- */
+  const syncLease = { owners: new Map(), tabId: (globalThis.Store && globalThis.Store.persistenceStatus ? globalThis.Store.persistenceStatus().tabId : 'tab-' + Math.random().toString(36).slice(2, 10)) };
+  let syncBc = null;
+  function initSyncLease() {
+    try { syncBc = new BroadcastChannel('solstice-sync'); } catch (e) { syncBc = null; }
+    if (!syncBc) return;
+    syncBc.addEventListener('message', e => {
+      const m = e && e.data;
+      if (!m || m.type !== 'sync-lease') return;
+      if (m.kind === 'claim' && m.owner !== syncLease.tabId) syncLease.owners.set(m.owner, Date.now());
+      if (m.kind === 'heartbeat' && m.owner !== syncLease.tabId) syncLease.owners.set(m.owner, Date.now());
+      if (m.kind === 'release') syncLease.owners.delete(m.owner);
+    });
+    setInterval(() => {
+      const now = Date.now();
+      for (const [owner, ts] of [...syncLease.owners.entries()]) {
+        if (now - ts > 30000) syncLease.owners.delete(owner);
+      }
+    }, 10000);
+  }
+  function isSyncLeader() {
+    const mine = syncLease.tabId;
+    for (const owner of syncLease.owners.keys()) if (owner < mine) return false;
+    return true;
+  }
+  async function claimSyncLease(provider, fn) {
+    if (typeof navigator !== 'undefined' && navigator.locks && navigator.locks.request) {
+      return await new Promise(res => {
+        navigator.locks.request('solstice-sync-' + provider, { ifAvailable: true }, lock => {
+          if (!lock) { res(false); return; }
+          return fn().then(() => res(true)).catch(err => { console.error('sync lease run', err); res(true); });
+        }).catch(() => res(false));
+      });
+    }
+    if (!isSyncLeader()) return false;                     // another tab owns provider sync
+    try { await fn(); return true; }
+    catch (e) { console.error('sync lease run', e); return true; }
   }
 
   /* ---------- offline mutation queue (§19) ---------- */
@@ -404,12 +577,31 @@ const Sync = (() => {
   }
 
   function createLocalFromRemote(p, c, remoteRow) {
+    /* §2 full-resync dedupe: a mapping for this remote id may already exist
+       (reset cursor, changed horizon) — adopt the EXISTING local event. */
+    const existing = mapOf(p, c, remoteRow.remoteEventId);
+    if (existing && existing.localId && S().findEvent(existing.localId)) {
+      const localEv = S().findEvent(existing.localId);
+      const patch = applyRemoteToLocal(remoteRow);
+      if (remoteRow.recur !== undefined) patch.recur = remoteRow.recur;
+      if (remoteRow.exdates) patch.exdates = remoteRow.exdates;
+      if (localSignature(localEv) === existing.localSig) S().updateEvent(localEv.id, patch);
+      existing.remoteVersion = remoteRow.remoteVersion;
+      existing.lastSyncedVersion = remoteRow.remoteVersion;
+      existing.lastSyncedAt = Date.now();
+      existing.syncStatus = 'synced';
+      setMap(p, c, remoteRow.remoteEventId, existing);
+      return localEv;
+    }
     const patch = applyRemoteToLocal(remoteRow);
+    if (remoteRow.recur) patch.recur = remoteRow.recur;
+    if (remoteRow.exdates && remoteRow.exdates.length) patch.exdates = remoteRow.exdates;
     const ev = S().addEvent(patch);
     setMap(p, c, remoteRow.remoteEventId, {
       localId: ev.id, remoteVersion: remoteRow.remoteVersion,
       lastSyncedVersion: remoteRow.remoteVersion,
-      localSig: localSignature(ev),
+      localSig: localSignature(S().findEvent(ev.id)),
+      providerOwned: remoteRow.providerOwned || false,
       ownership: 'remote', syncStatus: 'synced', lastSyncedAt: Date.now()
     });
     return ev;
@@ -429,42 +621,80 @@ const Sync = (() => {
 
     /* 1. flush the offline queue first — local mutations reach the provider
           before we pull, so our own edits don't echo back as conflicts */
-    report.queued = await flushQueue(provider, t);
-    report.pushed += report.queued;
+    try {
+      report.queued = await flushQueue(provider, t);
+      report.pushed += report.queued;
+    } catch (e) {
+      const cls = classifyError(e);
+      const h = noteHealth(provider, remoteCalendarId, { lastErrorKind: cls });
+      report.backoffSec = backoffSeconds(e, h.consecutiveFailures);
+      report.error = cls;
+      return report;                                       // queue preserved; pull skipped this round
+    }
 
-    /* 2. pull incremental changes */
+    /* 2. pull incremental changes. The cursor persists ONLY after the whole
+          round succeeds — the adapters throw on any page failure. */
     let cursor = S().getSyncRow(`cursor:${provider}:${remoteCalendarId}`) || null;
+    /* §4: a horizon change invalidates every cursor → safe full resync */
+    if (cursor && cursor.hz && cursor.hz !== horizonWindow().fingerprint) cursor = null;
     let res;
     try {
       res = await adapter.pull(t, remoteCalendarId, cursor);
+      noteHealth(provider, remoteCalendarId, { lastSuccessAt: Date.now() });
     } catch (e) {
-      // network down → enqueue nothing, keep queue, report offline
-      if (/fetch|network/i.test(String(e))) return { ...report, offline: true };
-      throw e;
+      const cls = classifyError(e);
+      const h = noteHealth(provider, remoteCalendarId, { lastErrorKind: cls, authState: e && e.authState });
+      report.backoffSec = backoffSeconds(e, h.consecutiveFailures);
+      report.error = cls;
+      return report;                                       // previous cursor retained
     }
-    if (res.reset) cursor = null;                 // token expired → full resync below
+    if (res.reset) {
+      /* §2: sync token / delta link expired → discard the invalid cursor and
+         perform the clean full resynchronization NOW. Mappings make this a
+         no-duplicate operation; unresolved local changes stay queued. */
+      cursor = null;
+      res = await adapter.pull(t, remoteCalendarId, null);
+      if (res.reset) res = { events: [], deleted: [], cursor: null };   // provider keeps resetting — give up this round
+    }
 
+    /* 3. apply pulled rows: masters, standalone events and §9 exceptions */
     for (const remoteRow of (res.events || [])) {
       const r = adapter.remoteIdOf(remoteRow);
       const version = adapter.versionOf(remoteRow);
+      const cls = classifyRemote(provider, remoteRow);
+
+      /* §9 exceptions attach to the MASTER's local event */
+      if (cls.kind === 'exception') {
+        const masterMap = mapOf(provider, remoteCalendarId, remoteRow.recurringEventId);
+        const out = applySeriesException({ ...remoteRow, status: remoteRow.status }, masterMap);
+        if (out.applied) report.pulled++;
+        const m = masterMap;
+        if (m) { m.remoteVersion = version; m.lastSyncedVersion = version; m.lastSyncedAt = Date.now(); m.syncStatus = 'synced'; setMap(provider, remoteCalendarId, remoteRow.recurringEventId, m); }
+        continue;
+      }
+
       const m = mapOf(provider, remoteCalendarId, r);
+      const localEv = m && m.localId ? S().findEvent(m.localId) : null;
+      const localChanged = localEv && localSignature(localEv) !== m.localSig;
+
       if (!m || m.syncStatus === 'detached') {
-        createLocalFromRemote(provider, remoteCalendarId, { ...remoteRow, remoteEventId: r, remoteVersion: version });
+        createLocalFromRemote(provider, remoteCalendarId, { ...remoteRow, remoteEventId: r, remoteVersion: version, recur: cls.recur, exdates: cls.exdates, kind: cls.kind });
         report.pulled++;
         continue;
       }
-      const remoteChanged = version !== m.remoteVersion;
-      const localEv = m.localId ? S().findEvent(m.localId) : null;
-      const localChanged = localEv && localSignature(localEv) !== m.localSig;
+      const remoteChanged = version !== m.remoteVersion || (cursor == null && res.reset);
       if (remoteChanged) {
         if (localChanged) {
           recordConflict(provider, remoteCalendarId, r, localEv, { ...remoteRow, remoteVersion: version });
           report.conflicts++;
         } else if (localEv) {
-          // remote-only edit → adopt it (never overwrite a newer local edit silently)
-          S().updateEvent(localEv.id, applyRemoteToLocal(remoteRow));
+          const patch = applyRemoteToLocal(remoteRow);
+          if (cls.recur !== undefined) patch.recur = cls.recur;          // master: adopt series rules
+          if (cls.exdates) patch.exdates = cls.exdates;
+          if (cls.providerOwned) { m.providerOwned = true; m.rawRecurrence = remoteRow.recurrence || null; }
+          S().updateEvent(localEv.id, patch);
           m.remoteVersion = version; m.lastSyncedVersion = version; m.lastSyncedAt = Date.now();
-          m.localSig = localSignature(S().findEvent(m.localId));
+          m.localSig = localSignature(S().findEvent(localEv.id));
           m.syncStatus = 'synced';
           setMap(provider, remoteCalendarId, r, m);
           report.pulled++;
@@ -487,7 +717,9 @@ const Sync = (() => {
       }
     }
 
-    if (res.cursor) S().setSyncRow(`cursor:${provider}:${remoteCalendarId}`, res.cursor);
+    /* §4: cursor carries the horizon fingerprint so a horizon change forces resync */
+    if (res.cursor) S().setSyncRow(`cursor:${provider}:${remoteCalendarId}`, { ...res.cursor, hz: horizonWindow().fingerprint });
+    else if (res.reset) S().delSyncRow(`cursor:${provider}:${remoteCalendarId}`);
     return report;
   }
 
@@ -587,12 +819,42 @@ const Sync = (() => {
     return 0;
   }
 
+  initSyncLease();                       // §19: single-owner lease bus
+  /* §21: human-readable conflict diff — never raw JSON */
+  function formatConflict(c) {
+    const U = globalThis.U, D = globalThis.SyncDates;
+    const localTime = c.local ? (c.local.start == null
+      ? 'all day ' + c.local.date + (c.local.enddate && c.local.enddate > c.local.date ? ' – ' + c.local.enddate : '')
+      : U.fmtDayShort(c.local.date) + ' ' + U.fmtTimeShort(c.local.start) + '–' + U.fmtTimeShort(c.local.end)) : null;
+    const remoteTime = c.remote ? (() => {
+      const rs = c.remote.start || {}, re = c.remote.end || {};
+      if (rs.date) return 'all day ' + rs.date + (re.date && re.date !== rs.date ? ' – ' + D.exclusiveEndToInclusive(re.date) : '');
+      const f = D.timedToLocalFields(rs.dateTime, re.dateTime || rs.dateTime, rs.timeZone);
+      return f ? U.fmtDayShort(f.date) + ' ' + U.fmtTimeShort(f.start) + '–' + U.fmtTimeShort(f.end) : '(unreadable time)';
+    })() : null;
+    const lines = [];
+    lines.push('Time');
+    lines.push('  Local:  ' + (localTime || '(deleted here)'));
+    lines.push('  ' + (PROVIDER_LABELS[c.provider] || c.provider) + ': ' + (remoteTime || '(deleted remotely)'));
+    lines.push('Title' + (c.local && c.remote && c.local.title !== c.remote.title ? '' : ' (unchanged)'));
+    lines.push('  Local:  ' + ((c.local && c.local.title) || '(none)'));
+    lines.push('  ' + (PROVIDER_LABELS[c.provider] || c.provider) + ': ' + ((c.remote && c.remote.title) || '(none)'));
+    return lines.join('\n');
+  }
+  const PROVIDER_LABELS = { google: 'Google', microsoft: 'Outlook' };
+
+  initSyncLease();                       // §19: single-owner lease bus
+  function horizon() { return horizonWindow(); }
+
   return {
+    horizon,
     getStatus, connect, disconnect, setCalendarSelected,
     syncCalendar, pushLocalChange, flushQueue, queueDepth,
-    listConflicts, resolveConflict,
+    listConflicts, resolveConflict, syncNow: syncCalendar, formatConflict,
+    claimSyncLease, isSyncLeader,
+    healthFor: (p, c) => S().getSyncRow('health:' + p + ':' + c) || null,
     /* test/advanced surface */
-    _internal: { enqueue, mapOf, setMap, connKey, mapKey, localKey, cflKey, applyRemoteToLocal, createLocalFromRemote, pushOne }
+    _internal: { enqueue, mapOf, setMap, connKey, mapKey, localKey, cflKey, applyRemoteToLocal, createLocalFromRemote, pushOne, classifyError, noteHealth, backoffSeconds, classifyRemote, applySeriesException, horizonWindow, initSyncLease, isSyncLeader: isSyncLeader }
   };
 })();
 

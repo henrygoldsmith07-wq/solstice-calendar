@@ -54,9 +54,9 @@ const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); 
     const daysAgo = n => U.addDays(today, -n);
     // 12 past warning days: 6 materialized (miss/reschedule within 7d), 6 did not
     for (let i = 1; i <= 12; i++) {
-      Store.setSyncRow("warnlog:" + daysAgo(i) + ":collide", { date: daysAgo(i), kind: "collide", at: Date.now() });
+      Store.setSyncRow("warnlog:" + daysAgo(i) + ":collide", { date: daysAgo(i), kind: "collide", taskIds: ["wtask" + i], at: Date.now() });
       if (i <= 6) {
-        Store.outcomes().push({ id: "wout" + i, taskId: "t" + i, title: "W" + i, project: "",
+        Store.outcomes().push({ id: "wout" + i, taskId: "wtask" + i, title: "W" + i, project: "",
           plannedMin: 60, placedMin: 60, actualMin: 70, reschedules: 1, deadlineMet: false,
           completedAt: new Date(daysAgo(i - (i - 1) >= 0 ? 0 : 0) + "T12:00:00").getTime() + i * 3600e3,
           completed: true });

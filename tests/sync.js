@@ -13,7 +13,7 @@ globalThis.localStorage = {
 const path = require('path');
 const ROOT = __dirname + '/..';
 for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
-  'idb.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'sync.js']) require(ROOT + '/js/' + f);
+  'idb.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'sync-dates.js', 'sync-recurrence.js', 'sync.js']) require(ROOT + '/js/' + f);
 const U = globalThis.U, IDB = globalThis.IDB, Store = globalThis.Store, Sync = globalThis.Sync;
 U.nowMin = () => 8 * 60;
 

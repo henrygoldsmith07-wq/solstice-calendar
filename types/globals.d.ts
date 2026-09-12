@@ -24,6 +24,11 @@ declare const Today: any;
 declare const Monitor: any;
 declare const Planning: any;
 
+declare const SyncDates: any;
+declare const SyncRecurrence: any;
+declare const Sync: any;
+declare const Routines: any;
+declare const Calibration: any;
 // Browser/platform globals used by the persistence layer.
 declare const BroadcastChannel: any;
 declare const indexedDB: any;

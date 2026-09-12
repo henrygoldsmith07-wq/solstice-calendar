@@ -1204,19 +1204,49 @@ const UI = (() => {
         box.append(U.el('div', { class: 'set-label' },
           PROVIDER_LABEL[st.provider] || st.provider,
           st.connected ? U.el('span', { class: 'persist-pill', 'data-state': 'saved', style: 'margin-left:8px' }, 'connected') : null));
-        if (!st.connected) {
-          const tok = U.el('input', { type: 'password', placeholder: 'Paste an OAuth access token (scopes: calendar)', autocomplete: 'off', style: 'width:100%' });
-          const btn = U.el('button', { class: 'btn primary' }, 'Connect');
-          btn.addEventListener('click', async () => {
-            if (!tok.value.trim()) { toast('Paste an access token first'); return; }
+        /* §16 health line */
+        const health = st.health && Object.values(st.health)[0];
+        let statusLine;
+        if (health && health.lastErrorKind && health.consecutiveFailures >= 3) {
+          statusLine = U.el('div', { class: 'set-sub' }, 'Needs attention · ' + health.lastErrorKind + ' — ' +
+            (health.lastErrorKind === 'auth' ? 'authentication expired' : 'last error ' + (health.lastErrorKind)));
+        } else if (health && health.lastSuccessAt) {
+          const mins = Math.max(0, Math.round((Date.now() - health.lastSuccessAt) / 60000));
+          statusLine = U.el('div', { class: 'set-sub' }, 'Up to date · synced ' + (mins === 0 ? 'just now' : mins + ' min ago'));
+        } else {
+          statusLine = U.el('div', { class: 'set-sub' }, 'Never synced yet');
+        }
+        box.append(statusLine);
+
+        if (!st.connected || (health && health.authState === 'expired')) {
+          const reauth = health && health.authState === 'expired';
+          const cid = U.el('input', { type: 'text', placeholder: st.provider + ' OAuth client id (stored locally)',
+            autocomplete: 'off', value: (OAuth.clientIds()[st.provider] || ''), style: 'width:100%' });
+          const obtn = U.el('button', { class: 'btn primary' }, reauth ? 'Reconnect' : 'Connect with ' + (PROVIDER_LABEL[st.provider] || st.provider));
+          obtn.addEventListener('click', async () => {
+            if (cid.value.trim()) OAuth.setClientIds({ ...OAuth.clientIds(), [st.provider]: cid.value.trim() });
             try {
-              await Sync.connect(st.provider, { transport: bearer(tok.value.trim()), accountLabel: 'token account' });
+              await OAuth.connect(st.provider);
+              await Sync.connect(st.provider, { transport: OAuth.transport(st.provider), accountLabel: 'oauth' });
               toast(PROVIDER_LABEL[st.provider] + ' connected');
               render();
             } catch (e) { toast('Connect failed: ' + (e && e.message || e)); }
           });
-          const row2 = U.el('div', { style: 'display:flex;gap:8px' }, tok, btn);
+          const row2 = U.el('div', { style: 'display:flex;gap:8px;flex-direction:column' }, cid, obtn);
           box.append(row2);
+          if (!reauth) {
+            const tok = U.el('input', { type: 'password', placeholder: 'Dev fallback: paste an OAuth access token', autocomplete: 'off', style: 'width:100%' });
+            const btn = U.el('button', { class: 'btn' }, 'Connect with token (dev)');
+            btn.addEventListener('click', async () => {
+              if (!tok.value.trim()) { toast('Paste an access token first'); return; }
+              try {
+                await Sync.connect(st.provider, { transport: bearer(tok.value.trim()), accountLabel: 'token account' });
+                toast(PROVIDER_LABEL[st.provider] + ' connected');
+                render();
+              } catch (e) { toast('Connect failed: ' + (e && e.message || e)); }
+            });
+            box.append(U.el('div', { style: 'display:flex;gap:8px' }, tok, btn));
+          }
         } else {
           const calBox = U.el('div', { style: 'display:flex;flex-direction:column;gap:4px' });
           for (const [calId, info] of Object.entries(st.calendars)) {
@@ -1242,7 +1272,7 @@ const UI = (() => {
               title: 'Disconnect ' + (PROVIDER_LABEL[st.provider] || st.provider),
               body: 'Local events stay. Sync mappings are detached; you can reconnect later.',
               confirmLabel: 'Disconnect', danger: false,
-              onConfirm: () => { Sync.disconnect(st.provider); render(); }
+              onConfirm: () => { Sync.disconnect(st.provider); OAuth.clear(st.provider); render(); }
             });
           });
           btnRow.append(syncNow, disc);
@@ -1253,8 +1283,9 @@ const UI = (() => {
         if (conflicts.length) {
           box.append(U.el('div', { class: 'set-sub' }, `${conflicts.length} conflict(s) need a decision:`));
           for (const c of conflicts) {
-            const cRow = U.el('div', { style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12.5px' },
-              U.el('span', null, `“${(c.local && c.local.title) || (c.remote && c.remote.title) || '(deleted)'}”`));
+            const cBox = U.el('div', { style: 'display:flex;gap:6px;align-items:flex-start;flex-wrap:wrap;font-size:12.5px;flex-direction:column' });
+            cBox.append(U.el('pre', { class: 'tf-summary', style: 'margin:0;font-size:11.5px;white-space:pre-wrap' }, Sync.formatConflict(c)));
+            const cRow = U.el('div', { style: 'display:flex;gap:6px' });
             const mk = (label, choice) => {
               const b = U.el('button', { class: 'btn' }, label);
               b.addEventListener('click', async () => {
@@ -1264,7 +1295,8 @@ const UI = (() => {
               return b;
             };
             cRow.append(mk('Keep local', 'local'), mk('Keep remote', 'remote'), mk('Review later', 'review'));
-            box.append(cRow);
+            cBox.append(cRow);
+            box.append(cBox);
           }
         }
         listEl.append(box);
@@ -1412,8 +1444,20 @@ const UI = (() => {
       if (rep.planStability) rows.push(['Plan stability', `${rep.planStability.meanReschedulesPerTask} reschedules/task — ${rep.planStability.note}`]);
       for (const [k, v] of rows) listEl.append(U.el('div', { class: 'set-row' }, U.el('div', { class: 'set-label' }, k), U.el('div', { class: 'set-sub' }, v)));
       for (const k of ['warningPrecision', 'falseWarningRate', 'repairAcceptance', 'repairSuccess', 'unusedSafetyBuffer']) {
+        const v = rep[k];
+        const text = typeof v === 'object' && v ? (v.rate + ' (' + (v.materialized != null ? v.materialized + '/' + v.total : '') + ') — ' + (v.note || '') + '') : v;
         listEl.append(U.el('div', { class: 'set-row' }, U.el('div', { class: 'set-label' }, k.replace(/([A-Z])/g, ' $1').replace(/^./, c => c.toUpperCase())),
-          U.el('div', { class: 'set-sub' }, rep[k])));
+          U.el('div', { class: 'set-sub' }, String(text))));
+      }
+      listEl.append(U.el('div', { class: 'set-row' }, U.el('div', { class: 'set-label' }, 'Samples'),
+        U.el('div', { class: 'set-sub' }, rep.samples.outcomes + ' completed outcomes · ' + rep.samples.predictions + ' predictions' +
+          (rep.sufficientData ? '' : ' (below the ' + rep.minSamplesRequired + ' minimum)'))));
+      if (Array.isArray(rep.robustnessBands)) {
+        const rows2 = rep.robustnessBands.filter(b => b.realizedOutcomes);
+        listEl.append(U.el('div', { class: 'set-row' }, U.el('div', { class: 'set-label' }, 'Robustness bands'),
+          U.el('div', { class: 'set-sub' }, rows2.length
+            ? rows2.map(b => b.lo + '–' + b.hi + '%: ' + b.realizedSuccess + ' (' + b.realizedOutcomes + ' outcomes)').join(' · ') + ' — ' + rep.robustnessNote
+            : 'No realized outcomes per band yet')));
       }
     }
     const content = U.el('div', null,

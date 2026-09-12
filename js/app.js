@@ -203,7 +203,10 @@ const App = (() => {
       /* §26: log the day's warning (once per day+kind) so warning precision
          and the false-warning rate become measurable instead of unavailable */
       if (top && globalThis.Calibration && Calibration.recordWarning) {
-        Calibration.recordWarning(top.kind, top.deadline || null);
+        Calibration.recordWarning(top.kind, top.deadline || null, top.taskIds || [],
+          { remainingDemand: top.needMin != null ? top.needMin : (top.deficitMin != null ? top.deficitMin : null),
+            availableCapacity: top.reliableMin != null ? top.reliableMin : null,
+            reason: top.kind === 'remaining-work' ? 'more work than reliable capacity before the deadline' : '' });
       }
     } catch (e) { /* the watch must never break the app */ }
   }
@@ -260,6 +263,9 @@ const App = (() => {
   /* ---------------- boot ---------------- */
 
   async function boot() {
+    // §12/§13: OAuth popups land back on the app origin — hand the result to
+    // the opener and stop loading this page's calendar machinery
+    try { if (globalThis.OAuth && OAuth.handleRedirectIfPresent()) return; } catch (e) { /* non-fatal */ }
     await Store.ready;          // hydrate from IndexedDB (or LS fallback)
     applyTheme();
     U.set24(Store.settings().time24);
@@ -409,9 +415,7 @@ const App = (() => {
     const content = U.el('div', { class: 'conflict-dlg' },
       U.el('h3', null, 'Conflict detected'),
       U.el('p', null, `This event changed both here and on ${c.provider === 'google' ? 'Google' : 'the provider'}:`),
-      U.el('pre', { class: 'tf-summary' },
-        'Local:  ' + (c.local ? `${c.local.title}` : '(deleted here)') + '\n' +
-        'Remote: ' + (c.remote ? `${c.remote.title}` : '(deleted remotely)')),
+      U.el('pre', { class: 'tf-summary' }, Sync.formatConflict(c)),
       U.el('p', { class: 'muted' }, 'Solstice will not overwrite either side without your choice.'));
     const row = U.el('div', { class: 'btn-row' });
     content.setAttribute('role', 'dialog');

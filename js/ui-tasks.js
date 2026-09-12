@@ -154,6 +154,17 @@ const TaskUI = (() => {
   }
 
   function openProposalModal(titleIn, changes, extraNotes = []) {
+    /* §25 repair outcome instrumentation: record the proposal, then mark it
+       accepted on apply / rejected on close-without-apply */
+    let proposalId = null;
+    try {
+      if (globalThis.Calibration && Calibration.recordProposal) {
+        proposalId = Calibration.recordProposal({
+          trigger: titleIn, changes,
+          taskIds: [...new Set(changes.filter(c => c.taskId).map(c => c.taskId))]
+        });
+      }
+    } catch (e) { /* instrumentation must never break the modal */ }
     const actionable = changes.filter(c => c.kind !== 'note');
     const noteRows = [
       ...extraNotes.map(t2 => ({ icon: 'i', text: t2 })),
@@ -206,7 +217,16 @@ const TaskUI = (() => {
     applyBtn.addEventListener('click', () => {
       const chosen = state.filter(s => s.on).map(s => s.c);
       m.close();
-      if (!chosen.length) return;
+      if (!chosen.length) {
+        try { if (proposalId && globalThis.Calibration) Calibration.recordProposal({ proposalId, accepted: false }); } catch (e) { /* noop */ }
+        return;
+      }
+      try {
+        if (proposalId && globalThis.Calibration) {
+          Calibration.recordProposal({ proposalId, accepted: true, appliedAt: Date.now(),
+            appliedChanges: chosen.length, taskIds: [...new Set(chosen.filter(c => c.taskId).map(c => c.taskId))] });
+        }
+      } catch (e) { /* noop */ }
       Store.applyChanges(chosen);
       UI.toast(`Applied ${chosen.length} change${chosen.length > 1 ? 's' : ''}`, {
         label: 'Undo', onClick: () => Store.undo()
