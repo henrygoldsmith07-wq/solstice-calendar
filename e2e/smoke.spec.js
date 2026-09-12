@@ -101,3 +101,20 @@ test('deployed smoke: version served, SW registers, reload preserves, offline sh
   const fatal = errors.filter(t => !/favicon|net::|Failed to load resource|ERR_|404/i.test(t));
   expect(fatal, 'fatal errors: ' + JSON.stringify(fatal)).toEqual([]);
 });
+
+test('§31 deployed OAuth surface: callback route boots, connect flows initiated from UI', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e && e.message || e)));
+  // OAuth callback route: app must boot normally even with code+state present
+  await page.goto('/?code=abc&state=xyz');
+  await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await expect(page.locator('#app')).toBeVisible();
+
+  // sync manager exposes Connect buttons for both providers (GIS/PKCE flows)
+  await page.locator('#btn-settings').click();
+  await page.locator('.modal .set-row', { hasText: 'Calendar sync' }).locator('button').first().click();
+  await expect(page.locator('.modal .modal-body')).toContainText('Connect with Google Calendar');
+  await expect(page.locator('.modal .modal-body')).toContainText('Connect with Outlook / Microsoft 365');
+  const fatal = errors.filter(t => !/favicon|net::|Failed to load resource|ERR_|404/i.test(t));
+  expect(fatal, 'fatal errors: ' + JSON.stringify(fatal)).toEqual([]);
+});

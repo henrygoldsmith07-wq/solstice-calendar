@@ -76,17 +76,32 @@ const GoogleAdapter = {
   provider: 'google',
   api: 'https://www.googleapis.com/calendar/v3',
 
+  /* §6: the CalendarList is paginated — follow nextPageToken until the list
+     is complete instead of assuming one response holds every calendar. */
   async listCalendars(t) {
-    const r = await t.fetch(`${this.api}/users/me/calendarList?minAccessRole=writer`);
-    if (!r.ok) throw httpError('google listCalendars', r);
-    const j = await safeJson(r);
-    return (j.items || []).map(c => ({
-      remoteCalendarId: c.id,
-      name: c.summary || c.id,
-      color: c.backgroundColor || undefined,
-      primary: !!c.primary,
-      selected: c.selected !== false
-    }));
+    const out = [], seen = new Set();
+    let pageToken;
+    for (;;) {
+      const q = new URLSearchParams({ minAccessRole: 'writer', maxResults: '250' });
+      if (pageToken) q.set('pageToken', pageToken);
+      const r = await t.fetch(`${this.api}/users/me/calendarList?` + q);
+      if (!r.ok) throw httpError('google listCalendars', r);
+      const j = await safeJson(r);
+      for (const c of (j.items || [])) {
+        if (!c || !c.id || seen.has(c.id)) continue;      // duplicate-safe merge across pages
+        seen.add(c.id);
+        out.push({
+          remoteCalendarId: c.id,
+          name: c.summary || c.id,
+          color: c.backgroundColor || undefined,
+          primary: !!c.primary,
+          selected: c.selected !== false
+        });
+      }
+      if (j.nextPageToken) { pageToken = j.nextPageToken; continue; }
+      break;
+    }
+    return out;
   },
 
   /* §1: paginated incremental pull. Every page is fetched before the new
@@ -204,10 +219,13 @@ const MicrosoftAdapter = {
     if (!url) {
       const base = remoteCalendarId === 'primary' ? `${this.api}/calendarView/delta`
         : `${this.api}/calendars/${encodeURIComponent(remoteCalendarId)}/calendarView/delta`;
+      /* §1: the documented initial delta request shape is
+         calendarView/delta + startDateTime + endDateTime. Delta endpoints
+         do not accept $select/$top the way list endpoints do — sending
+         unsupported query parameters risks 400s and contract drift, so the
+         adapter sends ONLY the documented window parameters. */
       url = base + '?startDateTime=' + rfc3339Utc(Sync.horizon().past) +
-        '&endDateTime=' + rfc3339Utc(Sync.horizon().future) +
-        '&$select=id,changeKey,subject,bodyPreview,location,start,end,recurrence,seriesMasterId,isCancelled,originalStart' +
-        '&$top=100';
+        '&endDateTime=' + rfc3339Utc(Sync.horizon().future);
     }
     for (;;) {
       const r = await t.fetch(url.startsWith('http') ? url : 'https://graph.microsoft.com/v1.0' + url);
@@ -238,6 +256,7 @@ const MicrosoftAdapter = {
       recurrence: it.recurrence ? [it.recurrence] : null,   // Graph pattern object, kept verbatim
       recurringEventId: it.seriesMasterId || null,
       originalStart: it.originalStart || null,
+      isAllDay: !!it.isAllDay,                              // §3: carried through explicitly
       start: it.start || {},
       end: it.end || {},
       status: it.isCancelled ? 'cancelled' : 'confirmed'
@@ -248,9 +267,11 @@ const MicrosoftAdapter = {
     const remote = { subject: ev.title || '', location: { displayName: ev.location || '' } };
     if (ev.start == null) {
       // §5: exclusive end on export; Graph all-day instants are UTC-normalized
+      // §4: genuine Graph all-day marker; midnight boundaries UTC-normalized;
+      // provider end stays EXCLUSIVE while Solstice enddate stays INCLUSIVE
+      remote.isAllDay = true;
       remote.start = { dateTime: ev.date + 'T00:00:00.000', timeZone: 'UTC' };
       remote.end = { dateTime: SyncDates.inclusiveEndToExclusive(ev.enddate || ev.date) + 'T00:00:00.000', timeZone: 'UTC' };
-      remote.isAllDay = true;
     } else {
       const tz = ev.tz || 'UTC';
       remote.start = { dateTime: SyncDates.toRfc3339(ev.date, ev.start, tz).slice(0, 19), timeZone: tz };
@@ -394,6 +415,16 @@ const Sync = (() => {
     const patch = { title: remoteRow.title, notes: remoteRow.notes, location: remoteRow.location };
     const st = remoteRow.start || {}, en = remoteRow.end || {};
     const D = globalThis.SyncDates;
+    /* §3: a Graph all-day event becomes a GENUINE Solstice all-day event —
+       never a midnight timed event. Graph all-day rows carry isAllDay with
+       UTC-midnight {dateTime,timeZone:UTC} boundaries; derive the dates. */
+    if (remoteRow.isAllDay && st.dateTime) {
+      patch.date = String(st.dateTime).slice(0, 10);
+      patch.start = null; patch.end = null;
+      patch.enddate = D.exclusiveEndToInclusive(String(en.dateTime || st.dateTime).slice(0, 10));
+      patch.tz = undefined;
+      return patch;
+    }
     if (st.date) {                                          // §5 all-day: exclusive end → inclusive enddate
       patch.date = st.date; patch.start = null; patch.end = null;
       patch.enddate = D.exclusiveEndToInclusive(en.date || st.date);
@@ -485,12 +516,13 @@ const Sync = (() => {
       if (m.kind === 'heartbeat' && m.owner !== syncLease.tabId) syncLease.owners.set(m.owner, Date.now());
       if (m.kind === 'release') syncLease.owners.delete(m.owner);
     });
-    setInterval(() => {
+    const leaseIv = setInterval(() => {
       const now = Date.now();
       for (const [owner, ts] of [...syncLease.owners.entries()]) {
         if (now - ts > 30000) syncLease.owners.delete(owner);
       }
     }, 10000);
+    if (leaseIv.unref) leaseIv.unref();
   }
   function isSyncLeader() {
     const mine = syncLease.tabId;
@@ -844,10 +876,38 @@ const Sync = (() => {
   const PROVIDER_LABELS = { google: 'Google', microsoft: 'Outlook' };
 
   initSyncLease();                       // §19: single-owner lease bus
+  /* §26: external-calendar freshness — the scheduler's availability input is
+     only as trustworthy as the last successful sync. Conservative states:
+     current (<2h) / delayed (<24h) / stale (>=24h) / disconnected. */
+  function freshness(provider, remoteCalendarId) {
+    const conn = S().getSyncRow(connKey(provider));
+    if (!conn || !conn.connected) return { provider, state: 'disconnected' };
+    const h = S().getSyncRow('health:' + provider + ':' + remoteCalendarId);
+    if (!h || !h.lastSuccessAt) return { provider, state: 'stale', detail: 'never synced' };
+    if (h.authState && h.authState !== 'ok') return { provider, state: 'stale', detail: 'authentication ' + h.authState };
+    const age = Date.now() - h.lastSuccessAt;
+    if (age < 2 * 3600000) return { provider, state: 'current', lastSuccessAt: h.lastSuccessAt };
+    if (age < 24 * 3600000) return { provider, state: 'delayed', lastSuccessAt: h.lastSuccessAt };
+    return { provider, state: 'stale', lastSuccessAt: h.lastSuccessAt };
+  }
+
+  function worstFreshness() {
+    let worst = null;
+    for (const st of getStatus()) {
+      if (!st.connected) continue;
+      for (const calId of Object.keys(st.calendars)) {
+        if (st.calendars[calId].selected === false) continue;
+        const f = freshness(st.provider, calId);
+        if (!worst || f.state === 'stale' || (f.state === 'delayed' && worst.state !== 'stale')) worst = f;
+      }
+    }
+    return worst;
+  }
+
   function horizon() { return horizonWindow(); }
 
   return {
-    horizon,
+    horizon, freshness, worstFreshness,
     getStatus, connect, disconnect, setCalendarSelected,
     syncCalendar, pushLocalChange, flushQueue, queueDepth,
     listConflicts, resolveConflict, syncNow: syncCalendar, formatConflict,

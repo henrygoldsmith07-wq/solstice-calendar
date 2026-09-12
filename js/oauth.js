@@ -48,8 +48,20 @@ const OAuth = (() => {
       .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     return { verifier, challenge };
   }
+  /* §12: production deployments configure client ids at deploy time
+     (<meta name="solstice-oauth-client-ids" content='{"google":"…"}'>).
+     The localStorage override is a DEVELOPER surface only. */
+  function productionClientIds() {
+    try {
+      const meta = typeof document !== 'undefined' && document.querySelector('meta[name="solstice-oauth-client-ids"]');
+      return meta ? (JSON.parse(meta.content || '{}') || {}) : {};
+    } catch (e) { return {}; }
+  }
   function clientIds() {
-    try { return JSON.parse(localStorage.getItem('solstice.oauth.clientIds') || '{}'); } catch (e) { return {}; }
+    const prod = productionClientIds();
+    let dev = {};
+    try { dev = JSON.parse(localStorage.getItem('solstice.oauth.clientIds') || '{}'); } catch (e) { /* noop */ }
+    return Object.assign({}, prod, dev);
   }
   function setClientIds(ids) {
     try { localStorage.setItem('solstice.oauth.clientIds', JSON.stringify(ids || {})); } catch (e) { /* private mode */ }
@@ -67,8 +79,16 @@ const OAuth = (() => {
       token: rec.token,
       expiresAt: rec.expiresAt || null,
       fetch: async (url, opts) => {
-        const cur = read(provider);
+        let cur = read(provider);
         if (!cur || !cur.token) { const e = /** @type {any} */ (new Error('not connected')); e.code = 'auth'; throw e; }
+        if (cur.expiresAt && Date.now() >= cur.expiresAt) {
+          // §9/§14: expiry is honest — renew via refresh where supported,
+          // otherwise fail as auth so the UI shows Reconnect. Never silently
+          // run against the provider with a dead token.
+          const renewed = await refresh(provider);
+          if (!renewed) { const e = /** @type {any} */ (new Error(provider + ' token expired')); e.code = 'auth'; e.authState = 'expired'; throw e; }
+          cur = read(provider);
+        }
         return globalThis.fetch(url, Object.assign({}, opts, {
           headers: Object.assign({}, (opts && opts.headers) || {}, { Authorization: 'Bearer ' + cur.token })
         }));
@@ -96,12 +116,53 @@ const OAuth = (() => {
     } catch (e) { return false; }
   }
 
-  /* ---- connect: open the provider consent page, await the callback ---- */
+    /* §8: Google's supported browser flow is the Google Identity Services
+     token client. The legacy hand-built response_type=token URL remains ONLY
+     as a fallback for environments where the GIS script cannot load. */
+  function loadGis() {
+    return new Promise(res => {
+      if (globalThis.google && globalThis.google.accounts && globalThis.google.accounts.oauth2) { res(true); return; }
+      if (typeof document === 'undefined') { res(false); return; }
+      const existing = document.querySelector('script[data-solstice-gis]');
+      if (existing) { existing.addEventListener('load', () => res(!!(globalThis.google && globalThis.google.accounts))); return; }
+      const sc = document.createElement('script');
+      sc.src = 'https://accounts.google.com/gsi/client';
+      sc.async = true;
+      sc.dataset.solsticeGis = '1';
+      sc.onload = () => res(!!(globalThis.google && globalThis.google.accounts));
+      sc.onerror = () => res(false);
+      document.head.append(sc);
+    });
+  }
+
+  async function connectGoogleGis(clientId) {
+    const ok2 = await loadGis();
+    if (!ok2) return null;                             // caller falls back
+    return await new Promise((res, rej) => {
+      const tc = globalThis.google.accounts.oauth2.initTokenClient({
+        client_id: clientId,
+        scope: PROVIDERS.google.scopes.join(' '),
+        callback: resp => {
+          if (!resp || !resp.access_token) { rej(new Error('google token client returned no token')); return; }
+          finishSave('google', { token: resp.access_token, expiresInSeconds: +(resp.expires_in || 3600) }, PROVIDERS.google)
+            .then(res).catch(rej);
+        },
+        error_callback: err => rej(new Error('google oauth error: ' + (err && err.type || 'unknown')))
+      });
+      tc.requestAccessToken({ prompt: 'consent' });
+    });
+  }
+
+/* ---- connect: open the provider consent page, await the callback ---- */
   async function connect(provider, opts = {}) {
     const cfg = PROVIDERS[provider];
     if (!cfg) throw new Error('unknown provider: ' + provider);
     const clientId = opts.clientId || clientIds()[provider];
     if (!clientId) throw new Error('missing OAuth client id for ' + provider);
+    if (provider === 'google' && typeof document !== 'undefined') {
+      const gis = await connectGoogleGis(clientId);
+      if (gis) return gis;                             // §8 supported flow succeeded
+    }
     const redirectUri = location.origin + location.pathname;
     const state = rand(16);
     const st = { provider, state, at: Date.now() };
@@ -135,6 +196,17 @@ const OAuth = (() => {
       window.addEventListener('message', onMsg);
       window.open(url, 'solstice-oauth', 'width=480,height=640');
     });
+  }
+
+  /* §13: pure callback validation — exact state match and staleness.
+     Testable without a browser. */
+  function validateCallback(pendingJson, payload) {
+    let pending = null;
+    try { pending = JSON.parse(pendingJson || 'null'); } catch (e) { return { ok: false, error: 'corrupt pending oauth state' }; }
+    if (!pending) return { ok: false, error: 'no pending oauth flow' };
+    if (Date.now() - pending.at > CALLBACK_MS) return { ok: false, error: 'stale oauth callback — ignored' };
+    if (!payload || typeof payload.state !== 'string' || payload.state !== pending.state) return { ok: false, error: 'oauth state mismatch — ignored stale callback' };
+    return { ok: true, pending };
   }
 
   /* token exchange (PKCE providers) + durable record */
@@ -172,7 +244,10 @@ const OAuth = (() => {
       const r = await fetch(cfg.tokenUrl, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
       const j = await r.json();
       if (!r.ok || !j.access_token) return false;
-      write(provider, { ...rec, token: j.access_token, expiresAt: Date.now() + (j.expires_in || 3600) * 1000 });
+      /* §10 rotation: the provider may rotate refresh tokens — the newest one
+         is authoritative; the old is kept only when the response omits one. */
+      const newRefreshToken = j.refresh_token != null ? j.refresh_token : rec.refreshToken;
+      write(provider, { ...rec, token: j.access_token, expiresAt: Date.now() + (j.expires_in || 3600) * 1000, refreshToken: newRefreshToken });
       return true;
     } catch (e) { return false; }
   }
@@ -185,8 +260,8 @@ const OAuth = (() => {
   }
 
   return {
-    PROVIDERS, clientIds, setClientIds, connect, refresh, clear, read, transport, authState,
-    handleRedirectIfPresent
+    PROVIDERS, clientIds, setClientIds, connect, refresh, clear, read, write, transport, authState,
+    handleRedirectIfPresent, validateCallback, loadGis
   };
 })();
 

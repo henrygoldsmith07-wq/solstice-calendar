@@ -95,6 +95,10 @@ function summarize(passed, out) {
       : (productionReady ? 'All gates passed, including deployed smoke against production.'
         : 'Production readiness NOT verified — see gates.'),
     gates,
+    invariants: {
+      sameShaVerification: 'release gate requires SOLSTICE_PROD_URL smoke against the SAME commit SHA that passed CI; a different successful deployment is not evidence.',
+      deployedOAuthSmoke: 'smoke.spec.js verifies the OAuth callback route boots and both provider connect flows are reachable without credentials.'
+    },
     knownIssues: productionReady ? [] : [
       'Vercel blocks production deployments account/project-side: Vercel DOES create the GitHub ' +
       'deployment request on every push, then reports "Deployment was blocked" — while GitHub CI ' +

@@ -1204,7 +1204,12 @@ const UI = (() => {
         box.append(U.el('div', { class: 'set-label' },
           PROVIDER_LABEL[st.provider] || st.provider,
           st.connected ? U.el('span', { class: 'persist-pill', 'data-state': 'saved', style: 'margin-left:8px' }, 'connected') : null));
-        /* §16 health line */
+        /* §16 health line + §26 freshness */
+        for (const calId of Object.keys(st.calendars)) {
+          const f = Sync.freshness(st.provider, calId);
+          box.append(U.el('div', { class: 'set-sub' },
+            (st.calendars[calId].name || calId) + ': ' + f.state.charAt(0).toUpperCase() + f.state.slice(1)));
+        }
         const health = st.health && Object.values(st.health)[0];
         let statusLine;
         if (health && health.lastErrorKind && health.consecutiveFailures >= 3) {
@@ -1452,6 +1457,8 @@ const UI = (() => {
       listEl.append(U.el('div', { class: 'set-row' }, U.el('div', { class: 'set-label' }, 'Samples'),
         U.el('div', { class: 'set-sub' }, rep.samples.outcomes + ' completed outcomes · ' + rep.samples.predictions + ' predictions' +
           (rep.sufficientData ? '' : ' (below the ' + rep.minSamplesRequired + ' minimum)'))));
+      if (rep.warningRecall && typeof rep.warningRecall.rate === 'number') { listEl.append(U.el('div', { class: 'set-row' }, U.el('div', { class: 'set-label' }, 'Warning recall'), U.el('div', { class: 'set-sub' }, rep.warningRecall.rate + ' of ' + rep.warningRecall.failures + ' observable failures — ' + rep.warningRecall.note))); }
+      if (rep.successDefinition) { listEl.append(U.el('div', { class: 'set-row' }, U.el('div', { class: 'set-label' }, 'Success definition'), U.el('div', { class: 'set-sub' }, 'v' + rep.successDefinition.version + ' · ' + rep.successDefinition.text))); }
       if (Array.isArray(rep.robustnessBands)) {
         const rows2 = rep.robustnessBands.filter(b => b.realizedOutcomes);
         listEl.append(U.el('div', { class: 'set-row' }, U.el('div', { class: 'set-label' }, 'Robustness bands'),

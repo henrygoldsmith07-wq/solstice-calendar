@@ -189,6 +189,19 @@ const App = (() => {
      Periodically re-checks forward feasibility; nudges the user once per
      newly-appearing risk (never spamming the same one). */
   let lastRiskKey = null;
+  /* stable hash of the planning state — episode identity (§15) */
+  function planningStateHash(status) {
+    try {
+      const S = globalThis.Store;
+      const blocks = S.tasks().flatMap(t => (t.blocks || []).map(b => t.id + ':' + b.date + ':' + b.start + ':' + (b.done ? 1 : 0))).sort().join('|');
+      const top = status && status.analysis && status.analysis.top;
+      let h = 0;
+      const src = blocks + '::' + JSON.stringify(top);
+      for (let i = 0; i < src.length; i++) { h = (h * 31 + src.charCodeAt(i)) | 0; }
+      return String(h);
+    } catch (e) { return null; }
+  }
+
   function feasibilityWatchTick() {
     try {
       if (!globalThis.Monitor || !globalThis.Store || !Store.monitorStatus) return;
@@ -200,13 +213,16 @@ const App = (() => {
           { label: 'Review', onClick: () => Views.openToday() });
       }
       lastRiskKey = key;
-      /* §26: log the day's warning (once per day+kind) so warning precision
-         and the false-warning rate become measurable instead of unavailable */
+      /* §15/§16: record a warning EPISODE — identity is kind + planning-state
+         hash, so repeated renders dedupe and a changed schedule opens a new
+         episode. Settled episodes feed warning precision. */
       if (top && globalThis.Calibration && Calibration.recordWarning) {
-        Calibration.recordWarning(top.kind, top.deadline || null, top.taskIds || [],
-          { remainingDemand: top.needMin != null ? top.needMin : (top.deficitMin != null ? top.deficitMin : null),
-            availableCapacity: top.reliableMin != null ? top.reliableMin : null,
-            reason: top.kind === 'remaining-work' ? 'more work than reliable capacity before the deadline' : '' });
+        Calibration.recordWarning(top.kind, top.deadline || null, top.taskIds || [], {
+          planningStateHash: planningStateHash(st),
+          remainingDemand: top.needMin != null ? top.needMin : (top.deficitMin != null ? top.deficitMin : null),
+          availableCapacity: top.reliableMin != null ? top.reliableMin : null,
+          reason: top.kind === 'remaining-work' ? 'more work than reliable capacity before the deadline' : ''
+        });
       }
     } catch (e) { /* the watch must never break the app */ }
   }
@@ -459,13 +475,40 @@ const App = (() => {
        (Settings → Calendar sync → Background sync; default hourly, 0 = off).
        Failures are silent — the queue and cursors stay consistent. */
     let lastSyncRun = 0;
+    /* §27: stale availability must not masquerade as fresh — surface a
+       visible, conservative warning (once per day per provider). */
+    let lastStaleWarn = {};
+    setInterval(() => {
+      try {
+        const worst = Sync.worstFreshness();
+        if (worst && worst.state === 'stale') {
+          const key = worst.provider + ':' + U.today();
+          if (!lastStaleWarn[key]) {
+            lastStaleWarn[key] = true;
+            UI.toast('Your ' + (worst.provider === 'google' ? 'Google' : 'Outlook') + ' Calendar has not synced' +
+              (worst.lastSuccessAt ? ' since ' + new Date(worst.lastSuccessAt).toLocaleString(undefined, { month: 'short', day: 'numeric' }) : '') +
+              '. New meetings may be missing.', {
+              label: 'Sync now', onClick: () => {
+                Sync.getStatus().forEach(async st2 => {
+                  if (!st2.connected) return;
+                  for (const calId of Object.keys(st2.calendars)) {
+                    try { await Sync.syncCalendar(st2.provider, calId); } catch (e) { /* retried */ }
+                  }
+                });
+                UI.toast('Syncing… if authentication expired, use Settings → Calendar sync → Reconnect');
+              }
+            });
+          }
+        }
+      } catch (e) { /* warning is best-effort */ }
+    }, 120000);
     setInterval(() => {
       const min = +Store.settings().syncIntervalMin;
       if (!min || !navigator.onLine || document.visibilityState === 'hidden') return;
       if (Date.now() - lastSyncRun < min * 60000) return;
       lastSyncRun = Date.now();
       Sync.getStatus().forEach(async st => {
-        if (!st.connected) return;
+        if (!st.connected || st.authState === 'expired') return;   // §9: no background runs on dead auth
         for (const calId of Object.keys(st.calendars)) {
           try { await Sync.syncCalendar(st.provider, calId); } catch (e) { /* silent */ }
         }

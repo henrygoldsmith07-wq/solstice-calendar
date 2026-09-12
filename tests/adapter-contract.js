@@ -110,7 +110,14 @@ const CAL = 'cal@example.com';
     const res = await MA.pull(t, 'primary', null);
     eq(t.calls.length, 2, 'ms: two pages followed');
     ok(t.calls[0].url.includes('calendarView/delta?startDateTime=') && t.calls[0].url.includes('endDateTime='), 'initial delta uses a bounded calendarView window');
-    ok(t.calls[0].url.includes('$select=') && t.calls[0].url.includes('$top=100'), 'initial delta sends supported params only');
+    /* §1/§2 external contract: calendarView/delta's documented initial shape
+       is startDateTime + endDateTime. Delta endpoints do not accept list-style
+       $select/$top parameters — sending them risks 400s and drift, so the
+       adapter must send ONLY the window. */
+    ok(!t.calls[0].url.includes('$select=') && !t.calls[0].url.includes('$top='),
+      'delta initial request carries NO $select/$top (unsupported on delta)');
+    ok(t.calls[0].url.includes('startDateTime=') && t.calls[0].url.includes('endDateTime='),
+      'delta initial request carries the documented window parameters');
     eq(t.calls[1].url, 'https://graph.microsoft.com/v1.0/me/calendarView/delta?$skiptoken=ABC', 'nextLink followed verbatim (no extra params)');
     eq(res.events.length, 1, 'deleted event removed from events');
     eq(res.deleted, ['m2'], '@removed becomes deletion');
@@ -170,6 +177,81 @@ const CAL = 'cal@example.com';
     ok(h && h.lastSuccessAt && h.consecutiveFailures === 0, 'healthy round recorded (lastSuccessAt, zero failures)');
   }
 
-  console.log(`\n${pass} passed, ${fail} failed`);
+/* ---------- §6 Google CalendarList pagination ---------- */
+{
+  const one = httpScript([{ status: 200, body: { items: [{ id: 'a@x', summary: 'A', selected: true }] } }]);
+  const oneRes = await GA.listCalendars(one);
+  eq(oneRes.length, 1, 'calendarList: single page');
+  const multi = httpScript([
+    { status: 200, body: { items: [{ id: 'a@x', summary: 'A', selected: true }, { id: 'b@x', summary: 'B', selected: false }], nextPageToken: 'P2' } },
+    { status: 200, body: { items: [{ id: 'a@x', summary: 'A dup across pages' }, { id: 'c@x', summary: 'C', selected: true }], nextPageToken: 'P3' } },
+    { status: 200, body: { items: [{ id: 'd@x', summary: 'D', selected: true }] } }
+  ]);
+  const multiRes = await GA.listCalendars(multi);
+  eq(multiRes.map(c => c.remoteCalendarId), ['a@x', 'b@x', 'c@x', 'd@x'], 'calendarList: pages merged duplicate-safe');
+  eq(multiRes.find(c => c.remoteCalendarId === 'a@x').name, 'A', 'first-page entry wins the duplicate merge');
+  ok(multiRes.some(c => c.remoteCalendarId === 'c@x' && c.selected), 'selected calendars beyond the first page are kept');
+  ok(multi.calls[1].url.includes('pageToken=P2') && multi.calls[2].url.includes('pageToken=P3'), 'pageToken chains across CalendarList pages');
+  const fail2 = httpScript([
+    { status: 200, body: { items: [{ id: 'a@x' }], nextPageToken: 'P2' } },
+    { status: 500, body: {} }
+  ]);
+  let threw = null;
+  try { await GA.listCalendars(fail2); } catch (e) { threw = e; }
+  ok(threw && threw.code === 'outage', 'CalendarList failure on a later page surfaces as outage');
+}
+/* ---------- §5 Outlook all-day fixtures (semantic, not field-presence) ---------- */
+{
+  const D = globalThis.SyncDates;
+  const roundTripAllDay = (name, date, enddate) => {
+    const local = { id: 'e', title: name, date, start: null, end: null, enddate };
+    const remote = MA.toRemote(local);
+    eq(remote.isAllDay, true, `ms all-day export sets isAllDay (${name})`);
+    eq(remote.start.dateTime.slice(0, 10), date, `ms all-day start = inclusive first day (${name})`);
+    eq(remote.end.dateTime.slice(0, 10), D.inclusiveEndToExclusive(enddate || date), `ms all-day end EXCLUSIVE (${name})`);
+    eq(remote.start.timeZone, 'UTC', `ms all-day midnight UTC-normalized (${name})`);
+    const back = MA.toLocal({ id: 'e', changeKey: 'k', subject: name, isAllDay: true,
+      start: remote.start, end: remote.end });
+    ok(back.isAllDay, `ms all-day marker carried into local row (${name})`);
+    const patch = Sync._internal.applyRemoteToLocal(back);
+    eq(patch.start, null, `imported as genuine all-day: start null (${name})`);
+    eq(patch.end, null, `imported as genuine all-day: end null (${name})`);
+    eq(patch.enddate, enddate || date, `imported enddate INCLUSIVE (${name})`);
+  };
+  roundTripAllDay('one-day', '2026-09-12', null);
+  roundTripAllDay('multi-day', '2026-09-12', '2026-09-14');
+  roundTripAllDay('month boundary', '2026-09-30', '2026-10-02');
+  roundTripAllDay('year boundary', '2026-12-31', '2027-01-01');
+  roundTripAllDay('leap day', '2024-02-29', '2024-03-01');
+  roundTripAllDay('DST weekend US', '2026-03-07', '2026-03-09');
+  roundTripAllDay('DST weekend EU', '2026-10-24', '2026-10-26');
+  // external edit to an all-day event: remote extends it → local enddate follows
+  const base = { id: 'ad1', changeKey: 'k1', subject: 'Trip', isAllDay: true,
+    start: { dateTime: '2026-09-12T00:00:00.000', timeZone: 'UTC' }, end: { dateTime: '2026-09-13T00:00:00.000', timeZone: 'UTC' } };
+  let patch = Sync._internal.applyRemoteToLocal(MA.toLocal(base));
+  eq(patch.enddate, '2026-09-12', 'one-day all-day import');
+  base.changeKey = 'k2';
+  base.end = { dateTime: '2026-09-16T00:00:00.000', timeZone: 'UTC' };  // externally extended
+  patch = Sync._internal.applyRemoteToLocal(MA.toLocal(base));
+  eq(patch.enddate, '2026-09-15', 'external edit extends the inclusive enddate');
+  // recurring all-day event: Graph pattern on an isAllDay master
+  const recurMaster = { id: 'ad2', changeKey: 'k', subject: 'Weekly sync (all-day)', isAllDay: true,
+    start: { dateTime: '2026-09-14T00:00:00.000', timeZone: 'UTC' }, end: { dateTime: '2026-09-15T00:00:00.000', timeZone: 'UTC' },
+    recurrence: { pattern: { type: 'weekly', interval: 1, daysOfWeek: ['Monday'] }, range: { type: 'noEnd' } } };
+  const row = MA.toLocal(recurMaster);
+  const rec = SyncRecurrence.graphToSolstice(row.recurrence[0]);
+  ok(rec && rec.recur && rec.recur.freq === 'W' && (rec.recur.byday || []).includes('MO'), 'recurring all-day master parses to weekly MO');
+  patch = Sync._internal.applyRemoteToLocal(row);
+  eq(patch.start, null, 'recurring all-day imports as all-day, not midnight timed');
+}
   process.exit(fail ? 1 : 0);
+/* ---------- §26 freshness trust state ---------- */
+{
+  const f = Sync.freshness('google', 'no-such-cal');
+  eq(f.state, 'stale', 'never-synced calendar is STALE, not current');
+  const disconnected = Sync.freshness('fake2', 'nope');
+  eq(disconnected.state, 'disconnected', 'disconnected is its own state');
+  ok(typeof Sync.worstFreshness === 'function', 'worst-freshness helper exposed for the warning UX');
+}
+
 })().catch(e => { console.error(e); process.exit(1); });

@@ -358,7 +358,7 @@ const Store = (() => {
     };
     /* owner liveness: a crashed tab stops heartbeating, so its claim expires
        and the block can be reclaimed instead of being locked forever */
-    setInterval(() => {
+    const hbIv = setInterval(() => {
       const now = Date.now();
       for (const [k, seen] of [...remoteRunSeen.entries()]) {
         if (now - seen > CLAIM_TTL_MS) {
@@ -372,6 +372,7 @@ const Store = (() => {
         if (b2.active && b2.runStart != null) bcPost({ type: 'session', kind: 'heartbeat', key: t2.id + '|' + i2, owner: tabId });
       });
     }, CLAIM_HEARTBEAT_MS);
+    if (hbIv.unref) hbIv.unref();
 
     /* §7: releasing on close — other tabs reclaim a closed tab's running
        block INSTANTLY instead of waiting out the claim TTL. (The elapsed

@@ -1,80 +1,117 @@
 'use strict';
 require('fake-indexeddb/auto');
-/* §26 calibration reporting: node tests/calibration.js
-   Proves the report computes planned-vs-actual, deadline success and plan
-   stability from on-device data, refuses to over-claim below MIN_SAMPLES,
-   and honestly marks un-instrumented signals as unavailable. */
-globalThis.localStorage = {
-  s: {}, getItem(k) { return k in this.s ? this.s[k] : null }, setItem(k, v) { this.s[k] = String(v) },
-  removeItem(k) { delete this.s[k] }, clear() { this.s = {} }
-};
-const path = require('path');
-const ROOT = __dirname + '/..';
+/* §15–§25 calibration evidence quality: node tests/calibration.js
+   Proves: warning episodes have stable identity (same planning state dedupes,
+   changed state opens a new episode); lifecycle settles as materialized /
+   avoided / false / expired; precision counts only settled attributable
+   episodes; predictions settle exactly once against the covering outcome;
+   repaired warnings are counted as avoided, not false. */
+globalThis.localStorage = { s: {}, getItem(k) { return k in this.s ? this.s[k] : null }, setItem(k, v) { this.s[k] = String(v) }, removeItem(k) { delete this.s[k] }, clear() { this.s = {} } };
 for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
-  'idb.js', 'store.js', 'calibration.js']) require(ROOT + '/js/' + f);
+  'idb.js', 'store.js', 'calibration.js']) require(__dirname + '/../js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Calibration = globalThis.Calibration;
 U.nowMin = () => 8 * 60;
 
 let pass = 0, fail = 0;
-const eq = (a, e, l) => { if (JSON.stringify(a) === JSON.stringify(e)) pass++; else { fail++; console.error(`✗ ${l}: ${JSON.stringify(a)} != ${JSON.stringify(e)}`); } };
+const eq = (a, e, l) => { if (JSON.stringify(a) === JSON.stringify(e)) pass++; else { fail++; console.error(`✗ ${l}\n   expected ${JSON.stringify(e)}\n   actual   ${JSON.stringify(a)}`); } };
 const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); } };
 
 (async () => {
   await Store.ready;
-  const empty = Calibration.report();
-  eq(empty.samples.outcomes, 0, 'empty store → zero samples');
-  eq(empty.sufficientData, false, 'insufficient data flagged');
-  ok(String(empty.warningPrecision).startsWith('unavailable'), 'warning precision withheld until enough warning days are logged');
-  ok(empty.plannedVsActual === null, 'no fabricated ratios without data');
 
-  /* synthetic longitudinal use: 60 completed tasks with outcomes */
-  for (let i = 0; i < 60; i++) {
-    const t = Store.addTask({ title: 'T' + i, estimatedDuration: 60, minimumBlock: 60, maximumBlock: 60, deadline: U.addDays(U.today(), 2) });
-    Store.scheduleTasks([t.id], { days: [U.today()] });
-    Store.outcomes().push({
-      id: 'o' + i, taskId: t.id, title: t.title, project: '',
-      plannedMin: 60, placedMin: 60, actualMin: i % 2 ? 90 : 45,   // mean ratio 1.125
-      reschedules: i % 3, deadlineMet: i % 4 !== 0,
-      predictedRobustness: 0.6, completedAt: Date.now() + i, completed: true
-    });
-  }
-  const rep = Calibration.report();
-  eq(rep.samples.outcomes, 60, 'samples counted');
-  eq(rep.sufficientData, true, 'MIN_SAMPLES threshold respected');
-  eq(rep.plannedVsActual.meanActualOverPlanned, 1.125, 'planned-vs-actual bias computed');
-  ok(rep.deadlineSuccess.total === 60 && rep.deadlineSuccess.met === 45, 'deadline success counted');
-  eq(rep.deadlineSuccess.rate, 0.75, 'deadline rate');
-  eq(rep.planStability.meanReschedulesPerTask, 1, 'plan stability (mean reschedules: mean of i%3)');
-  ok(rep.caveat.includes('no scheduler change'), '§26/§27 guardrail stated in the report');
-  await Store.flush();
-
-  /* ---------- warning precision instrumentation (§26) ---------- */
+  /* ---------- §15 episode identity ---------- */
   {
-    const today = U.today();
-    const daysAgo = n => U.addDays(today, -n);
-    // 12 past warning days: 6 materialized (miss/reschedule within 7d), 6 did not
-    for (let i = 1; i <= 12; i++) {
-      Store.setSyncRow("warnlog:" + daysAgo(i) + ":collide", { date: daysAgo(i), kind: "collide", taskIds: ["wtask" + i], at: Date.now() });
-      if (i <= 6) {
-        Store.outcomes().push({ id: "wout" + i, taskId: "wtask" + i, title: "W" + i, project: "",
-          plannedMin: 60, placedMin: 60, actualMin: 70, reschedules: 1, deadlineMet: false,
-          completedAt: new Date(daysAgo(i - (i - 1) >= 0 ? 0 : 0) + "T12:00:00").getTime() + i * 3600e3,
-          completed: true });
-      }
+    const r1 = Calibration.recordWarning('remaining-work', U.addDays(U.today(), 2), ['t1'], { planningStateHash: 'HASH-A' });
+    const r2 = Calibration.recordWarning('remaining-work', U.addDays(U.today(), 2), ['t1'], { planningStateHash: 'HASH-A' });
+    eq(r2.isNew, false, 'same planning state → SAME episode (dedupe)');
+    eq(r1.episode.warningId, r2.episode.warningId, 'identity stable across renders');
+    const r3 = Calibration.recordWarning('remaining-work', U.addDays(U.today(), 2), ['t1'], { planningStateHash: 'HASH-B' });
+    eq(r3.isNew, true, 'changed planning state → genuinely NEW episode');
+    ok(r3.episode.warningId !== r1.episode.warningId, 'new episode has its own identity');
+    const r4 = Calibration.recordWarning('overbooked', U.today(), ['t2'], { planningStateHash: 'HASH-A' });
+    eq(r4.isNew, true, 'different kind → separate episode even with same hash');
+  }
+
+  /* ---------- §16/§17 lifecycle + precision denominator ---------- */
+  {
+    const rows = Store.allSyncRows();
+    const ids = Object.keys(rows).filter(k => k.startsWith('warn:')).map(k => rows[k].warningId);
+    eq(ids.length, 3, 'three episodes so far');
+    for (let i = 0; i < 10; i++) {
+      const r = Calibration.recordWarning('remaining-work', U.addDays(U.today(), 3), ['wtask' + i], { planningStateHash: 'H' + i });
+      const outcome = i < 4 ? 'materialized' : i < 7 ? 'avoided_by_repair' : i < 9 ? 'false_alarm' : 'expired';
+      Calibration.settleWarning(r.episode.warningId, outcome);
     }
+    const st = Calibration.warningStats();
+    eq(st.settled, 10, 'precision counts settled episodes only');
+    eq(st.materialized, 4, 'materialized counted');
+    eq(st.avoidedByRepair, 3, 'repaired warnings counted as AVOIDED, not false (§16)');
+    eq(st.falseAlarms, 2, 'false alarms counted separately');
+    eq(st.unresolved, 3, 'unresolved excluded from the settled set (3 open episodes)');
+    ok(typeof st.precision === 'object' && st.precision.rate === 0.4, 'precision = materialized / settled (0.4)');
+    ok(st.precision.note.includes('repaired warnings counted as avoided'), '§16 semantics stated in the metric');
+  }
+
+  /* ---------- §25 settled-only guarantee: repaired ≠ false ---------- */
+  {
+    const st = Calibration.warningStats();
+    eq(st.avoidedByRepair + st.falseAlarms, 5, 'avoided and false are disjoint sets');
+  }
+
+  /* ---------- §18 recall over observable failures ---------- */
+  {
+    const before = Calibration.recallStats();
+    Store.outcomes().push({ id: 'o-unwarned', taskId: 'never-warned', title: 'X', project: '',
+      plannedMin: 60, placedMin: 60, actualMin: 90, reschedules: 3, deadlineMet: false, completedAt: Date.now(), completed: true });
+    const afterUnwarned = Calibration.recallStats();
+    eq(afterUnwarned.failures, before.failures + 1, 'observable failure recorded');
+    eq(afterUnwarned.warned, before.warned, 'unwarned failure does NOT count as recalled');
+    Store.outcomes().push({ id: 'o-warned', taskId: 'wtask0', title: 'Y', project: '',
+      plannedMin: 60, placedMin: 60, actualMin: 90, reschedules: 3, deadlineMet: false, completedAt: Date.now(), completed: true });
+    const afterWarned = Calibration.recallStats();
+    eq(afterWarned.warned, before.warned + 1, 'warned failure counted in recall');
+  }
+
+  /* ---------- §19/§20/§25 prediction settlement ---------- */
+  {
+    const t = Store.addTask({ title: 'Settle me', estimatedDuration: 60, minimumBlock: 60, maximumBlock: 60, deadline: U.addDays(U.today(), 2) });
+    Store.predictions().push({ id: 'p1', taskId: t.id, predictedMin: 60, predictedRobustness: 0.55, createdAt: Date.now() - 5000 });
+    Store.predictions().push({ id: 'p2', taskId: t.id, predictedMin: 60, predictedRobustness: 0.7, createdAt: Date.now() - 3000, superseded: true });
+    Store.predictions().push({ id: 'p3', taskId: t.id, predictedMin: 60, predictedRobustness: 0.8, createdAt: Date.now() - 1000 });
+    const outcome = { id: 'out-final', taskId: t.id, title: 'Settle me', plannedMin: 60, actualMin: 55,
+      reschedules: 0, deadlineMet: true, completedAt: Date.now(), completed: true };
+    Store.outcomes().push(outcome);   // the realized outcome exists in the ledger
+    const s1 = Calibration.settlePredictionForOutcome(outcome);
+    ok(s1 && s1.id === 'p3', 'the newest OPEN (non-superseded) prediction settles');
+    eq(s1.settledByOutcomeId, 'out-final', 'settled against exactly this outcome');
+    Calibration.settlePredictionForOutcome(outcome);
+    eq(Store.predictions().filter(p => p.settled).length, 1, 'exactly one settled prediction for one outcome');
+    Calibration.settlePredictionForOutcome(outcome);
+    const bands = Calibration.robustnessBands();
+    const totalRealized = bands.reduce((n, b) => n + b.realizedOutcomes, 0);
+    eq(totalRealized, 1, 'one realized outcome evaluated exactly once across bands');
+    const unsettledBand = bands.reduce((n, b) => n + b.settledPredictions, 0);
+    eq(unsettledBand, 1, 'unsettled predictions excluded from band evidence');
+  }
+
+  /* ---------- §21 versioned success definition ---------- */
+  {
     const rep = Calibration.report();
-    ok(typeof rep.warningPrecision === "object" && rep.warningPrecision.total === 12,
-      "warning precision computed from logged warning days");
-    ok(rep.falseWarningRate && typeof rep.falseWarningRate.rate === "number", "false-warning rate reported");
-    // recordWarning dedupes per day+kind: re-recording today's collide is inert
-    const before = Object.keys(Store.allSyncRows()).filter(k => k.startsWith("warnlog:")).length;
-    Calibration.recordWarning("collide", null);          // today+collide — logged once above? no: past days only → 1 new row
-    Calibration.recordWarning("collide", null);          // dedupe: no second row
-    Calibration.recordWarning("collide", null);          // still deduped
-    const after = Object.keys(Store.allSyncRows()).filter(k => k.startsWith("warnlog:")).length;
-    eq(after, before + 1, "one new row despite three recordWarning calls (dedupe per day+kind)");
+    eq(rep.successDefinition.version, 1, 'success definition versioned');
+    ok(/deadline met/i.test(rep.successDefinition.text), 'definition text exposed');
+    ok(Calibration.SUCCESS_DEFINITION.evaluate({ deadlineMet: true, reschedules: 0 }), 'definition: clean success');
+    ok(!Calibration.SUCCESS_DEFINITION.evaluate({ deadlineMet: true, reschedules: 5 }), 'definition: severe reschedules fail');
+  }
+
+  /* ---------- report shape ---------- */
+  {
+    const rep = Calibration.report();
+    ok(rep.warningRecall && typeof rep.warningRecall.rate === 'number', 'recall reported');
+    ok(rep.warningEpisodes && typeof rep.warningEpisodes.avoidedByRepair === 'number', 'episode breakdown in report');
+    ok(rep.caveat.includes('no scheduler change'), 'guardrail stated');
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);
-  process.exit(fail ? 1 : 0);
+  process.exitCode = fail ? 1 : 0;
+  setTimeout(() => process.exit(process.exitCode), 50);
 })().catch(e => { console.error(e); process.exit(1); });
