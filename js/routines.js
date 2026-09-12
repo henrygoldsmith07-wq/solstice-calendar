@@ -184,6 +184,12 @@ const Routines = (() => {
     const need = deficit(routine, todayYmd);
     if (!need) return report;
 
+    /* cross-tab guard: the first tab to materialize a given routine+period
+       stamps the ledger; other tabs (and a concurrent re-run) skip creation,
+       so two tabs can never double-create the same occurrences */
+    const matKey = 'rmat:' + routine.id + ':' + key + ':v' + routine.version;
+    if (S().getSyncRow(matKey)) { report.skipped = need; return report; }
+
     /* recovery policy: 'none' means the routine does not chase misses once
        the period has already produced its occurrence(s); a completely fresh
        period still gets its first session. */
@@ -202,6 +208,7 @@ const Routines = (() => {
     const dates = catchUpPlan(routine, todayYmd, horizon);
     if (!dates.length) { report.skipped = need; return report; }  // no spacing-safe slot left in this period
 
+    S().setSyncRow(matKey, { at: Date.now(), version: routine.version });
     const newIds = [];
     for (const date of dates.slice(0, need)) {
       const t = S().addTask({

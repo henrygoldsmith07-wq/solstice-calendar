@@ -14,7 +14,7 @@ globalThis.localStorage = {
 const path = require('path');
 const ROOT = __dirname + '/..';
 for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
-  'idb.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'routines.js']) require(ROOT + '/js/' + f);
+  'idb.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'routines.js']) require(ROOT + '/js/' + f);
 const U = globalThis.U, IDB = globalThis.IDB, Store = globalThis.Store, Routines = globalThis.Routines;
 U.nowMin = () => 8 * 60;
 
@@ -157,6 +157,22 @@ const reset = () => Store.tx('reset', () => {
     eq(s.target, 3, 'summary target');
     eq(s.done, 1, 'summary done');
     eq(s.adherence, 1 / 3, 'summary adherence');
+  }
+
+
+  /* ---------- 8. quick-add routine-intent parsing (NLP) ---------- */
+  {
+    const N = globalThis.NLP;
+    eq(N.parseRoutineIntent("Gym 3x/week"), { title: "Gym", frequency: 3, period: "week", durationMin: null }, "Gym 3x/week");
+    eq(N.parseRoutineIntent("Run 5x per week"), { title: "Run", frequency: 5, period: "week", durationMin: null }, "5x per week");
+    eq(N.parseRoutineIntent("Admin twice a month"), { title: "Admin", frequency: 2, period: "month", durationMin: null }, "twice a month");
+    eq(N.parseRoutineIntent("Read 30 min most evenings"), { title: "Read", durationMin: 30, frequency: 5, period: "week" }, "most evenings");
+    ok(N.parseRoutineIntent("Lunch with Sam tomorrow") === null, "plain events do not match");
+    // end-to-end through the same path quick-add uses
+    const parsed = N.parseRoutineIntent("Stretch 2x/week");
+    const r8 = Routines.setRoutine({ ...parsed, durationMin: 20 });
+    const rep8 = Routines.materialize(r8, today);
+    ok(rep8.created >= 1, "parsed intent materializes sessions");
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);

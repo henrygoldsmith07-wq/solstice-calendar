@@ -685,7 +685,10 @@ const UI = (() => {
     const [bIcs, bJson, bRestore, bClear] = actions.querySelectorAll('button');
     bIcs.addEventListener('click', () => ICS.exportAll());
     bJson.addEventListener('click', () => {
-      ICS.download(`solstice-backup-${U.today()}.json`, JSON.stringify(Store.getData(), null, 2), 'application/json');
+      ICS.download(`solstice-backup-${U.today()}.json`, JSON.stringify({
+        ...Store.getData(), subs: Store.getSubs(), outcomes: Store.outcomes(),
+        predictions: Store.predictions(), routines: Routines.listRoutines(),
+        exportedAt: new Date().toISOString() }, null, 2), 'application/json');
       toast('Backup downloaded');
     });
     bRestore.addEventListener('click', () => {
@@ -699,9 +702,16 @@ const UI = (() => {
             if (!Array.isArray(data.events)) throw 0;
             confirmModal({
               title: 'Restore backup',
-              body: `Replace current data with this backup (${data.events.length} events)?`,
+              body: `Replace current data with this backup (${data.events.length} events${data.routines ? ', ' + data.routines.length + ' routines' : ''})?`,
               confirmLabel: 'Restore', danger: true,
-              onConfirm: () => { Store.replaceData(data); globalThis.App.applyTheme(); toast('Backup restored', { label: 'Undo', onClick: () => Store.undo() }); }
+              onConfirm: () => {
+                Store.replaceData(data);
+                if (Array.isArray(data.routines)) {
+                  for (const r of data.routines) Routines.setRoutine(r);
+                  try { Routines.materializeAll(U.today()); } catch (e) { /* next boot retries */ }
+                }
+                globalThis.App.applyTheme(); toast('Backup restored', { label: 'Undo', onClick: () => Store.undo() });
+              }
             });
           } catch (e) { toast('That file is not a valid backup'); }
         };
@@ -962,6 +972,7 @@ const syncBtn = U.el('button', { class: 'btn' }, 'Manage…');    syncBtn.addEve
       const txt = input.value.trim();
       if (!txt) { prev.hidden = true; aiGen++; clearTimeout(aiTimer); return; }
       if (/^(task|todo)\s+/i.test(txt)) { renderTaskPreview(txt); return; }
+      if (NLP.parseRoutineIntent(txt)) { renderRoutinePreview(txt); return; }
       render(txt);
     });
 
@@ -1031,6 +1042,27 @@ const syncBtn = U.el('button', { class: 'btn' }, 'Manage…');    syncBtn.addEve
       if (f.project) bits.push('@' + f.project);
       return bits.join(' · ');
     }
+    function renderRoutinePreview(txt) {
+      const r = NLP.parseRoutineIntent(txt);
+      prev.hidden = false;
+      prev.__parse = { routine: true, ok: !!r, srcText: txt };
+      prev.innerHTML = r
+        ? '<span class="qa-sum">Routine · ' + U.escapeHtml(r.title) + ' — ' + r.frequency + '×/' + r.period + (r.durationMin ? ' · ' + r.durationMin + ' min' : '') + '</span><kbd>↵ add</kbd>'
+        : '<span class="qa-sum">Routine needs a count — e.g. Gym 3×/week</span>';
+    }
+    function createFromRoutineInput(txt) {
+      const r = NLP.parseRoutineIntent(txt);
+      if (!r) { toast('Routine needs a count — e.g. Gym 3×/week'); return; }
+      const saved = Routines.setRoutine({
+        title: r.title, frequency: r.frequency, period: r.period,
+        durationMin: r.durationMin || 45, recovery: 'extend'
+      });
+      const rep = Routines.materialize(saved, U.today());
+      input.value = ''; prev.hidden = true; aiGen++; clearTimeout(aiTimer);
+      toast(rep.created ? 'Routine added · ' + rep.created + ' session(s) scheduled' : 'Routine added — sessions will appear as capacity allows', {
+        label: 'Manage', onClick: () => openRoutineManager()
+      });
+    }
     input.addEventListener('keydown', e => {
       if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); askAssistant(); return; }
       if (e.key === 'Enter') {
@@ -1038,6 +1070,7 @@ const syncBtn = U.el('button', { class: 'btn' }, 'Manage…');    syncBtn.addEve
         const txt = input.value.trim();
         if (/^(ai|ask)\s+/i.test(txt)) { input.value = txt.replace(/^(ai|ask)\s+/i, ''); askAssistant(); return; }
         if (/^(task|todo)\s+/i.test(txt)) { createFromTaskInput(txt); return; }
+        if (NLP.parseRoutineIntent(txt)) { createFromRoutineInput(txt); return; }
         const p = bestParse();
         if (!p.title) return;
         const ev = Store.addEvent({

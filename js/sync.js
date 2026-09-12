@@ -222,6 +222,23 @@ const ADAPTERS = { google: GoogleAdapter, microsoft: MicrosoftAdapter };
 const Sync = (() => {
   const S = () => globalThis.Store;
 
+  /* OAuth access tokens are stored ONLY in this browser's localStorage (same
+     policy as optional AI keys) and sent ONLY to the connected provider as a
+     Bearer header. Survives reload so the offline queue can flush on boot. */
+  const tokenKey = p => 'solstice.syncToken.' + p;
+  function savedTransport(provider) {
+    try {
+      const tok = localStorage.getItem(tokenKey(provider));
+      if (!tok) return null;
+      return { fetch: (url, opts) => globalThis.fetch(url, Object.assign({}, opts, {
+        headers: Object.assign({}, (opts && opts.headers) || {}, { Authorization: 'Bearer ' + tok })
+      })) };
+    } catch (e) { return null; }
+  }
+  function transportFor(provider, transport) {
+    return transport || savedTransport(provider) || { fetch: globalThis.fetch.bind(globalThis) };
+  }
+
   /* deterministic local-change detection: compare a signature of the
      user-editable fields against the one recorded at the last successful
      sync — immune to clock resolution and equal-millisecond ties */
@@ -266,7 +283,8 @@ const Sync = (() => {
   async function connect(provider, opts = {}) {
     const adapter = ADAPTERS[provider];
     if (!adapter) throw new Error('unknown provider: ' + provider);
-    const t = opts.transport || { fetch: globalThis.fetch.bind(globalThis) };
+    const t = transportFor(provider, opts.transport);
+    if (opts.token) { try { localStorage.setItem(tokenKey(provider), opts.token); } catch (e) { /* private mode */ } }
     const calendars = await adapter.listCalendars(t);
     const existing = S().getSyncRow(connKey(provider));
     const sel = (existing && existing.calendars) || {};
@@ -281,6 +299,7 @@ const Sync = (() => {
   }
 
   function disconnect(provider) {
+    try { localStorage.removeItem(tokenKey(provider)); } catch (e) { /* noop */ }
     S().delSyncRow(connKey(provider));
     // keep maps: local data stays; a reconnect re-adopts via lastSyncedVersion
     for (const [k, v] of Object.entries(S().allSyncRows())) {
@@ -361,7 +380,7 @@ const Sync = (() => {
      automatic — only this explicit call resolves a conflict. */
   async function resolveConflict(provider, remoteCalendarId, remoteEventId, choice, transport) {
     const adapter = ADAPTERS[provider];
-    const t = transport || { fetch: globalThis.fetch.bind(globalThis) };
+    const t = transportFor(provider, transport);
     const cfl = S().getSyncRow(cflKey(provider, remoteCalendarId, remoteEventId));
     if (!cfl) return null;
     const m = mapOf(provider, remoteCalendarId, remoteEventId);
@@ -400,9 +419,9 @@ const Sync = (() => {
 
   async function syncCalendar(provider, remoteCalendarId, transport) {
     const adapter = ADAPTERS[provider];
-    const t = transport || { fetch: globalThis.fetch.bind(globalThis) };
     const conn = S().getSyncRow(connKey(provider));
     if (!conn || !conn.connected) throw new Error(provider + ' not connected');
+    const t = transportFor(provider, transport);
     const calState = (conn.calendars || {})[remoteCalendarId];
     if (calState && calState.selected === false) return { skipped: true };
 
@@ -548,8 +567,8 @@ const Sync = (() => {
       const p = status.provider;
       const rev = S().getSyncRow(localKey(p, localId));
       const selected = rev && (status.calendars[rev.remoteCalendarId] || {}).selected;
-      const t = transport || { fetch: globalThis.fetch.bind(globalThis) };
-      if (rev && selected) {
+      const t = transportFor(p, transport);
+        if (rev && selected) {
         if (kind === 'delete') {
           enqueue({ provider: p, remoteCalendarId: rev.remoteCalendarId, remoteEventId: rev.remoteEventId, localId, kind: 'delete' });
         } else {

@@ -212,7 +212,8 @@ const App = (() => {
     on('#btn-persist-retry', () => { Store.retryPersistence().catch(() => { /* banner stays up until it recovers */ }); });
     on('#btn-persist-backup', () => {
       const data = { ...Store.getData(), subs: Store.getSubs(), outcomes: Store.outcomes(),
-        predictions: Store.predictions(), exportedAt: new Date().toISOString() };
+        predictions: Store.predictions(), routines: Routines.listRoutines(),
+        exportedAt: new Date().toISOString() };
       ICS.download('solstice-backup-' + U.today() + '.json', JSON.stringify(data, null, 2));
     });
     function render(st) {
@@ -418,7 +419,15 @@ const App = (() => {
   }
 
   function initSync() {
+    if (!globalThis.Sync) return;               // sync layer not loaded (integration-test eval)
     wrapEventMutationsForSync();
+    // flush persisted offline mutations on boot (tokens are stored locally)
+    if (navigator.onLine) {
+      Sync.getStatus().forEach(async st => {
+        if (!st.connected) return;
+        try { await Sync.flushQueue(st.provider); } catch (e) { /* retried on next online */ }
+      });
+    }
     window.addEventListener('online', () => {
       Sync.getStatus().forEach(async st => {
         if (!st.connected) return;
@@ -435,6 +444,7 @@ const App = (() => {
      boot and whenever the calendar day changes (deficit-based, spacing-aware,
      through the authoritative scheduler). */
   function initRoutines() {
+    if (!globalThis.Routines) return;           // routines layer not loaded
     let lastDay = U.today();
     try { Routines.materializeAll(lastDay); } catch (e) { console.error('routines', e); }
     setInterval(() => {

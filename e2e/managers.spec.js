@@ -72,3 +72,22 @@ test('crashed-owner session claim expires and the block can be reclaimed', async
     return window.Store.startBlock(id, 0) !== null;
   }, [res.t], { timeout: 45000 });
 });
+
+test('sync/routine/calibration modals are accessible @a11y', async ({ page }) => {
+  test.setTimeout(30000);
+  await page.goto('/');
+  await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  for (const [rowText, heading] of [['Calendar sync', 'Calendar sync'], ['Routines', 'Routines'], ['Calibration', 'Calibration']]) {
+    await page.locator('#btn-settings').click();
+    await page.locator('.modal .set-row', { hasText: rowText }).locator('button').click();
+    const dlg = page.locator('.scrim [role="dialog"]');
+    await expect(dlg).toBeVisible();
+    await expect(dlg.locator('h2')).toHaveText(heading);
+    // every button in the modal has an accessible name
+    const unnamed = await dlg.locator('button').evaluateAll(btns =>
+      btns.filter(b => !(b.textContent || '').trim() && !(b.getAttribute('aria-label'))).length);
+    expect(unnamed).toBe(0);
+    await dlg.locator('.modal-foot button, button:has-text("Done")').first().click();
+    await page.waitForTimeout(100);
+  }
+});

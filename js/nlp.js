@@ -281,7 +281,26 @@ const NLP = (() => {
     return bits.join(' ');
   }
 
-  return { parse, parseTaskFields, summarize };
+  /* §21 routine-intent detection, shared by quick-add + tests:
+     "Gym 3x/week" · "Read 30 min most evenings" · "Admin twice a month" */
+  function parseRoutineIntent(txt) {
+    const words = { once: 1, twice: 2, 'three times': 3, 'four times': 4, 'five times': 5 };
+    let m = txt.match(/^(.+?) +(\d+) *(?:min|minutes) +most +(evenings|mornings|afternoons|days) *$/i);
+    if (m) return { title: m[1].trim(), durationMin: +m[2] || 30, frequency: 5, period: 'week' };
+      m = txt.match(/^(.+?) +(once|twice|three times|four times|five times|\d+) *[x×]? *(?:\/|per +|a +)(day|week|month) *$/i);
+    if (m) {
+      const n = words[m[2].toLowerCase()] || +m[2];
+      if (!n) return null;
+      const per = m[3].toLowerCase();
+      return { title: m[1].trim().replace(/ +[x×] *$/, ''),
+        frequency: per === 'day' ? n * 7 : n,
+        period: per === 'day' ? 'week' : per,
+        durationMin: null };
+    }
+    return null;
+  }
+
+  return { parse, parseTaskFields, summarize, parseRoutineIntent };
 
   /* ------------------------------------------------------------------ *
    * parseTaskFields — offline rule-based task field extraction.
