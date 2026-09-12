@@ -249,6 +249,9 @@ const Store = (() => {
   let bc = null;
   const sessionListeners = [];
   const remoteRuns = new Map(); // blockKey -> owning tabId (live execution sessions)
+  const remoteRunSeen = new Map(); // blockKey -> last heartbeat ts (claim liveness)
+  const CLAIM_HEARTBEAT_MS = 10000;
+  const CLAIM_TTL_MS = 30000;   // a claim older than this = owner crashed → reclaimable
 
   function bcPost(msg) { try { if (bc) bc.postMessage(msg); } catch (e) { /* channel closed */ } }
 
@@ -325,8 +328,15 @@ const Store = (() => {
         if (m.kind === 'probe') {
           const mine = (m.keys || []).filter(k => heldSessionKeys().includes(k));
           if (mine.length) bcPost({ type: 'session', kind: 'held', keys: mine, tag: m.tag, owner: tabId });
+        } else if (m.kind === 'heartbeat') {
+          /* owner liveness (§7): refresh the claim's timestamp */
+          if (m.owner !== tabId && remoteRuns.has(m.key)) {
+            remoteRuns.set(m.key, m.owner);
+            remoteRunSeen.set(m.key, Date.now());
+          }
         } else if (m.kind === 'start' && m.owner !== tabId) {
           remoteRuns.set(m.key, m.owner);
+          remoteRunSeen.set(m.key, Date.now());
           // single-owner rule: lowest tabId wins; a losing local run banks its time
           const [tid, idxStr] = String(m.key).split('|');
           const idx = Number(idxStr);
@@ -338,10 +348,27 @@ const Store = (() => {
           for (const fn of sessionListeners) { try { fn({ kind: 'remote-start', key: m.key, owner: m.owner }); } catch (err2) { console.error(err2); } }
         } else if (m.kind === 'stop') {
           remoteRuns.delete(m.key);
+          remoteRunSeen.delete(m.key);
           for (const fn of sessionListeners) { try { fn({ kind: 'remote-stop', key: m.key }); } catch (err2) { console.error(err2); } }
         }
       }
     };
+    /* owner liveness: a crashed tab stops heartbeating, so its claim expires
+       and the block can be reclaimed instead of being locked forever */
+    setInterval(() => {
+      const now = Date.now();
+      for (const [k, seen] of [...remoteRunSeen.entries()]) {
+        if (now - seen > CLAIM_TTL_MS) {
+          remoteRuns.delete(k);
+          remoteRunSeen.delete(k);
+          for (const fn of sessionListeners) { try { fn({ kind: 'claim-expired', key: k }); } catch (err2) { console.error(err2); } }
+        }
+      }
+      // heartbeat our own active runs so other tabs keep trusting our claims
+      for (const t2 of db.tasks) (t2.blocks || []).forEach((b2, i2) => {
+        if (b2.active && b2.runStart != null) bcPost({ type: 'session', kind: 'heartbeat', key: t2.id + '|' + i2, owner: tabId });
+      });
+    }, CLAIM_HEARTBEAT_MS);
   }
 
   /* ---- diff-based delta writer ---- */

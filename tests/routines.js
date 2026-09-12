@@ -47,17 +47,22 @@ const reset = () => Store.tx('reset', () => {
     reset();
     const r = Routines.setRoutine({ title: 'Biology revision', frequency: 2, durationMin: 45, minSpacingDays: 0 });
     const rep = Routines.materialize(r, today);
-    eq(rep.created, 2, 'deficit creates target count of occurrences');
+    /* the period may be nearly over (e.g. a Sunday): in-period generation is
+       intentionally bounded by the days that remain */
+    const daysLeft = Math.round((new Date(Routines.periodEndOf(today, r) + 'T12:00:00Z')
+      - new Date(today + 'T12:00:00Z')) / 86400000) + 1;
+    const want = Math.min(2, daysLeft);
+    eq(rep.created, want, 'deficit creates what fits inside the current period');
     const occ = Store.tasks().filter(t => t.routineId === r.id);
-    eq(occ.length, 2, 'occurrences are ordinary tasks with routineId');
+    eq(occ.length, want, 'occurrences are ordinary tasks with routineId');
     ok(occ.every(t => t.blocks && t.blocks.length <= 1), 'scheduler owns placement (single block per occurrence, placement may defer to capacity)');
     eq(Routines.materialize(r, today).created, 0, 'no-op when nothing changed');
-    eq(Store.tasks().filter(t => t.routineId === r.id).length, 2, 're-materialize does NOT duplicate occurrences');
+    eq(Store.tasks().filter(t => t.routineId === r.id).length, want, 're-materialize does NOT duplicate occurrences');
     // done ones count toward the target
     Store.completeBlock(occ[0].id, 0);
     const rep2 = Routines.materialize(r, today);
     eq(rep2.created, 0, 'completed occurrence counts; deficit shrinks');
-    eq(Store.tasks().filter(t => t.routineId === r.id).length, 2, 'no duplicate after completion');
+    eq(Store.tasks().filter(t => t.routineId === r.id).length, want, 'no duplicate after completion');
   }
 
   /* ---------- 3. §22 worked example: missed Friday, Sat/Sun left → ONE catch-up ---------- */
@@ -110,12 +115,16 @@ const reset = () => Store.tx('reset', () => {
     reset();
     const r = Routines.setRoutine({ title: 'Gym', frequency: 3, durationMin: 60 });
     Routines.materialize(r, today);
-    eq(Store.tasks().filter(t => t.routineId === r.id).length, 3, 'baseline 3 occurrences');
+    /* bounded by remaining days in the period — see test 2 */
+    const daysLeft5 = Math.round((new Date(Routines.periodEndOf(today, r) + 'T12:00:00Z')
+      - new Date(today + 'T12:00:00Z')) / 86400000) + 1;
+    const baseline = Math.min(3, daysLeft5);
+    eq(Store.tasks().filter(t => t.routineId === r.id).length, baseline, 'baseline occurrences within period');
     // change settings (version bumps)
     const r2 = Routines.setRoutine({ ...r, frequency: 2 });
     Routines.materialize(r2, today);
     const pend = Store.tasks().filter(t => t.routineId === r.id && !(t.blocks || []).every(b => b.done));
-    eq(pend.length, 2, 'old-version pending pruned and target respected (no duplicates)');
+    eq(pend.length, Math.min(2, daysLeft5), 'old-version pending pruned and target respected (no duplicates)');
     // frequency lowered below open count → extras trimmed
     const r3 = Routines.setRoutine({ ...r, frequency: 1 });
     Routines.materialize(r3, today);

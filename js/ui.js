@@ -731,6 +731,7 @@ const UI = (() => {
 
     const subBtn = U.el('button', { class: 'btn' }, 'Manage…');
     subBtn.addEventListener('click', () => openSubManager());
+const syncBtn = U.el('button', { class: 'btn' }, 'Manage…');    syncBtn.addEventListener('click', () => { closeTop(); openSyncManager(); });    const routinesBtn = U.el('button', { class: 'btn' }, 'Manage…');    routinesBtn.addEventListener('click', () => { closeTop(); openRoutineManager(); });    const calBtn = U.el('button', { class: 'btn' }, 'View…');    calBtn.addEventListener('click', () => { closeTop(); openCalibration(); });
 
     const body = U.el('div', { class: 'modal-body' },
       row('Theme', themeSel),
@@ -745,6 +746,9 @@ const UI = (() => {
         'Minutes per day · rest threshold · rest length (0 cap = unlimited)'),
       row('Display timezone', tzDisplaySel, 'Travel mode: show events in this zone'),
       row('Secondary axis', tzSecSel, 'Week/Day second time column'),
+      row('Calendar sync', syncBtn, 'Optional two-way Google / Outlook sync — off until connected'),
+      row('Routines', routinesBtn, 'Flexible intent like "Gym 3x/week" — sessions adapt to reality'),
+      row('Calibration', calBtn, 'How your plans hold up against reality (on-device)'),
       row('Subscriptions', subBtn, 'Read-only .ics feeds — refresh on interval'),
       actions);
 
@@ -1130,6 +1134,221 @@ const UI = (() => {
   const REFRESH_OPTS = [[15, 'Every 15 min'], [60, 'Hourly'], [360, 'Every 6 h'],
     [720, 'Every 12 h'], [1440, 'Daily'], [10080, 'Weekly'], [0, 'Manual only']];
 
+  /* ---------------- §15–§19 calendar sync manager ---------------- */
+
+  const PROVIDER_LABEL = { google: 'Google Calendar', microsoft: 'Outlook / Microsoft 365' };
+  const SYNC_PRIVACY_NOTE =
+    'Sync is optional and off until you connect. Your OAuth token stays in this browser ' +
+    '(localStorage) and is sent only to the provider you connect, for exactly these calls: ' +
+    'list calendars, incremental pull, and push create/update/delete of events you sync. ' +
+    'Solstice has no server; tasks, blocks, outcomes and predictions never leave the browser.';
+
+  function openSyncManager() {
+    const listEl = U.el('div', { class: 'modal-body' });
+
+    const bearer = token => ({
+      fetch: (url, opts) => globalThis.fetch(url, Object.assign({}, opts, {
+        headers: Object.assign({}, (opts && opts.headers) || {}, { Authorization: 'Bearer ' + token })
+      }))
+    });
+
+    function render() {
+      listEl.replaceChildren();
+      listEl.append(U.el('p', { class: 'set-sub', style: 'max-width:460px;line-height:1.5' }, SYNC_PRIVACY_NOTE));
+      for (const st of Sync.getStatus()) {
+        const box = U.el('div', { class: 'set-row', style: 'flex-direction:column;align-items:stretch;gap:8px;border:1px solid var(--border,#ddd);border-radius:10px;padding:10px' });
+        box.append(U.el('div', { class: 'set-label' },
+          PROVIDER_LABEL[st.provider] || st.provider,
+          st.connected ? U.el('span', { class: 'persist-pill', 'data-state': 'saved', style: 'margin-left:8px' }, 'connected') : null));
+        if (!st.connected) {
+          const tok = U.el('input', { type: 'password', placeholder: 'Paste an OAuth access token (scopes: calendar)', autocomplete: 'off', style: 'width:100%' });
+          const btn = U.el('button', { class: 'btn primary' }, 'Connect');
+          btn.addEventListener('click', async () => {
+            if (!tok.value.trim()) { toast('Paste an access token first'); return; }
+            try {
+              await Sync.connect(st.provider, { transport: bearer(tok.value.trim()), accountLabel: 'token account' });
+              toast(PROVIDER_LABEL[st.provider] + ' connected');
+              render();
+            } catch (e) { toast('Connect failed: ' + (e && e.message || e)); }
+          });
+          const row2 = U.el('div', { style: 'display:flex;gap:8px' }, tok, btn);
+          box.append(row2);
+        } else {
+          const calBox = U.el('div', { style: 'display:flex;flex-direction:column;gap:4px' });
+          for (const [calId, info] of Object.entries(st.calendars)) {
+            const cb = U.el('input', { type: 'checkbox' });
+            cb.checked = info.selected !== false;
+            cb.addEventListener('change', () => Sync.setCalendarSelected(st.provider, calId, cb.checked));
+            calBox.append(U.el('label', { class: 'check-row' }, cb, info.name || calId));
+          }
+          box.append(calBox);
+          const btnRow = U.el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' });
+          const syncNow = U.el('button', { class: 'btn primary' }, 'Sync now');
+          syncNow.addEventListener('click', async () => {
+            syncNow.disabled = true; syncNow.textContent = 'Syncing…';
+            try {
+              for (const calId of Object.keys(st.calendars)) await Sync.syncCalendar(st.provider, calId);
+              toast('Sync complete');
+            } catch (e) { toast('Sync failed: ' + (e && e.message || e)); }
+            render();
+          });
+          const disc = U.el('button', { class: 'btn danger-text' }, 'Disconnect');
+          disc.addEventListener('click', () => {
+            confirmModal({
+              title: 'Disconnect ' + (PROVIDER_LABEL[st.provider] || st.provider),
+              body: 'Local events stay. Sync mappings are detached; you can reconnect later.',
+              confirmLabel: 'Disconnect', danger: false,
+              onConfirm: () => { Sync.disconnect(st.provider); render(); }
+            });
+          });
+          btnRow.append(syncNow, disc);
+          box.append(btnRow);
+          if (st.queueDepth) box.append(U.el('div', { class: 'set-sub' }, `${st.queueDepth} offline change(s) waiting to push`));
+        }
+        const conflicts = Sync.listConflicts().filter(c => c.provider === st.provider);
+        if (conflicts.length) {
+          box.append(U.el('div', { class: 'set-sub' }, `${conflicts.length} conflict(s) need a decision:`));
+          for (const c of conflicts) {
+            const cRow = U.el('div', { style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12.5px' },
+              U.el('span', null, `“${(c.local && c.local.title) || (c.remote && c.remote.title) || '(deleted)'}”`));
+            const mk = (label, choice) => {
+              const b = U.el('button', { class: 'btn' }, label);
+              b.addEventListener('click', async () => {
+                await Sync.resolveConflict(c.provider, c.remoteCalendarId, c.remoteEventId, choice);
+                render();
+              });
+              return b;
+            };
+            cRow.append(mk('Keep local', 'local'), mk('Keep remote', 'remote'), mk('Review later', 'review'));
+            box.append(cRow);
+          }
+        }
+        listEl.append(box);
+      }
+    }
+    render();
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' }, U.el('h2', null, 'Calendar sync')),
+      listEl,
+      U.el('div', { class: 'modal-foot' }, U.el('button', { class: 'btn primary', onclick: () => m.close() }, 'Done')));
+    const m = openModal(content);
+  }
+
+  /* ---------------- §21/§22 routine manager ---------------- */
+
+  function openRoutineManager() {
+    const listEl = U.el('div', { class: 'modal-body' });
+    const today = U.today();
+
+    function routineForm(existing) {
+      const r = existing || { title: '', frequency: 3, period: 'week', durationMin: 45, minSpacingDays: 1, windowStart: 8 * 60, windowEnd: 21 * 60, recovery: 'extend' };
+      const wrap = U.el('div', { style: 'display:flex;flex-direction:column;gap:8px;border:1px solid var(--border,#ddd);border-radius:10px;padding:10px' });
+      const title = U.el('input', { type: 'text', placeholder: 'e.g. Gym — 3×/week', value: r.title, style: 'width:100%' });
+      const freq = U.el('input', { type: 'number', min: 1, max: 31, value: r.frequency, style: 'width:60px' });
+      const period = U.el('select');
+      [['week', 'per week'], ['month', 'per month']].forEach(([v, l]) => period.append(U.el('option', { value: v }, l)));
+      period.value = r.period;
+      const dur = U.el('input', { type: 'number', min: 10, max: 480, step: 5, value: r.durationMin, style: 'width:70px' });
+      const spacing = U.el('input', { type: 'number', min: 0, max: 14, value: r.minSpacingDays, style: 'width:50px' });
+      const tsel = (val) => {
+        const sel = U.el('select');
+        for (let h = 0; h < 24; h++) {
+          sel.append(U.el('option', { value: String(h * 60) }, String(h).padStart(2, '0') + ':00'));
+        }
+        sel.value = String(val);
+        return sel;
+      };
+      const wStart = tsel(r.windowStart), wEnd = tsel(Math.max(60, r.windowEnd - 60));
+      const recovery = U.el('select');
+      [['extend', 'Catch up missed sessions'], ['none', "Don't chase misses"]].forEach(([v, l]) => recovery.append(U.el('option', { value: v }, l)));
+      recovery.value = r.recovery;
+      const save = U.el('button', { class: 'btn primary' }, existing ? 'Save changes' : 'Add routine');
+      const cancel = U.el('button', { class: 'btn' }, 'Cancel');
+      const form = U.el('div', { style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap' },
+        freq, period, U.el('span', { class: 'set-sub' }, '·'), dur, U.el('span', { class: 'set-sub' }, 'min · spacing'), spacing, U.el('span', { class: 'set-sub' }, 'd · window'), wStart, wEnd, recovery);
+      wrap.append(title, form, U.el('div', { style: 'display:flex;gap:8px' }, save, cancel));
+      cancel.addEventListener('click', () => render());
+      save.addEventListener('click', () => {
+        if (!title.value.trim()) { toast('Give the routine a name'); return; }
+        const saved = Routines.setRoutine(Object.assign({}, existing || {}, {
+          title: title.value.trim(), frequency: +freq.value, period: period.value,
+          durationMin: +dur.value, minSpacingDays: +spacing.value,
+          windowStart: +wStart.value, windowEnd: +wEnd.value + 60, recovery: recovery.value
+        }));
+        const rep = Routines.materialize(saved, today);
+        toast(rep.created ? `${rep.created} session(s) scheduled` : 'Routine saved');
+        render();
+      });
+      return wrap;
+    }
+
+    function render() {
+      listEl.replaceChildren();
+      const routines = Routines.listRoutines();
+      if (!routines.length) {
+        listEl.append(U.el('div', { class: 'tsk-empty' },
+          'No routines yet. A routine is flexible intent — "Gym 3×/week", "Read 30 min most evenings" — and Solstice schedules the sessions around everything else.'));
+      }
+      for (const r of routines) {
+        const s = Routines.summary(r, today);
+        const rowEl = U.el('div', { style: 'display:flex;gap:8px;align-items:center;justify-content:space-between;border:1px solid var(--border,#ddd);border-radius:10px;padding:10px' });
+        rowEl.append(U.el('div', null,
+          U.el('div', { class: 'set-label' }, r.title),
+          U.el('div', { class: 'set-sub' },
+            `${r.frequency}× ${r.period === 'week' ? 'per week' : 'per month'} · ${r.durationMin} min · this period: ${s.done} done, ${s.pending} planned`)));
+        const btns = U.el('div', { style: 'display:flex;gap:6px' });
+        const edit = U.el('button', { class: 'btn' }, 'Edit');
+        edit.addEventListener('click', () => { listEl.replaceChildren(routineForm(r)); });
+        const del = U.el('button', { class: 'btn danger-text' }, 'Delete');
+        del.addEventListener('click', () => confirmModal({
+          title: 'Delete routine', body: `Remove “${r.title}” and its pending sessions? Completed sessions are kept.`,
+          confirmLabel: 'Delete', danger: true,
+          onConfirm: () => { Routines.removeRoutine(r.id); render(); }
+        }));
+        btns.append(edit, del);
+        rowEl.append(btns);
+        listEl.append(rowEl);
+      }
+      listEl.append(U.el('div', { style: 'margin-top:10px' }, routineForm(null)));
+    }
+    render();
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' }, U.el('h2', null, 'Routines')),
+      listEl,
+      U.el('div', { class: 'modal-foot' }, U.el('button', { class: 'btn primary', onclick: () => m.close() }, 'Done')));
+    const m = openModal(content);
+  }
+
+  /* ---------------- §26 calibration panel ---------------- */
+
+  function openCalibration() {
+    const rep = Calibration.report();
+    const listEl = U.el('div', { class: 'modal-body' });
+    listEl.append(U.el('p', { class: 'set-sub', style: 'max-width:460px;line-height:1.5' },
+      'How Solstice\'s plans and predictions hold up against reality, computed on-device from your own outcomes. Descriptive only — nothing here changes the scheduler automatically.'));
+    if (!rep.sufficientData) {
+      listEl.append(U.el('div', { class: 'tsk-empty' },
+        `Not enough history yet (${rep.samples.outcomes} completed outcomes; need ${rep.minSamplesRequired}). ` +
+        'Use Solstice for a while — finish sessions with the timer, and this panel will fill in.'));
+    } else {
+      const rows = [];
+      if (rep.plannedVsActual) rows.push(['Planned vs actual',
+        `${rep.plannedVsActual.meanActualOverPlanned}× · median error ${rep.plannedVsActual.medianAbsErrorPct}% — ${rep.plannedVsActual.note}`]);
+      if (rep.deadlineSuccess) rows.push(['Deadline success', `${rep.deadlineSuccess.rate} (${rep.deadlineSuccess.met}/${rep.deadlineSuccess.total})`]);
+      if (rep.planStability) rows.push(['Plan stability', `${rep.planStability.meanReschedulesPerTask} reschedules/task — ${rep.planStability.note}`]);
+      for (const [k, v] of rows) listEl.append(U.el('div', { class: 'set-row' }, U.el('div', { class: 'set-label' }, k), U.el('div', { class: 'set-sub' }, v)));
+      for (const k of ['warningPrecision', 'falseWarningRate', 'repairAcceptance', 'repairSuccess', 'unusedSafetyBuffer']) {
+        listEl.append(U.el('div', { class: 'set-row' }, U.el('div', { class: 'set-label' }, k.replace(/([A-Z])/g, ' $1').replace(/^./, c => c.toUpperCase())),
+          U.el('div', { class: 'set-sub' }, rep[k])));
+      }
+    }
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' }, U.el('h2', null, 'Calibration')),
+      listEl,
+      U.el('div', { class: 'modal-foot' }, U.el('button', { class: 'btn primary', onclick: () => m2.close() }, 'Done')));
+    const m2 = openModal(content);
+  }
+
   function openSubManager() {
     const listEl = U.el('div', { class: 'modal-body' });
 
@@ -1318,6 +1537,7 @@ const UI = (() => {
     toast, openModal, confirmModal, scopeDialog,
     openEventPopover, closePopover, openDayPopover, openEventModal, openCalModal,
     openSettings, openHelp, recurText, occWhenText,
+    openSyncManager, openRoutineManager, openCalibration,
     renderSidebar, renderMinical, renderCalList, renderUpcoming,
     init, closeTop, highlight,
     get currentOcc() { return currentOcc; }
