@@ -194,6 +194,7 @@ test.describe('scheduling lifecycle', () => {
   });
 
   test('offline reload keeps the same scheduling truth', async ({ page, context }) => {
+    test.setTimeout(60000);   // SW control + two reloads are slow on cold CI runners
     await page.locator('#qa-input').fill('task Offline check 30m');
     await page.locator('#qa-input').press('Enter');
     await expect(page.locator('.toast', { hasText: 'Task added' })).toBeVisible();

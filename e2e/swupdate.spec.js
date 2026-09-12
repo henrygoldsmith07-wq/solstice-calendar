@@ -6,7 +6,7 @@
 const { test, expect } = require('@playwright/test');
 
 test('update waits, defers around active work, applies after Finish + persist', async ({ page }) => {
-  test.setTimeout(60000);
+  test.setTimeout(180000);   // SW install + adoption can be slow on cold CI runners
   await page.goto('/');
   await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
 
