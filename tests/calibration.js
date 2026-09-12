@@ -24,7 +24,7 @@ const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); 
   const empty = Calibration.report();
   eq(empty.samples.outcomes, 0, 'empty store → zero samples');
   eq(empty.sufficientData, false, 'insufficient data flagged');
-  eq(empty.warningPrecision, 'unavailable — warnings are not yet logged with outcomes', 'un-instrumented metric honestly unavailable');
+  ok(String(empty.warningPrecision).startsWith('unavailable'), 'warning precision withheld until enough warning days are logged');
   ok(empty.plannedVsActual === null, 'no fabricated ratios without data');
 
   /* synthetic longitudinal use: 60 completed tasks with outcomes */
@@ -47,6 +47,34 @@ const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); 
   eq(rep.planStability.meanReschedulesPerTask, 1, 'plan stability (mean reschedules: mean of i%3)');
   ok(rep.caveat.includes('no scheduler change'), '§26/§27 guardrail stated in the report');
   await Store.flush();
+
+  /* ---------- warning precision instrumentation (§26) ---------- */
+  {
+    const today = U.today();
+    const daysAgo = n => U.addDays(today, -n);
+    // 12 past warning days: 6 materialized (miss/reschedule within 7d), 6 did not
+    for (let i = 1; i <= 12; i++) {
+      Store.setSyncRow("warnlog:" + daysAgo(i) + ":collide", { date: daysAgo(i), kind: "collide", at: Date.now() });
+      if (i <= 6) {
+        Store.outcomes().push({ id: "wout" + i, taskId: "t" + i, title: "W" + i, project: "",
+          plannedMin: 60, placedMin: 60, actualMin: 70, reschedules: 1, deadlineMet: false,
+          completedAt: new Date(daysAgo(i - (i - 1) >= 0 ? 0 : 0) + "T12:00:00").getTime() + i * 3600e3,
+          completed: true });
+      }
+    }
+    const rep = Calibration.report();
+    ok(typeof rep.warningPrecision === "object" && rep.warningPrecision.total === 12,
+      "warning precision computed from logged warning days");
+    ok(rep.falseWarningRate && typeof rep.falseWarningRate.rate === "number", "false-warning rate reported");
+    // recordWarning dedupes per day+kind: re-recording today's collide is inert
+    const before = Object.keys(Store.allSyncRows()).filter(k => k.startsWith("warnlog:")).length;
+    Calibration.recordWarning("collide", null);          // today+collide — logged once above? no: past days only → 1 new row
+    Calibration.recordWarning("collide", null);          // dedupe: no second row
+    Calibration.recordWarning("collide", null);          // still deduped
+    const after = Object.keys(Store.allSyncRows()).filter(k => k.startsWith("warnlog:")).length;
+    eq(after, before + 1, "one new row despite three recordWarning calls (dedupe per day+kind)");
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

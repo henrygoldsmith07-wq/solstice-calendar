@@ -200,6 +200,11 @@ const App = (() => {
           { label: 'Review', onClick: () => Views.openToday() });
       }
       lastRiskKey = key;
+      /* §26: log the day's warning (once per day+kind) so warning precision
+         and the false-warning rate become measurable instead of unavailable */
+      if (top && globalThis.Calibration && Calibration.recordWarning) {
+        Calibration.recordWarning(top.kind, top.deadline || null);
+      }
     } catch (e) { /* the watch must never break the app */ }
   }
 
@@ -265,6 +270,13 @@ const App = (() => {
     bindPersistenceStatus();
     initSync();
     initRoutines();
+    // §24: surface quarantined records once — nothing silent, nothing scary
+    try {
+      const q = Store.integrityReport().quarantined.length;
+      if (q && globalThis.UI && UI.toast) {
+        UI.toast(q + ' damaged record' + (q > 1 ? 's' : '') + ' isolated on load — see Settings → Data health');
+      }
+    } catch (e) { /* report is best-effort */ }
     bindKeys();
     bindFileInput();
     bindDrop();
@@ -438,6 +450,23 @@ const App = (() => {
       });
     });
     Store.onChange(() => maybeShowSyncConflicts());
+
+    /* background sync: pull/push each connected provider on an interval
+       (Settings → Calendar sync → Background sync; default hourly, 0 = off).
+       Failures are silent — the queue and cursors stay consistent. */
+    let lastSyncRun = 0;
+    setInterval(() => {
+      const min = +Store.settings().syncIntervalMin;
+      if (!min || !navigator.onLine || document.visibilityState === 'hidden') return;
+      if (Date.now() - lastSyncRun < min * 60000) return;
+      lastSyncRun = Date.now();
+      Sync.getStatus().forEach(async st => {
+        if (!st.connected) return;
+        for (const calId of Object.keys(st.calendars)) {
+          try { await Sync.syncCalendar(st.provider, calId); } catch (e) { /* silent */ }
+        }
+      });
+    }, 60000);
   }
 
   /* §21/§22: keep routine occurrences in sync with reality — materialize on

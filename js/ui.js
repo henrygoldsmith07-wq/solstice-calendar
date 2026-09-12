@@ -741,7 +741,16 @@ const UI = (() => {
 
     const subBtn = U.el('button', { class: 'btn' }, 'Manage…');
     subBtn.addEventListener('click', () => openSubManager());
-const syncBtn = U.el('button', { class: 'btn' }, 'Manage…');    syncBtn.addEventListener('click', () => { closeTop(); openSyncManager(); });    const routinesBtn = U.el('button', { class: 'btn' }, 'Manage…');    routinesBtn.addEventListener('click', () => { closeTop(); openRoutineManager(); });    const calBtn = U.el('button', { class: 'btn' }, 'View…');    calBtn.addEventListener('click', () => { closeTop(); openCalibration(); });
+    const syncBtn = U.el('button', { class: 'btn' }, 'Manage…');
+    syncBtn.addEventListener('click', () => { closeTop(); openSyncManager(); });
+    const syncSel = mkSel([['0', 'Off'], ['15', 'Every 15 min'], ['60', 'Hourly'], ['360', 'Every 6 h']],
+      Store.settings().syncIntervalMin || 0, v => Store.setSetting('syncIntervalMin', +v));
+    const routinesBtn = U.el('button', { class: 'btn' }, 'Manage…');
+    routinesBtn.addEventListener('click', () => { closeTop(); openRoutineManager(); });
+    const calBtn = U.el('button', { class: 'btn' }, 'View…');
+    calBtn.addEventListener('click', () => { closeTop(); openCalibration(); });
+    const healthBtn = U.el('button', { class: 'btn' }, 'View…');
+    healthBtn.addEventListener('click', () => { closeTop(); openDataHealth(); });
 
     const body = U.el('div', { class: 'modal-body' },
       row('Theme', themeSel),
@@ -756,7 +765,9 @@ const syncBtn = U.el('button', { class: 'btn' }, 'Manage…');    syncBtn.addEve
         'Minutes per day · rest threshold · rest length (0 cap = unlimited)'),
       row('Display timezone', tzDisplaySel, 'Travel mode: show events in this zone'),
       row('Secondary axis', tzSecSel, 'Week/Day second time column'),
-      row('Calendar sync', syncBtn, 'Optional two-way Google / Outlook sync — off until connected'),
+      row('Calendar sync', U.el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end' }, syncBtn, syncSel),
+        'Optional two-way Google / Outlook sync — off until connected · background pull/push interval'),
+      row('Data health', healthBtn, 'Quarantined/damaged records found on load — detect, isolate, recover'),
       row('Routines', routinesBtn, 'Flexible intent like "Gym 3x/week" — sessions adapt to reality'),
       row('Calibration', calBtn, 'How your plans hold up against reality (on-device)'),
       row('Subscriptions', subBtn, 'Read-only .ics feeds — refresh on interval'),
@@ -1352,6 +1363,36 @@ const syncBtn = U.el('button', { class: 'btn' }, 'Manage…');    syncBtn.addEve
     const m = openModal(content);
   }
 
+  /* ---------------- §24 data health ---------------- */
+
+  function openDataHealth() {
+    const listEl = U.el('div', { class: 'modal-body' });
+    const rep = Store.integrityReport();
+    listEl.append(U.el('p', { class: 'set-sub', style: 'max-width:460px;line-height:1.5' },
+      'What Solstice found while loading your data. Damaged records are isolated — never deleted, never wiped — so your healthy data stays intact and nothing is lost without your say-so.'));
+    if (!rep.quarantined.length) {
+      listEl.append(U.el('div', { class: 'tsk-empty' }, 'All stored records parsed cleanly. Nothing is quarantined.'));
+    } else {
+      listEl.append(U.el('div', { class: 'set-sub' }, rep.quarantined.length + ' quarantined record(s):'));
+      for (const q of rep.quarantined) {
+        listEl.append(U.el('div', { class: 'set-row' },
+          U.el('div', { class: 'set-label' }, q.store + (q.key != null ? ' · ' + q.key : '')),
+          U.el('div', { class: 'set-sub' }, q.reason)));
+      }
+      listEl.append(U.el('p', { class: 'set-sub', style: 'max-width:460px' },
+        'Quarantined rows are still on disk. Use Export backup (Settings) to keep a copy before any cleanup.'));
+    }
+    const st = Store.persistenceStatus();
+    listEl.append(U.el('div', { class: 'set-row' },
+      U.el('div', { class: 'set-label' }, 'Storage'),
+      U.el('div', { class: 'set-sub' }, 'state: ' + st.state + (st.stale ? ' · tab is out of date — reload' : ''))));
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' }, U.el('h2', null, 'Data health')),
+      listEl,
+      U.el('div', { class: 'modal-foot' }, U.el('button', { class: 'btn primary', onclick: () => m3.close() }, 'Done')));
+    const m3 = openModal(content);
+  }
+
   /* ---------------- §26 calibration panel ---------------- */
 
   function openCalibration() {
@@ -1570,7 +1611,7 @@ const syncBtn = U.el('button', { class: 'btn' }, 'Manage…');    syncBtn.addEve
     toast, openModal, confirmModal, scopeDialog,
     openEventPopover, closePopover, openDayPopover, openEventModal, openCalModal,
     openSettings, openHelp, recurText, occWhenText,
-    openSyncManager, openRoutineManager, openCalibration,
+    openSyncManager, openRoutineManager, openCalibration, openDataHealth,
     renderSidebar, renderMinical, renderCalList, renderUpcoming,
     init, closeTop, highlight,
     get currentOcc() { return currentOcc; }

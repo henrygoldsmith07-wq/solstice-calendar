@@ -350,6 +350,9 @@ const Store = (() => {
           remoteRuns.delete(m.key);
           remoteRunSeen.delete(m.key);
           for (const fn of sessionListeners) { try { fn({ kind: 'remote-stop', key: m.key }); } catch (err2) { console.error(err2); } }
+          // a remote pause/finish/close changes live state without necessarily
+          // leaving a fresh commit behind (e.g. pagehide release): adopt it
+          maybeRebase(null).catch(err2 => console.error('rebase after stop', err2));
         }
       }
     };
@@ -369,6 +372,21 @@ const Store = (() => {
         if (b2.active && b2.runStart != null) bcPost({ type: 'session', kind: 'heartbeat', key: t2.id + '|' + i2, owner: tabId });
       });
     }, CLAIM_HEARTBEAT_MS);
+
+    /* §7: releasing on close — other tabs reclaim a closed tab's running
+       block INSTANTLY instead of waiting out the claim TTL. (The elapsed
+       time up to the last heartbeat stays banked via runStart on disk.) */
+    const releaseClaimsOnExit = () => {
+      try {
+        for (const t2 of db.tasks) (t2.blocks || []).forEach((b2, i2) => {
+          if (b2.active && b2.runStart != null) bcPost({ type: 'session', kind: 'stop', key: t2.id + '|' + i2 });
+        });
+      } catch (e) { /* db gone — nothing to release */ }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', releaseClaimsOnExit);
+      window.addEventListener('beforeunload', releaseClaimsOnExit);
+    }
   }
 
   /* ---- diff-based delta writer ---- */
