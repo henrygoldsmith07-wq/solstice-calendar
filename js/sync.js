@@ -109,6 +109,7 @@ const GoogleAdapter = {
      COMPLETE round, so an intermediate failure keeps the previous cursor. */
   async pull(t, remoteCalendarId, cursor) {
     const events = [], deleted = [];
+    let malformed = 0;
     let pageToken, syncToken = cursor && cursor.syncToken;
     for (;;) {
       const q = new URLSearchParams({ maxResults: '250', showDeleted: 'true', singleEvents: 'false' });
@@ -124,7 +125,7 @@ const GoogleAdapter = {
       if (!r.ok) throw httpError('google pull', r);
       const j = await safeJson(r);
       for (const it of (j.items || [])) {
-        if (!it || !it.id) continue;                       // malformed item — skip
+        if (!it || !it.id) { malformed++; continue; }      // §3: malformed — counted, skipped
         if (it.status === 'cancelled') { deleted.push(it.id); continue; }
         if (!inHorizon(it.start, it.end)) continue;        // §4: never import outside the horizon
         events.push(this.toLocal(it));
@@ -133,9 +134,12 @@ const GoogleAdapter = {
       syncToken = j.nextSyncToken || syncToken;            // only after the last page
       break;
     }
-    return { events, deleted, cursor: syncToken ? { syncToken } : null };
+    return { events, deleted, malformed, cursor: syncToken ? { syncToken } : null };
   },
 
+  /* §8 identity-helper contract: these operate ONLY on RAW provider payloads
+     (push responses). pull() output is already normalized — SyncCore reads
+     remoteEventId/remoteVersion directly and must never call these. */
   versionOf(remote) { return remote.etag || String(remote.updated || ''); },
   remoteIdOf(remote) { return remote.id; },
 
@@ -228,6 +232,7 @@ const MicrosoftAdapter = {
      failure throws, so the caller keeps the previous stable link. */
   async pull(t, remoteCalendarId, cursor) {
     const events = [], deleted = [];
+    let malformed = 0;
     let url = cursor && cursor.deltaLink;
     if (!url) {
       const base = remoteCalendarId === 'primary' ? `${this.api}/calendarView/delta`
@@ -245,17 +250,18 @@ const MicrosoftAdapter = {
       if (!r.ok) throw httpError('ms pull', r);
       const j = await safeJson(r);
       for (const it of (j.value || [])) {
-        if (!it || !it.id) continue;
+        if (!it || !it.id) { malformed++; continue; }
         if (it['@removed'] || it.isCancelled) { deleted.push(it.id); continue; }
         if (!inHorizon(it.start, it.end)) continue;
         events.push(this.toLocal(it));
       }
       if (j['@odata.nextLink']) { url = j['@odata.nextLink']; continue; }   // follow pages verbatim — no extra params
-      if (j['@odata.deltaLink']) return { events, deleted, cursor: { deltaLink: j['@odata.deltaLink'] } };
-      return { events, deleted, cursor: (cursor && cursor.deltaLink) ? { deltaLink: cursor.deltaLink } : null };
+      if (j['@odata.deltaLink']) return { events, deleted, malformed, cursor: { deltaLink: j['@odata.deltaLink'] } };
+      return { events, deleted, malformed, cursor: (cursor && cursor.deltaLink) ? { deltaLink: cursor.deltaLink } : null };
     }
   },
 
+  /* §8 identity-helper contract: RAW provider payloads only (see Google). */
   versionOf(remote) { return remote.changeKey || ''; },
   remoteIdOf(remote) { return remote.id; },
 
@@ -353,7 +359,15 @@ const Sync = (() => {
   }
 
   const connKey  = p => `conn:${p}`;
-  const mapKey   = (p, c, r) => `map:${p}:${c}:${r}`;
+  const validRemoteId = r => typeof r === 'string' && r.length > 0 && r !== 'undefined' && r !== 'null';
+  const mapKey   = (p, c, r) => {
+    if (!p || !c || !validRemoteId(r)) {
+      const e = /** @type {any} */ (new Error('invalid mapping identity: ' + p + '/' + c + '/' + r));
+      e.code = 'malformed';
+      throw e;
+    }
+    return `map:${p}:${c}:${r}`;
+  };
   const localKey = (p, l) => `mapl:${p}:${l}`;
   const qPrefix  = 'q:';
   const cflKey   = (p, c, r) => `conflict:${p}:${c}:${r}`;
@@ -363,7 +377,7 @@ const Sync = (() => {
   function setMap(p, c, r, row) {
     row.provider = p; row.remoteCalendarId = c; row.remoteEventId = r;
     S().setSyncRow(mapKey(p, c, r), row);
-    S().setSyncRow(localKey(p, row.localId), { remoteCalendarId: c, remoteEventId: r });
+    S().setSyncRow(localKey(p, row.localId), { provider: p, remoteCalendarId: c, remoteEventId: r });
   }
 
   /* ---------- connection lifecycle ---------- */
@@ -622,6 +636,28 @@ const Sync = (() => {
   }
 
   function createLocalFromRemote(p, c, remoteRow) {
+    /* §36 mapping repair: a quarantined malformed mapping may have preserved
+       a local event for this calendar — ADOPT it into the new mapping rather
+       than duplicating. */
+    for (const [k, q] of Object.entries(S().allSyncRows())) {
+      if (!k.startsWith('maprepair:')) continue;
+      const entry = (q.adopted || []).find(x => x.provider === p && x.remoteCalendarId === c && S().findEvent(x.localId));
+      if (entry) {
+        S().delSyncRow(k);
+        const localEv = S().findEvent(entry.localId);
+        const patch = applyRemoteToLocal(remoteRow);
+        if (remoteRow.recur) patch.recur = remoteRow.recur;
+        if (remoteRow.exdates && remoteRow.exdates.length) patch.exdates = remoteRow.exdates;
+        S().updateEvent(localEv.id, patch);
+        setMap(p, c, remoteRow.remoteEventId, {
+          localId: localEv.id, remoteVersion: remoteRow.remoteVersion,
+          lastSyncedVersion: remoteRow.remoteVersion,
+          localSig: localSignature(S().findEvent(localEv.id)),
+          ownership: 'remote', syncStatus: 'synced', lastSyncedAt: Date.now()
+        });
+        return localEv;
+      }
+    }
     /* §2 full-resync dedupe: a mapping for this remote id may already exist
        (reset cursor, changed horizon) — adopt the EXISTING local event. */
     const existing = mapOf(p, c, remoteRow.remoteEventId);
@@ -662,7 +698,9 @@ const Sync = (() => {
     const calState = (conn.calendars || {})[remoteCalendarId];
     if (calState && calState.selected === false) return { skipped: true };
 
-    const report = { pulled: 0, pushed: 0, deleted: 0, conflicts: 0, queued: 0, errors: 0 };
+    /* 0. §35: never build on legacy malformed mappings */
+    const quarantined = quarantineMalformedMaps();
+    const report = { pulled: 0, pushed: 0, deleted: 0, conflicts: 0, queued: 0, errors: 0, quarantined };
 
     /* 1. flush the offline queue first — local mutations reach the provider
           before we pull, so our own edits don't echo back as conflicts */
@@ -702,10 +740,20 @@ const Sync = (() => {
       if (res.reset) res = { events: [], deleted: [], cursor: null };   // provider keeps resetting — give up this round
     }
 
-    /* 3. apply pulled rows: masters, standalone events and §9 exceptions */
+    /* 3. apply pulled rows: masters, standalone events and §9 exceptions.
+       §1/§2: pull() already normalized these rows — SyncCore consumes the
+       COMMON REMOTE MODEL (remoteEventId / remoteVersion) directly. Rows
+       with missing identity are malformed: isolated, health-noted, skipped. */
+    report.malformed = res.malformed || 0;
+    report.errors += report.malformed;
     for (const remoteRow of (res.events || [])) {
-      const r = adapter.remoteIdOf(remoteRow);
-      const version = adapter.versionOf(remoteRow);
+      const r = remoteRow.remoteEventId;
+      const version = remoteRow.remoteVersion;
+      if (!provider || !remoteCalendarId || !r) {
+        noteHealth(provider, remoteCalendarId, { lastErrorKind: 'malformed' });
+        report.errors++;
+        continue;                                        // never map under undefined/null/''
+      }
       const cls = classifyRemote(provider, remoteRow);
 
       /* §9 exceptions attach to the MASTER's local event */
@@ -775,7 +823,9 @@ const Sync = (() => {
       const ev = S().findEvent(op.localId);
       if (!ev) return 'drop';                            // local row vanished
       const remote = await adapter.pushCreate(t, op.remoteCalendarId, adapter.toRemote(ev));
-      setMap(op.provider, op.remoteCalendarId, adapter.remoteIdOf(remote), {
+      const newRemoteId = adapter.remoteIdOf(remote);
+      if (!newRemoteId) { const e = /** @type {any} */ (new Error('provider create returned no remote id')); e.code = 'malformed'; throw e; }
+      setMap(op.provider, op.remoteCalendarId, newRemoteId, {
         localId: op.localId, remoteVersion: adapter.versionOf(remote),
         lastSyncedVersion: adapter.versionOf(remote),
         localSig: localSignature(S().findEvent(op.localId)),
@@ -917,10 +967,71 @@ const Sync = (() => {
     return worst;
   }
 
+  /* §34: remote-map integrity diagnostic. Healthy: undefinedRemoteIds = 0,
+     duplicateMappingKeys = 0, orphanMaps = 0. */
+  function mapDiagnostics() {
+    const rows = S().allSyncRows();
+    const mapRows = Object.keys(rows).filter(k => k.startsWith('map:') && !k.startsWith('mapl:'));
+    const active = mapRows.filter(k => rows[k] && rows[k].syncStatus !== 'quarantined');
+    const quarantinedMaps = mapRows.length - active.length;
+    const undefinedRemoteIds = active.filter(k => /:(undefined|null)?$/.test(k) || /:(undefined|null)$/.test(k)).length;
+    const reverseRows = Object.keys(rows).filter(k => k.startsWith('mapl:'));
+    const orphanMaps = active.filter(k => {
+      const m = rows[k];
+      return !m || !m.localId || !S().findEvent(m.localId);
+    }).length;
+    const brokenReverseMaps = reverseRows.filter(k => {
+      const v = rows[k];
+      if (!v || !v.remoteEventId || v.remoteEventId === 'undefined' || v.remoteEventId === 'null') return true;
+      // resolve by key structure when the row predates the provider field
+      const fromKey = k.startsWith('mapl:') ? k.slice(5).split(':')[0] : v.provider;
+      const prov = v.provider || fromKey;
+      return !rows['map:' + prov + ':' + v.remoteCalendarId + ':' + v.remoteEventId];
+    }).length;
+    const localMultiMap = {};
+    for (const k of mapRows) {
+      const m = rows[k];
+      if (m && m.localId) localMultiMap[m.localId] = (localMultiMap[m.localId] || 0) + 1;
+    }
+    const localEventsWithMultipleMaps = Object.values(localMultiMap).filter(n => n > 1).length;
+    return {
+      remoteMappingsTotal: mapRows.length,
+      quarantinedMaps,
+      undefinedRemoteIds,
+      orphanMaps,
+      brokenReverseMaps,
+      localEventsWithMultipleMaps,
+      healthy: undefinedRemoteIds === 0 && orphanMaps === 0 && brokenReverseMaps === 0
+    };
+  }
+
+  /* §35/§36: mappings created by older builds may carry undefined/null remote
+     ids. They are NEVER trusted: quarantined (detached, not deleted — local
+     edits are preserved), reverse links dropped, and the provider cursor for
+     that calendar is removed so the next sync performs a safe full resync
+     that recreates correct mappings. */
+  function quarantineMalformedMaps() {
+    const rows = S().allSyncRows();
+    const bad = Object.keys(rows).filter(k => k.startsWith('map:') && !k.startsWith('mapl:') &&
+      (/:(undefined|null)?$/.test(k) || (rows[k] && rows[k].remoteEventId != null && !validRemoteId(String(rows[k].remoteEventId)))));
+    const adopted = [];
+    for (const k of bad) {
+      const m = rows[k] || {};
+      S().setSyncRow(k, { ...m, syncStatus: 'quarantined', quarantinedAt: Date.now() });
+      if (m.localId && S().findEvent(m.localId)) {
+        adopted.push({ localId: m.localId, provider: m.provider, remoteCalendarId: m.remoteCalendarId });
+      }
+      if (m.localId) S().delSyncRow(localKey(m.provider, m.localId));
+      S().delSyncRow('cursor:' + m.provider + ':' + m.remoteCalendarId);   // force safe resync
+    }
+    if (adopted.length) S().setSyncRow('maprepair:' + Date.now(), { adopted, at: Date.now() });
+    return bad.length;
+  }
+
   function horizon() { return horizonWindow(); }
 
   return {
-    horizon, freshness, worstFreshness,
+    horizon, freshness, worstFreshness, mapDiagnostics, quarantineMalformedMaps,
     getStatus, connect, disconnect, setCalendarSelected,
     syncCalendar, pushLocalChange, flushQueue, queueDepth,
     listConflicts, resolveConflict, syncNow: syncCalendar, formatConflict,

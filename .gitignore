@@ -11,3 +11,4 @@ blob-report/
 release-state.json
 
 js/aikey.local.json
+js/public-config.js

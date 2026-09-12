@@ -48,14 +48,22 @@ const OAuth = (() => {
       .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     return { verifier, challenge };
   }
-  /* §12: production deployments configure client ids at deploy time
-     (<meta name="solstice-oauth-client-ids" content='{"google":"…"}'>).
-     The localStorage override is a DEVELOPER surface only. */
+  /* §12/§21/§22: production deployments inject PUBLIC client ids at build
+     time (scripts/build-config.cjs -> window.SOLSTICE_PUBLIC_CONFIG, from
+     SOLSTICE_GOOGLE_CLIENT_ID / SOLSTICE_MICROSOFT_CLIENT_ID env vars). The
+     meta-tag path remains for static deployments; the localStorage override
+     is a DEVELOPER surface only. */
   function productionClientIds() {
+    const win = (typeof window !== 'undefined' && window.SOLSTICE_PUBLIC_CONFIG) || {};
+    let meta = {};
     try {
-      const meta = typeof document !== 'undefined' && document.querySelector('meta[name="solstice-oauth-client-ids"]');
-      return meta ? (JSON.parse(meta.content || '{}') || {}) : {};
-    } catch (e) { return {}; }
+      const el = typeof document !== 'undefined' && document.querySelector('meta[name="solstice-oauth-client-ids"]');
+      meta = el ? (JSON.parse(el.content || '{}') || {}) : {};
+    } catch (e) { /* noop */ }
+    return {
+      google: win.googleClientId || meta.google || undefined,
+      microsoft: win.microsoftClientId || meta.microsoft || undefined
+    };
   }
   function clientIds() {
     const prod = productionClientIds();
@@ -120,13 +128,13 @@ const OAuth = (() => {
      ids are PUBLIC configuration; secrets never live here. */
   function configurationStatus() {
     const ids = clientIds();
+    const prod = productionClientIds();
     return {
       google: { configured: !!ids.google, clientId: ids.google || null },
       microsoft: { configured: !!ids.microsoft, clientId: ids.microsoft || null },
       origin: (typeof location !== 'undefined') ? location.origin : null,
-      productionConfigured: typeof document !== 'undefined' &&
-        !!document.querySelector('meta[name="solstice-oauth-client-ids"]'),
-      note: 'client ids are public configuration; secrets stay out of the frontend'
+      productionConfigured: !!(prod.google && prod.microsoft),
+      note: 'client ids are public configuration injected at deploy time; secrets stay out of the frontend'
     };
   }
 

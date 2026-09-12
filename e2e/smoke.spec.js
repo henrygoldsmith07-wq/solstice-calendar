@@ -121,6 +121,14 @@ test('§31 deployed OAuth surface: callback route boots, connect flows initiated
   const cfg = await page.evaluate(() => window.OAuth && window.OAuth.configurationStatus());
   expect(cfg, 'OAuth.configurationStatus exposed').toBeTruthy();
   expect(String(cfg.origin).startsWith("http")).toBe(true);
+  /* §24/§25: on a DEPLOYED site both providers must be configured — Connect
+     Google must never only say "OAuth not configured" in production. Local
+     dev runs assert the mechanism without requiring real ids. */
+  if (process.env.SOLSTICE_SMOKE_URL) {
+    expect(cfg.google.configured, 'deployed Google client id configured').toBe(true);
+    expect(cfg.microsoft.configured, 'deployed Microsoft client id configured').toBe(true);
+    expect(cfg.productionConfigured, 'production OAuth configuration injected').toBe(true);
+  }
   const devHidden = await page.locator('.modal input[placeholder*="client id"]').first().isVisible().catch(() => false);
   expect(devHidden, 'client-id input hidden until Developer section is opened').toBe(false);
   const fatal = errors.filter(t => !/favicon|net::|Failed to load resource|ERR_|404/i.test(t));
