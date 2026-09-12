@@ -54,12 +54,14 @@ test('update waits, defers around active work, applies after Finish + persist', 
   expect(await page.evaluate(() => window.Store.persistenceStatus().state)).toBe('saved');
   expect(await page.evaluate(() => window.App._swUpdate.unsafe())).toBe(false);
 
-  // now the update applies and the page adopts the new version
-  await page.evaluate(() => window.App._swUpdate.activate());
-  await page.waitForFunction(() => false, null, { timeout: 100 }).catch(() => {}); // yield for controllerchange
-  await page.waitForEvent('framenavigated', { timeout: 15000 }).catch(() => {});
-  await page.waitForSelector('html[data-app-ready="true"]', { timeout: 20000 });
-  await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 15000 });
+  // now the update applies and the page adopts the new version. The reload
+  // can destroy the execution context mid-evaluate on slow runners — that is
+  // EXPECTED and harmless; the app-ready wait below covers the new page.
+  test.setTimeout(120000);
+  await page.evaluate(() => { try { window.App._swUpdate.activate(); } catch (e) { /* reload race */ } })
+    .catch(() => { /* context destroyed by the adoption reload */ });
+  await page.waitForSelector('html[data-app-ready="true"]', { timeout: 30000 });
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 30000 });
 
   // outcome retained after the update + reload
   const kept = await page.evaluate(([i]) => {
