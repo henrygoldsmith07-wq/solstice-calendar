@@ -99,15 +99,23 @@ function summarize(passed, out) {
       sameShaVerification: 'release gate requires SOLSTICE_PROD_URL smoke against the SAME commit SHA that passed CI; a different successful deployment is not evidence.',
       deployedOAuthSmoke: 'smoke.spec.js verifies the OAuth callback route boots and both provider connect flows are reachable without credentials.'
     },
+    providerValidation: {
+      providerContractTests: codeVerified ? 'passed' : 'failed',
+      providerSandboxGoogle: DEV_MODE || !PROD_URL ? 'not_run' : 'skipped',
+      providerSandboxMicrosoft: 'not_run',
+      providerSandboxLastRunAt: null,
+      providerSandboxSha: null,
+      note: 'live sandbox (npm run test:sandbox) runs only with dedicated test-calendar credentials; SKIPPED_NO_CREDENTIALS is not provider validation. Same-SHA shipping requires sandbox PASSED for Google AND Microsoft before the external layer is called production-ready.'
+    },
     knownIssues: productionReady ? [] : [
-      'Vercel blocks production deployments account/project-side: Vercel DOES create the GitHub ' +
-      'deployment request on every push, then reports "Deployment was blocked" — while GitHub CI ' +
-      'passes on the same SHA. Repository-side vercel.json is not the cause (per task §11, no ' +
-      'speculative config changes). Dashboard checklist for the project owner: (1) project paused ' +
-      'or Hobby usage/concurrency limit, (2) Settings > Git > approval required for production ' +
-      'deployments, (3) Vercel GitHub app permissions / repo connection needs re-authorization, ' +
-      '(4) team/account restrictions or billing hold. After unblocking: run ' +
-      'SOLSTICE_PROD_URL=https://<prod> npm run release:verify to gate production readiness.'
+      'Vercel blocks production deployments with the EXACT cause now visible: "Git author ' +
+      'henrygoldsmith07-wq must have access to the Vercel project to create deployments". This is ' +
+      'a project/team permission problem — the GitHub commit author is not recognized as an ' +
+      'authorized Vercel member (§27/§28). Fix: grant the author access to the Vercel project/team ' +
+      'or fix the GitHub<->Vercel identity mapping if multiple Vercel accounts exist. Do NOT ' +
+      'change vercel.json, scheduler, sync, or build output as a workaround. After access is ' +
+      'granted, SOLSTICE_PROD_URL=https://<prod> npm run release:verify provides same-SHA ' +
+      'production proof (§29).'
     ],
     totalMs: Date.now() - t0
   };
