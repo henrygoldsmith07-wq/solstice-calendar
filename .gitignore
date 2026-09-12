@@ -2,13 +2,10 @@ node_modules/
 Thumbs.db
 .DS_Store
 *.log
-
 # Playwright / CI artifacts
 test-results/
 playwright-report/
 blob-report/
 .playwright/
 release-state.json
-
 js/aikey.local.json
-js/public-config.js
