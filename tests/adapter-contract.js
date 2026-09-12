@@ -52,7 +52,7 @@ const CAL = 'cal@example.com';
     ok(t.calls[0].url.includes('syncToken=') === false && t.calls[1].url.includes('pageToken=P2') && t.calls[2].url.includes('pageToken=P3'), 'pageToken chains across pages');
     eq(res.events.length, 2, 'items from all pages combined');
     eq(res.deleted, ['e3'], 'cancellations on later pages become deletions');
-    eq(res.cursor, { syncToken: 'ST-NEW' }, 'nextSyncToken persisted only after the last page');
+    eq(res.cursor, { syncToken: 'ST-NEW' }, 'nextSyncToken persisted only after the last page (contract:events-paging)');
     ok(t.calls[0].url.includes('timeMin=') && t.calls[0].url.includes('timeMax='), 'initial full sync is horizon-bounded');
     // incremental round: no timeMin/timeMax, sends stored syncToken
     const t2 = httpScript([
@@ -121,7 +121,7 @@ const CAL = 'cal@example.com';
     eq(t.calls[1].url, 'https://graph.microsoft.com/v1.0/me/calendarView/delta?$skiptoken=ABC', 'nextLink followed verbatim (no extra params)');
     eq(res.events.length, 1, 'deleted event removed from events');
     eq(res.deleted, ['m2'], '@removed becomes deletion');
-    eq(res.cursor, { deltaLink: 'https://graph.microsoft.com/v1.0/me/calendarView/delta?$deltatoken=FINAL' }, 'final deltaLink returned only at round end');
+    eq(res.cursor, { deltaLink: 'https://graph.microsoft.com/v1.0/me/calendarView/delta?$deltatoken=FINAL' }, 'final deltaLink returned only at round end (contract:ms-delta-paging)');
     // changed + deleted in an incremental round
     const t2 = httpScript([
       { status: 200, body: { value: [{ id: 'm1', changeKey: 'k1b', subject: 'Meeting moved', start: { dateTime: '2026-09-14T11:00:00.000', timeZone: 'UTC' }, end: { dateTime: '2026-09-14T12:00:00.000', timeZone: 'UTC' } }], '@odata.deltaLink': 'https://graph.microsoft.com/v1.0/me/calendarView/delta?$deltatoken=F2' } }
@@ -181,7 +181,7 @@ const CAL = 'cal@example.com';
 {
   const one = httpScript([{ status: 200, body: { items: [{ id: 'a@x', summary: 'A', selected: true }] } }]);
   const oneRes = await GA.listCalendars(one);
-  eq(oneRes.length, 1, 'calendarList: single page');
+  eq(oneRes.length, 1, 'calendarList: single page (contract:cal-list-paging)');
   const multi = httpScript([
     { status: 200, body: { items: [{ id: 'a@x', summary: 'A', selected: true }, { id: 'b@x', summary: 'B', selected: false }], nextPageToken: 'P2' } },
     { status: 200, body: { items: [{ id: 'a@x', summary: 'A dup across pages' }, { id: 'c@x', summary: 'C', selected: true }], nextPageToken: 'P3' } },
@@ -252,6 +252,25 @@ const CAL = 'cal@example.com';
   const disconnected = Sync.freshness('fake2', 'nope');
   eq(disconnected.state, 'disconnected', 'disconnected is its own state');
   ok(typeof Sync.worstFreshness === 'function', 'worst-freshness helper exposed for the warning UX');
+}
+  process.exit(fail ? 1 : 0);
+/* ---------- §22 Microsoft calendar-list pagination ---------- */
+{
+  const multi = httpScript([
+    { status: 200, body: { value: [{ id: 'calA', name: 'A', isDefaultCalendar: true }, { id: 'calB', name: 'B' }], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/calendars?$skiptoken=X' } },
+    { status: 200, body: { value: [{ id: 'calA', name: 'A dup' }, { id: 'calC', name: 'C' }], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/calendars?$skiptoken=Y' } },
+    { status: 200, body: { value: [{ id: 'calD', name: 'D' }] } }
+  ]);
+  const res = await MA.listCalendars(multi);
+  eq(res.map(c => c.remoteCalendarId), ['calA', 'calB', 'calC', 'calD'], 'ms calendarList: pages merged duplicate-safe (contract:ms-cal-list-paging)');
+  ok(multi.calls[1].url === 'https://graph.microsoft.com/v1.0/me/calendars?$skiptoken=X', 'ms nextLink followed verbatim');
+  const fail2 = httpScript([
+    { status: 200, body: { value: [{ id: 'calA' }], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/calendars?$skiptoken=X' } },
+    { status: 500, body: {} }
+  ]);
+  let threw = null;
+  try { await MA.listCalendars(fail2); } catch (e) { threw = e; }
+  ok(threw && threw.code === 'outage', 'ms calendarList second-page failure surfaces');
 }
 
 })().catch(e => { console.error(e); process.exit(1); });

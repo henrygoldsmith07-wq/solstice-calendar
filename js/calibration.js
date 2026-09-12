@@ -35,6 +35,32 @@ const Calibration = (() => {
   };
 
   function mean(a) { return a.length ? a.reduce((x, y) => x + y, 0) / a.length : null; }
+  function median(a) {
+    if (!a.length) return null;
+    const sorted = a.slice().sort((x, y) => x - y);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+
+  /* §37 evidence schema version: distinguishes legacy evidence from v2
+     linked evidence without rewriting history. */
+  const EVIDENCE_SCHEMA_VERSION = 2;
+  function ensureEvidenceMigrated() {
+    /* the legacy scan is idempotent and always-on: any settled prediction
+       without a link is conservatively excluded from new evidence, whenever
+       it is observed (a one-time pass would miss rows settled later) */
+    const ver = S().getSyncRow('evidenceSchemaVersion');
+    if (ver !== EVIDENCE_SCHEMA_VERSION) S().setSyncRow('evidenceSchemaVersion', EVIDENCE_SCHEMA_VERSION);
+    /* §36: predictions settled before linked evidence existed (no
+       settledByOutcomeId) must NOT silently become newly valid evidence —
+       mark them legacy and exclude them from band calibration. No links are
+       fabricated. */
+    for (const p of (S().predictions && S().predictions()) || []) {
+      if (p && p.settled && !p.settledByOutcomeId && !p.legacyUnlinked) {
+        p.legacyUnlinked = true;
+      }
+    }
+  }
 
   /* ---------- §15/§16 warning episodes ---------- */
 
@@ -66,6 +92,7 @@ const Calibration = (() => {
       kind, deadline: deadline || null,
       taskIds: taskIds || [],
       planVersion: (extra && extra.planVersion) || null,
+      planId: (extra && extra.planId) || null,
       planningStateHash: stateHash,
       remainingDemand: extra && extra.remainingDemand != null ? extra.remainingDemand : null,
       availableCapacity: extra && extra.availableCapacity != null ? extra.availableCapacity : null,
@@ -86,6 +113,7 @@ const Calibration = (() => {
     if (!w || !allowed.includes(outcome)) return false;
     w.status = outcome === 'resolved' ? 'resolved' : 'settled:' + outcome;
     w.settledAt = Date.now();
+    w.evaluationDefinitionVersion = 2;   // §11: never reinterpret old evidence silently
     if (note) w.settleNote = note;
     S().setSyncRow('warn:' + warningId, w);
     return true;
@@ -114,35 +142,49 @@ const Calibration = (() => {
     const falseAlarms = settled.filter(w => w.status === 'settled:false_alarm');
     const expired = settled.filter(w => w.status === 'settled:expired');
     const unresolved = attributable.filter(w => w.status === 'open' || w.status === 'resolved');
-    const settledCount = settled.length;
+    const correct = materialized.length + avoided.length;   // §6/§7: both are correctly identified risk
+    const falseAlarmsN = falseAlarms.length;
+    const unknownN = expired.length + unresolved.length;    // §9: insufficient evidence
+    const denominator = correct + falseAlarmsN;
     return {
       episodes: attributable.length,
-      settled: settledCount,
+      settled: settled.length,
       materialized: materialized.length,
       avoidedByRepair: avoided.length,
-      falseAlarms: falseAlarms.length,
+      falseAlarms: falseAlarmsN,
       expired: expired.length,
       unresolved: unresolved.length,
-      precision: settledCount >= MIN_WARNINGS
-        ? { rate: +(materialized.length / settledCount).toFixed(3),
-            note: 'materialized / settled — unresolved episodes excluded; repaired warnings counted as avoided, not false' }
-        : 'unavailable — ' + settledCount + ' settled episode(s) so far, need ' + MIN_WARNINGS
+      correct, unknown: unknownN,
+      precision: denominator >= MIN_WARNINGS
+        ? { rate: +(correct / denominator).toFixed(3), correct, falseAlarms: falseAlarmsN,
+            note: 'correct (materialized + avoided_by_repair) / (correct + false) — expired/unresolved excluded from the denominator (§6/§9)' }
+        : 'unavailable — ' + denominator + ' classifiable episode(s) so far, need ' + MIN_WARNINGS
     };
   }
 
   /* §18 recall: of OBSERVABLE failures (completed outcomes that missed their
      deadline), how many had an earlier warning on the same task? Failures
      that were never observed (task never completed) are not evidence. */
+  const RISK_KINDS = new Set(['remaining-work', 'overbooked', 'deadline', 'capacity', 'dependency']);
+  function warningCoversFailure(w, o) {
+    if (!(w.taskIds || []).includes(o.taskId)) return false;         // task match
+    if (w.createdAt > o.completedAt) return false;                    // created before the failure
+    if (!RISK_KINDS.has(w.kind)) return false;                        // matching warning type
+    /* horizon: the episode's deadline must cover the failure — a January
+       warning does not predict a March failure on an unrelated deadline */
+    const completedYmd = globalThis.SyncDates.utcToYmd(o.completedAt);
+    if (w.deadline && completedYmd > globalThis.U.addDays(w.deadline, 7)) return false;
+    return true;
+  }
   function recallStats() {
     const outcomes = (S().outcomes && S().outcomes()) || [];
     const failures = outcomes.filter(o => o && o.deadlineMet === false && o.completedAt);
     if (!failures.length) return { failures: 0, warned: 0, rate: 'unavailable — no realized deadline failures yet' };
-    const warned = failures.filter(o => episodeRows().some(w =>
-      (w.taskIds || []).includes(o.taskId) && w.createdAt <= o.completedAt)).length;
+    const warned = failures.filter(o => episodeRows().some(w => warningCoversFailure(w, o))).length;
     return {
       failures: failures.length, warned,
       rate: +(warned / failures.length).toFixed(3),
-      note: 'recall over OBSERVABLE failures only — tasks that never completed are not evidence'
+      note: 'episode-specific: task + kind + created-before + horizon covering — observable failures only (§10)'
     };
   }
 
@@ -150,22 +192,12 @@ const Calibration = (() => {
 
   /* Settlement marks the OPEN prediction for the task whose horizon covers
      the outcome — exactly once (settled flag + settledByOutcomeId). */
-  function settlePredictionForOutcome(outcome) {
-    if (!outcome || !outcome.taskId) return null;
-    const preds = (S().predictions && S().predictions()) || [];
-    // §20 idempotence: this outcome already settled a prediction → done
-    if (preds.some(p => p && p.settled && p.settledByOutcomeId === (outcome.id || null))) return null;
-    const candidates = preds.filter(p => p && p.taskId === outcome.taskId && !p.settled && !p.superseded);
-    if (!candidates.length) return null;
-    const covering = candidates
-      .filter(p => !p.createdAt || !outcome.completedAt || p.createdAt <= outcome.completedAt)
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    const target = covering[0] || null;
-    if (!target) return null;
-    target.settled = true;
-    target.settledByOutcomeId = outcome.id || null;
-    target.settledAt = Date.now();
-    return target;
+  /* §5: Calibration has NO independent settlement logic — the production
+     path is Store.settlePredictionForOutcome (selection rule + idempotence
+     live there). This thin wrapper exists for calibration-side callers. */
+  function settlePredictionForOutcome(outcome, facts) {
+    if (!S().settlePredictionForOutcome) return null;
+    return S().settlePredictionForOutcome(outcome, facts);
   }
 
   /* ---------- §24 repair quality ---------- */
@@ -197,8 +229,10 @@ const Calibration = (() => {
       acceptanceRate: opened >= 5 ? +(acceptedRows.length / opened).toFixed(3) : 'unavailable — need 5 proposals',
       smallestRepairQuality: measured.length >= 3
         ? { medianMinutesMoved: movedMin[Math.floor(movedMin.length / 2)],
-            robustnessImproved: improved.length, measured: measured.length }
+            robustnessImproved: improved.length, measured: measured.length,
+            note: 'robustness delta is the PREDICTED improvement — realized settlement below' }
         : 'unavailable — need 3 accepted repairs with before/after metrics',
+      repairSettlement: settleRepairs(),
       note: 'a rejected repair does not mean the warning was wrong (§23/§24 tracked separately)'
     };
   }
@@ -206,7 +240,15 @@ const Calibration = (() => {
   /* ---------- §19/§21/§22 robustness bands over SETTLED predictions ---------- */
 
   function robustnessBands() {
-    const preds = ((S().predictions && S().predictions()) || []).filter(p => p && p.settled && p.predictedRobustness != null);
+    ensureEvidenceMigrated();
+    const preds = ((S().predictions && S().predictions()) || [])
+      .filter(p => p && p.settled && p.predictedRobustness != null && !p.legacyUnlinked)
+      .map(p => {
+        /* the ledger stores robustness on a 0–100 scale while planning-side
+           predictions use 0–1 — normalize to 0–1 for banding */
+        const r = p.predictedRobustness > 1 ? p.predictedRobustness / 100 : p.predictedRobustness;
+        return { ...p, predictedRobustness: r };
+      });
     const outcomes = (S().outcomes && S().outcomes()) || [];
     const byOutcomeId = new Map(outcomes.map(o => [o.id, o]));
     const bands = [];
@@ -230,6 +272,57 @@ const Calibration = (() => {
     return bands;
   }
 
+  /* §32: realized repair settlement — successful / partially_successful /
+     failed / unknown, evaluated from the tasks the repair tried to protect.
+     Predicted improvement (robustness delta) and realized outcome stay separate. */
+  function settleRepairs() {
+    const rows = Object.entries(S().allSyncRows()).filter(([k]) => k.startsWith('repair:')).map(([, v]) => v);
+    const outcomes = (S().outcomes && S().outcomes()) || [];
+    const result = { successful: 0, partially_successful: 0, failed: 0, unknown: 0 };
+    for (const r of rows) {
+      if (r.accepted !== true || !r.appliedAt || !(r.taskIds || []).length) { result.unknown++; continue; }
+      const rel = outcomes.filter(o => o.taskId && r.taskIds.includes(o.taskId) && o.completedAt > r.appliedAt);
+      if (!rel.length) { result.unknown++; continue; }
+      const good = rel.filter(o => SUCCESS_DEFINITION.evaluate(o)).length;
+      if (good === rel.length) result.successful++;
+      else if (good > 0) result.partially_successful++;
+      else result.failed++;
+    }
+    return result;
+  }
+
+  /* §35: evidence-integrity diagnostic — orphan/duplicate links must be 0
+     in a healthy database. */
+  function diagnostics() {
+    ensureEvidenceMigrated();
+    const preds = (S().predictions && S().predictions()) || [];
+    const outcomes = (S().outcomes && S().outcomes()) || [];
+    const outcomeIds = new Set(outcomes.map(o => o && o.id).filter(Boolean));
+    const settled = preds.filter(p => p && p.settled);
+    const linked = settled.filter(p => p.settledByOutcomeId);
+    const orphanSettled = settled.filter(p => !p.settledByOutcomeId && !p.legacyUnlinked).length;
+    const brokenLinks = linked.filter(p => !outcomeIds.has(p.settledByOutcomeId)).length;
+    const linkCounts = {};
+    for (const p of linked) linkCounts[p.settledByOutcomeId] = (linkCounts[p.settledByOutcomeId] || 0) + 1;
+    const duplicateLinks = Object.values(linkCounts).filter(n => n > 1).length;
+    const linkedOutcomeIds = new Set(linked.map(p => p.settledByOutcomeId));
+    const orphanOutcomes = outcomes.filter(o => o && o.id && !linkedOutcomeIds.has(o.id)).length;
+    const byStatus = {};
+    for (const w of episodeRows()) byStatus[w.status] = (byStatus[w.status] || 0) + 1;
+    return {
+      predictionsTotal: preds.length,
+      predictionsOpen: preds.filter(p => p && !p.settled).length,
+      predictionsSettled: settled.length,
+      settledWithOutcomeLink: linked.length,
+      orphanSettledPredictions: orphanSettled,
+      outcomesTotal: outcomes.length,
+      outcomesWithoutLinkedPrediction: orphanOutcomes,
+      brokenLinks, duplicateLinks,
+      healthy: orphanSettled === 0 && brokenLinks === 0 && duplicateLinks === 0,
+      warningEpisodesByStatus: byStatus
+    };
+  }
+
   /* ---------- report ---------- */
 
   function report() {
@@ -250,13 +343,14 @@ const Calibration = (() => {
 
     return {
       generatedAt: Date.now(),
+      evidenceSchemaVersion: EVIDENCE_SCHEMA_VERSION,
       samples: { outcomes: done.length, predictions: openPreds.length, settledPredictions: predictions.filter(p => p.settled).length },
       sufficientData: done.length >= MIN_SAMPLES,
       minSamplesRequired: MIN_SAMPLES,
       successDefinition: { version: SUCCESS_DEFINITION.version, text: SUCCESS_DEFINITION.text },
       plannedVsActual: done.length ? {
         meanActualOverPlanned: +mean(ratios).toFixed(3),
-        medianAbsErrorPct: +(mean(absErr) * 100).toFixed(1),
+        medianAbsErrorPct: +(median(absErr) * 100).toFixed(1),   // §12: actual median (was mislabeled mean)
         note: '>1.00 means work consistently takes longer than planned'
       } : null,
       deadlineSuccess: deadline.total ? {
@@ -282,7 +376,7 @@ const Calibration = (() => {
 
   return {
     report, recordWarning, settleWarning, recordProposal, settlePredictionForOutcome,
-    warningStats, recallStats, robustnessBands, repairStats,
+    warningStats, recallStats, robustnessBands, repairStats, settleRepairs, diagnostics, ensureEvidenceMigrated,
     SUCCESS_DEFINITION, MIN_SAMPLES
   };
 })();

@@ -20,7 +20,8 @@
     "test:performance": "playwright test --grep @perf",
     "test:e2e": "playwright test --grep-invert \"@a11y|@perf\"",
     "release:dev": "node tests/release-readiness.cjs --dev",
-    "bench:stress": "node tests/stress.js"
+    "bench:stress": "node tests/stress.js",
+    "test:sandbox": "node tests/sandbox-live.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

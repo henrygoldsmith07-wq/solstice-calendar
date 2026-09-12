@@ -196,17 +196,30 @@ const MicrosoftAdapter = {
   provider: 'microsoft',
   api: 'https://graph.microsoft.com/v1.0/me',
 
+  /* §22: the calendar collection is paginated — follow @odata.nextLink
+     until exhausted, merging duplicate-safe by id. */
   async listCalendars(t) {
-    const r = await t.fetch(`${this.api}/calendars?$select=id,name,color,isDefaultCalendar&$top=100`);
-    if (!r.ok) throw httpError('ms listCalendars', r);
-    const j = await safeJson(r);
-    return (j.value || []).map(c => ({
-      remoteCalendarId: c.id,
-      name: c.name || c.id,
-      color: c.color && c.color !== 'auto' ? c.color : undefined,
-      primary: !!c.isDefaultCalendar,
-      selected: true
-    }));
+    const out = [], seen = new Set();
+    let url = `${this.api}/calendars?$select=id,name,color,isDefaultCalendar&$top=100`;
+    for (;;) {
+      const r = await t.fetch(url);
+      if (!r.ok) throw httpError('ms listCalendars', r);
+      const j = await safeJson(r);
+      for (const c of (j.value || [])) {
+        if (!c || !c.id || seen.has(c.id)) continue;
+        seen.add(c.id);
+        out.push({
+          remoteCalendarId: c.id,
+          name: c.name || c.id,
+          color: c.color && c.color !== 'auto' ? c.color : undefined,
+          primary: !!c.isDefaultCalendar,
+          selected: true
+        });
+      }
+      if (j['@odata.nextLink']) { url = j['@odata.nextLink']; continue; }
+      break;
+    }
+    return out;
   },
 
   /* §3: Graph delta contract. The initial round uses a BOUNDED calendarView

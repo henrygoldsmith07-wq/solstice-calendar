@@ -1037,7 +1037,7 @@ const Store = (() => {
       t.completedAt = completed ? Date.now() : null;
       for (const b of t.blocks || []) b.done = !!completed;
       // planning analytics: record the outcome + settle the backtest
-      if (completed) { recordOutcome(t, actualMin); settleLedger(id, actualMin, source, true); }
+      if (completed) { const oc = recordOutcome(t, actualMin); settleLedger(id, actualMin, source, true, oc); }
     });
   }
 
@@ -1067,14 +1067,30 @@ const Store = (() => {
       completed: true,
       blocks
     });
+    return db.outcomes[db.outcomes.length - 1];
   }
 
   /* Join a completion back to its stored prediction (backtest). Only a
      genuine actual is written; a null actual leaves the row open. */
-  function settleLedger(taskId, actualMin, source, completed) {
+  function settleLedger(taskId, actualMin, source, completed, outcome) {
+    /* §1/§2: with the linked outcome, use the ONE production settlement path
+       inside the SAME transaction — outcome persisted and prediction settled
+       atomically; a failure aborts both together. */
+    if (outcome) {
+      const t2 = findTask(taskId);
+      settlePredictionForOutcome(outcome, {
+        actualMin: actualMin != null ? Math.max(1, Math.round(actualMin)) : null,
+        source: source || (actualMin != null ? 'report' : null),
+        completed: !!completed,
+        reschedules: t2 ? (t2.rescheduleCount || 0) : null,
+        deadlineMet: t2 ? (!t2.deadline || U.today() <= t2.deadline) : true,
+        overrun: null
+      });
+      return;
+    }
     if (!globalThis.Ledger || !Ledger.settle) return;
     if (actualMin == null) { // no genuine duration yet, but completion is known
-      if (Store.settlePrediction) Store.settlePrediction(taskId, { actualMin: null, completed: !!completed, source: source || null });
+      settlePrediction(taskId, { actualMin: null, completed: !!completed, source: source || null });
       return;
     }
     const t = findTask(taskId);
@@ -1205,8 +1221,8 @@ const Store = (() => {
         t.completed = true;
         t.completedAt = Date.now();
         const total = sumGenuineActual(t);
-        recordOutcome(t, total);
-        settleLedger(id, total, effSource, true);
+        const oc = recordOutcome(t, total);
+        settleLedger(id, total, effSource, true, oc);
       } else if (t.completed) {
         t.completed = false; t.completedAt = null;
       }
@@ -1460,8 +1476,24 @@ const Store = (() => {
     return { planIn, res, days, profile: learned, preplan };
   }
 
+  let planSeq = 0;
   function scheduleTasks(ids, opts = {}) {
     const { planIn, res, days } = computePlan(ids, opts);
+    /* §30: plan provenance — which external-calendar freshness produced this
+       plan? Persisted so later staleness failures are auditable. */
+    try {
+      if (globalThis.Sync) {
+        const worst = globalThis.Sync.worstFreshness();
+        planSeq++;
+        setSyncRow('planprov:' + planSeq, {
+          planId: 'plan-' + planSeq, planVersion: planSeq, at: Date.now(),
+          externalCalendarFreshnessAtPlan: worst ? {
+            provider: worst.provider, state: worst.state,
+            lastSuccessAt: worst.lastSuccessAt || null
+          } : { state: 'disconnected' }
+        });
+      }
+    } catch (e) { /* provenance is best-effort */ }
     if (!planIn.length) return [];
     /* A plan the engine declared impossible (e.g. a dependency cycle makes
        buildPlan early-return without placements for the non-cycle tasks) must
@@ -2431,6 +2463,43 @@ const Store = (() => {
       if (list[i].taskId === taskId && !list[i].settled && !list[i].superseded) return list[i];
     return null;
   }
+  /* ---- §1/§3: THE production prediction-settlement path ----
+     Selection rule (documented, tested):
+       1. only predictions for outcome.taskId;
+       2. ignore superseded and already-settled rows;
+       3. ignore predictions created AFTER the outcome (no time travel);
+       4. of the survivors, settle the NEWEST one (latest replan reflects the
+          plan actually in force at completion);
+       5. settle EXACTLY ONE prediction — idempotent by outcome id, so
+          repeated calls / reloads never duplicate evidence.
+     Every settled prediction ends with settledByOutcomeId = outcome.id, so
+     Ledger and Calibration consume the same settled relationship (§13). */
+  function settlePredictionForOutcome(outcome, facts) {
+    facts = facts || {};
+    if (!outcome || !outcome.taskId) return null;
+    const oid = outcome.id || null;
+    // §4 idempotence: this outcome already settled a prediction -> done
+    const already = (db.predictions || []).find(p => p && p.settled && p.settledByOutcomeId === oid);
+    if (already) return already;
+    const candidates = (db.predictions || []).filter(p => p && p.taskId === outcome.taskId &&
+      !p.settled && !p.superseded &&
+      (!p.createdAt || !outcome.completedAt || p.createdAt <= outcome.completedAt));
+    if (!candidates.length) return null;
+    const target = candidates.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
+    target.settled = true;
+    target.settledByOutcomeId = oid;
+    target.settledAt = Date.now();
+    if (facts.actualMin != null) target.actualMin = facts.actualMin;
+    if (facts.source) target.source = facts.source;
+    target.completed = !!facts.completed;
+    if (facts.reschedules != null) target.reschedules = facts.reschedules;
+    if (facts.overrun != null) target.overrun = facts.overrun;
+    if (facts.deadlineMet != null) target.deadlineMet = !!facts.deadlineMet;
+    return target;
+  }
+
+  /* compatibility wrapper kept for legacy callers (Ledger null-actual path);
+     settlement AUTHORITY lives in settlePredictionForOutcome above. */
   function settlePrediction(taskId, facts) {
     const p = findOpenPrediction(taskId);
     if (!p) return null;
@@ -2442,7 +2511,6 @@ const Store = (() => {
     if (facts.overrun != null) p.overrun = facts.overrun;
     if (facts.deadlineMet != null) p.deadlineMet = !!facts.deadlineMet;
     p.settledAt = Date.now();
-    save();
     return p;
   }
 
@@ -2758,6 +2826,7 @@ const Store = (() => {
     events, cals, settings, setSetting, findEvent, calById, allCals, visibleCalIds, getData,
     onChange,
     persistenceStatus, retryPersistence, onPersistenceChange, rebase, onSessionEvent, hasActiveSession: hasActiveLocalRun,
+    latestPlanProvenance: () => { const keys = Object.keys(db.syncState || {}).filter(k => k.startsWith('planprov:')).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })); return keys.length ? db.syncState[keys[keys.length - 1]] : null; },
     getSyncRow, allSyncRows, setSyncRow, delSyncRow, integrityReport,
     tx, undo, redo, canUndo, canRedo, lastUndoLabel,
     addCal, updateCal, setCalVisible, deleteCal,
@@ -2766,7 +2835,7 @@ const Store = (() => {
     normalize, expand, occurrenceOf, holidaysFor,
     TASKS_CAL,
     outcomes: () => db.outcomes || [],
-    predictions, addPrediction, findOpenPrediction, settlePrediction, planRobustness, horizonModel, monitorStatus, repairContext, planningNow,
+    predictions, addPrediction, findOpenPrediction, settlePrediction, settlePredictionForOutcome, planRobustness, horizonModel, monitorStatus, repairContext, planningNow,
     tasks, findTask, normalizeTask,
     addTask, updateTask, removeTask, setTaskCompleted,
     toggleTaskBlock, completeBlock, startBlock, pauseBlock, resumeBlock, stopBlock, measuredMinutes, sessionState, skipBlock, sumGenuineActual,

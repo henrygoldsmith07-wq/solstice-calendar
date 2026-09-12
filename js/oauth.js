@@ -116,7 +116,34 @@ const OAuth = (() => {
     } catch (e) { return false; }
   }
 
-    /* §8: Google's supported browser flow is the Google Identity Services
+    /* §17/§19: configuration visibility + origin compatibility. OAuth client
+     ids are PUBLIC configuration; secrets never live here. */
+  function configurationStatus() {
+    const ids = clientIds();
+    return {
+      google: { configured: !!ids.google, clientId: ids.google || null },
+      microsoft: { configured: !!ids.microsoft, clientId: ids.microsoft || null },
+      origin: (typeof location !== 'undefined') ? location.origin : null,
+      productionConfigured: typeof document !== 'undefined' &&
+        !!document.querySelector('meta[name="solstice-oauth-client-ids"]'),
+      note: 'client ids are public configuration; secrets stay out of the frontend'
+    };
+  }
+
+  /* §19: verify the current origin can plausibly complete the flow BEFORE
+     opening the provider — a meaningful setup error beats an ambiguous
+     provider-side failure. Production origins must be https (localhost is
+     the explicit development exception). */
+  function validateOrigin(provider) {
+    if (typeof location === 'undefined') return { ok: true };
+    if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') return { ok: true, dev: true };
+    if (location.protocol !== 'https:') {
+      return { ok: false, error: provider + ' OAuth requires HTTPS outside localhost — this origin (' + location.origin + ') is not valid as a redirect target' };
+    }
+    return { ok: true };
+  }
+
+  /* §8: Google's supported browser flow is the Google Identity Services
      token client. The legacy hand-built response_type=token URL remains ONLY
      as a fallback for environments where the GIS script cannot load. */
   function loadGis() {
@@ -159,9 +186,17 @@ const OAuth = (() => {
     if (!cfg) throw new Error('unknown provider: ' + provider);
     const clientId = opts.clientId || clientIds()[provider];
     if (!clientId) throw new Error('missing OAuth client id for ' + provider);
+    const originCheck = validateOrigin(provider);
+    if (!originCheck.ok) throw new Error(originCheck.error);
     if (provider === 'google' && typeof document !== 'undefined') {
+      /* §20/§21: GIS is the ONLY normal Google route. If it cannot load we
+         fail honestly ("temporarily unavailable — Retry") instead of
+         silently downgrading to a legacy flow. The hand-built URL below is
+         reachable ONLY through the explicit developer fallback flag. */
       const gis = await connectGoogleGis(clientId);
-      if (gis) return gis;                             // §8 supported flow succeeded
+      if (gis) return gis;
+      const legacyAllowed = (() => { try { return localStorage.getItem('solstice.oauth.legacyGoogleFallback') === '1'; } catch (e) { return false; } })();
+      if (!legacyAllowed) { const e = /** @type {any} */ (new Error('Google sign-in temporarily unavailable — the Identity Services script failed to load. [Retry]')); e.code = 'gis-unavailable'; throw e; }
     }
     const redirectUri = location.origin + location.pathname;
     const state = rand(16);
@@ -261,7 +296,7 @@ const OAuth = (() => {
 
   return {
     PROVIDERS, clientIds, setClientIds, connect, refresh, clear, read, write, transport, authState,
-    handleRedirectIfPresent, validateCallback, loadGis
+    handleRedirectIfPresent, validateCallback, loadGis, configurationStatus, validateOrigin
   };
 })();
 

@@ -1225,11 +1225,13 @@ const UI = (() => {
 
         if (!st.connected || (health && health.authState === 'expired')) {
           const reauth = health && health.authState === 'expired';
-          const cid = U.el('input', { type: 'text', placeholder: st.provider + ' OAuth client id (stored locally)',
-            autocomplete: 'off', value: (OAuth.clientIds()[st.provider] || ''), style: 'width:100%' });
+          /* §18: normal flow — no client-id pasting. Configuration comes from
+             the deploy-time meta tag; missing configuration surfaces a setup
+             message instead of asking the user for ids. */
           const obtn = U.el('button', { class: 'btn primary' }, reauth ? 'Reconnect' : 'Connect with ' + (PROVIDER_LABEL[st.provider] || st.provider));
           obtn.addEventListener('click', async () => {
-            if (cid.value.trim()) OAuth.setClientIds({ ...OAuth.clientIds(), [st.provider]: cid.value.trim() });
+            const cfg = OAuth.configurationStatus();
+            if (!cfg[st.provider].configured) { toast('OAuth is not configured for this deployment (' + st.provider + ') — see Settings → Developer'); return; }
             try {
               await OAuth.connect(st.provider);
               await Sync.connect(st.provider, { transport: OAuth.transport(st.provider), accountLabel: 'oauth' });
@@ -1237,21 +1239,28 @@ const UI = (() => {
               render();
             } catch (e) { toast('Connect failed: ' + (e && e.message || e)); }
           });
-          const row2 = U.el('div', { style: 'display:flex;gap:8px;flex-direction:column' }, cid, obtn);
-          box.append(row2);
-          if (!reauth) {
-            const tok = U.el('input', { type: 'password', placeholder: 'Dev fallback: paste an OAuth access token', autocomplete: 'off', style: 'width:100%' });
-            const btn = U.el('button', { class: 'btn' }, 'Connect with token (dev)');
-            btn.addEventListener('click', async () => {
-              if (!tok.value.trim()) { toast('Paste an access token first'); return; }
-              try {
-                await Sync.connect(st.provider, { transport: bearer(tok.value.trim()), accountLabel: 'token account' });
-                toast(PROVIDER_LABEL[st.provider] + ' connected');
-                render();
-              } catch (e) { toast('Connect failed: ' + (e && e.message || e)); }
-            });
-            box.append(U.el('div', { style: 'display:flex;gap:8px' }, tok, btn));
-          }
+          box.append(obtn);
+          /* §18: Developer / Advanced section — collapsed by default */
+          const devBtn = U.el('button', { class: 'btn' }, 'Developer / Advanced ▸');
+          const devBox = U.el('div', { style: 'display:none;flex-direction:column;gap:8px;border-top:1px dashed var(--border,#ccc);padding-top:8px' });
+          devBtn.addEventListener('click', () => {
+            devBox.style.display = devBox.style.display === 'none' ? 'flex' : 'none';
+            devBtn.textContent = devBox.style.display === 'none' ? 'Developer / Advanced ▸' : 'Developer / Advanced ▾';
+          });
+          const cid = U.el('input', { type: 'text', placeholder: 'Developer override: ' + st.provider + ' client id', autocomplete: 'off', value: (OAuth.clientIds()[st.provider] || ''), style: 'width:100%' });
+          cid.addEventListener('change', () => OAuth.setClientIds({ ...OAuth.clientIds(), [st.provider]: cid.value.trim() }));
+          const tok = U.el('input', { type: 'password', placeholder: 'Developer fallback: paste an OAuth access token', autocomplete: 'off', style: 'width:100%' });
+          const tokBtn = U.el('button', { class: 'btn' }, 'Connect with token (dev)');
+          tokBtn.addEventListener('click', async () => {
+            if (!tok.value.trim()) { toast('Paste an access token first'); return; }
+            try {
+              await Sync.connect(st.provider, { transport: bearer(tok.value.trim()), accountLabel: 'token account' });
+              toast(PROVIDER_LABEL[st.provider] + ' connected');
+              render();
+            } catch (e) { toast('Connect failed: ' + (e && e.message || e)); }
+          });
+          devBox.append(cid, tok, tokBtn);
+          box.append(devBtn, devBox);
         } else {
           const calBox = U.el('div', { style: 'display:flex;flex-direction:column;gap:4px' });
           for (const [calId, info] of Object.entries(st.calendars)) {

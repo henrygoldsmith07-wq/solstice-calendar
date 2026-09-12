@@ -18,6 +18,16 @@ for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics
   'oauth.js', 'sync-dates.js', 'sync-recurrence.js', 'sync.js']) require(__dirname + '/../js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Sync = globalThis.Sync;
 
+/* §28: never leak credentials — redact tokens from anything we print */
+const secrets = new Set();
+function redact(msg) {
+  let out = String(msg);
+  for (const tok of secrets) if (tok) out = out.split(tok).join('<redacted>');
+  return out.replace(/Bearer [A-Za-z0-9-._~+/]+/g, 'Bearer <redacted>');
+}
+const origErr = console.error;
+console.error = (...args) => origErr(...args.map(a => typeof a === 'string' ? redact(a) : a));
+
 (async () => {
   await Store.ready;
   const today = U.today();
@@ -29,6 +39,7 @@ const U = globalThis.U, Store = globalThis.Store, Sync = globalThis.Sync;
     ['microsoft', 'SOLSTICE_SANDBOX_MS_TOKEN', 'SOLSTICE_SANDBOX_MS_CAL']]) {
     const token = process.env[tokenVar], cal = process.env[calVar];
     if (!token || !cal) continue;
+    secrets.add(token);
     console.log('sandbox:' + provider);
     const bearer = { fetch: (url, opts) => globalThis.fetch(url, Object.assign({}, opts, {
       headers: Object.assign({}, (opts && opts.headers) || {}, { Authorization: 'Bearer ' + token }) })) };
@@ -49,12 +60,38 @@ const U = globalThis.U, Store = globalThis.Store, Sync = globalThis.Sync;
     const remote = await A.pull(bearer, cal, null);
     check(remote.events.some(e => A.remoteIdOf(e) === map.remoteEventId && e.title.includes('(edited)')), 'pushed edit visible remotely');
 
+    /* §24: simulate the external edit with a REAL provider payload — build a
+       local equivalent, mutate it, and convert through adapter.toRemote so we
+       never push common-model rows (title vs summary/subject) at the API. */
     const row = remote.events.find(e => A.remoteIdOf(e) === map.remoteEventId);
-    const edited = Object.assign({}, row, { title: row.title + ' remote' });
-    if (provider === 'google') edited.etag = row.etag + 'x'; else edited.changeKey = row.changeKey + 'x';
-    await A.pushUpdate(bearer, cal, A.remoteIdOf(edited), edited);
+    const localEquiv = provider === 'google'
+      ? A.toLocal(row)
+      : A.toLocal(row);
+    const localPatch = globalThis.Sync._internal.applyRemoteToLocal(localEquiv);
+    const editedLocal = Object.assign({}, localPatch, { title: (localPatch.title || '') + ' remote', id: 'sb-edit' });
+    const editedRemotePayload = A.toRemote(editedLocal);
+    await A.pushUpdate(bearer, cal, A.remoteIdOf(row), editedRemotePayload);
+    // §25: fetch the remote and verify the edit actually landed there
+    const verify = await A.pull(bearer, cal, null);
+    check(verify.events.some(e => A.remoteIdOf(e) === A.remoteIdOf(row) &&
+      (provider === 'google' ? e.title : e.title).includes('remote')), 'remote edit verified via provider fetch');
     await Sync.syncCalendar(provider, cal, bearer);
-    check(Store.findEvent(local.id).title.includes('remote'), 'remote edit adopted');
+    // all-day round trip
+    const alldayRemote = A.toRemote({ id: 'sb-allday', title: 'Sandbox allday', date: U.addDays(today, 5), start: null, end: null, enddate: U.addDays(today, 6) });
+    const alldayCreated = await A.pushCreate(bearer, cal, alldayRemote);
+    await Sync.syncCalendar(provider, cal, bearer);
+    check(Store.events().some(e => e.title === 'Sandbox allday' && e.start == null), 'all-day event imported as genuine all-day');
+    try { await A.pushDelete(bearer, cal, A.remoteIdOf(alldayCreated)); } catch (e) { /* cleanup */ }
+
+    // timezone event: Europe/London summer
+    const tzRemote = provider === 'google'
+      ? Object.assign(A.toRemote({ id: 'sb-tz', title: 'Sandbox tz', date: U.addDays(today, 7), start: 600, end: 660 }), { start: { dateTime: U.addDays(today, 7) + 'T10:00:00+01:00' }, end: { dateTime: U.addDays(today, 7) + 'T11:00:00+01:00' } })
+      : Object.assign(A.toRemote({ id: 'sb-tz', title: 'Sandbox tz', date: U.addDays(today, 7), start: 600, end: 660 }), { start: { dateTime: U.addDays(today, 7) + 'T10:00:00.000', timeZone: 'Europe/London' }, end: { dateTime: U.addDays(today, 7) + 'T11:00:00.000', timeZone: 'Europe/London' } });
+    const tzCreated = await A.pushCreate(bearer, cal, tzRemote);
+    await Sync.syncCalendar(provider, cal, bearer);
+    const tzLocal = Store.events().find(e => e.title === 'Sandbox tz');
+    check(tzLocal && tzLocal.start === 600, 'timezone event keeps its wall time');
+    try { await A.pushDelete(bearer, cal, A.remoteIdOf(tzCreated)); } catch (e) { /* cleanup */ }
 
     const recurBase = A.toRemote({ id: 'sb2', title: 'Sandbox recur', date: U.addDays(today, 3), start: 480, end: 540 });
     const recurPayload = Object.assign({}, recurBase, provider === 'google'

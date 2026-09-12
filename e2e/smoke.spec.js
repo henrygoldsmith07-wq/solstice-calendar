@@ -115,6 +115,14 @@ test('§31 deployed OAuth surface: callback route boots, connect flows initiated
   await page.locator('.modal .set-row', { hasText: 'Calendar sync' }).locator('button').first().click();
   await expect(page.locator('.modal .modal-body')).toContainText('Connect with Google Calendar');
   await expect(page.locator('.modal .modal-body')).toContainText('Connect with Outlook / Microsoft 365');
+  /* §40: production OAuth configuration surface — the deploy-time meta tag
+     must exist (ids may be empty only in dev), and the normal UI must NOT
+     ask for client ids outside the Developer section */
+  const cfg = await page.evaluate(() => window.OAuth && window.OAuth.configurationStatus());
+  expect(cfg, 'OAuth.configurationStatus exposed').toBeTruthy();
+  expect(String(cfg.origin).startsWith("http")).toBe(true);
+  const devHidden = await page.locator('.modal input[placeholder*="client id"]').first().isVisible().catch(() => false);
+  expect(devHidden, 'client-id input hidden until Developer section is opened').toBe(false);
   const fatal = errors.filter(t => !/favicon|net::|Failed to load resource|ERR_|404/i.test(t));
   expect(fatal, 'fatal errors: ' + JSON.stringify(fatal)).toEqual([]);
 });

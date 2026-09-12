@@ -51,7 +51,10 @@ const Ledger = (() => {
     return rows;
   }
 
-  /* Settle the latest open prediction for a task with a genuine actual. */
+  /* Settle the latest open prediction for a task with a genuine actual.
+     §13: when the caller holds the linked outcome, Store's unified path owns
+     settlement (settledByOutcomeId); this legacy signature remains for
+     callers that only know (taskId, facts). */
   function settle(taskId, facts = {}) {
     if (!globalThis.Store || !Store.settlePrediction) return null;
     const actualMin = Number.isFinite(+facts.actualMin) && +facts.actualMin > 0

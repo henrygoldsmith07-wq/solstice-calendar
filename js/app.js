@@ -217,8 +217,10 @@ const App = (() => {
          hash, so repeated renders dedupe and a changed schedule opens a new
          episode. Settled episodes feed warning precision. */
       if (top && globalThis.Calibration && Calibration.recordWarning) {
+        const prov = Store.latestPlanProvenance ? Store.latestPlanProvenance() : null;
         Calibration.recordWarning(top.kind, top.deadline || null, top.taskIds || [], {
           planningStateHash: planningStateHash(st),
+          planId: prov && prov.planId, planVersion: prov && prov.planVersion,
           remainingDemand: top.needMin != null ? top.needMin : (top.deficitMin != null ? top.deficitMin : null),
           availableCapacity: top.reliableMin != null ? top.reliableMin : null,
           reason: top.kind === 'remaining-work' ? 'more work than reliable capacity before the deadline' : ''

@@ -8,7 +8,7 @@ require('fake-indexeddb/auto');
    repaired warnings are counted as avoided, not false. */
 globalThis.localStorage = { s: {}, getItem(k) { return k in this.s ? this.s[k] : null }, setItem(k, v) { this.s[k] = String(v) }, removeItem(k) { delete this.s[k] }, clear() { this.s = {} } };
 for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
-  'idb.js', 'store.js', 'calibration.js']) require(__dirname + '/../js/' + f);
+  'idb.js', 'store.js', 'sync-dates.js', 'calibration.js']) require(__dirname + '/../js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Calibration = globalThis.Calibration;
 U.nowMin = () => 8 * 60;
 
@@ -37,25 +37,29 @@ const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); 
     const rows = Store.allSyncRows();
     const ids = Object.keys(rows).filter(k => k.startsWith('warn:')).map(k => rows[k].warningId);
     eq(ids.length, 3, 'three episodes so far');
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 11; i++) {
       const r = Calibration.recordWarning('remaining-work', U.addDays(U.today(), 3), ['wtask' + i], { planningStateHash: 'H' + i });
-      const outcome = i < 4 ? 'materialized' : i < 7 ? 'avoided_by_repair' : i < 9 ? 'false_alarm' : 'expired';
+      const outcome = i < 5 ? 'materialized' : i < 9 ? 'avoided_by_repair' : i < 11 ? 'false_alarm' : 'expired';
       Calibration.settleWarning(r.episode.warningId, outcome);
     }
     const st = Calibration.warningStats();
-    eq(st.settled, 10, 'precision counts settled episodes only');
-    eq(st.materialized, 4, 'materialized counted');
-    eq(st.avoidedByRepair, 3, 'repaired warnings counted as AVOIDED, not false (§16)');
+    eq(st.settled, 11, 'precision counts settled episodes only');
+    eq(st.materialized, 5, 'materialized counted');
+    eq(st.avoidedByRepair, 4, 'repaired warnings counted as AVOIDED, not false (§16)');
     eq(st.falseAlarms, 2, 'false alarms counted separately');
     eq(st.unresolved, 3, 'unresolved excluded from the settled set (3 open episodes)');
-    ok(typeof st.precision === 'object' && st.precision.rate === 0.4, 'precision = materialized / settled (0.4)');
-    ok(st.precision.note.includes('repaired warnings counted as avoided'), '§16 semantics stated in the metric');
+    // §6/§7: correct = materialized(5) + avoided(4) = 9; false = 2 → precision 9/11
+    ok(typeof st.precision === 'object' && st.precision.rate === 0.818,
+      'precision = (materialized+avoided)/(correct+false) = 9/11; expired/unresolved excluded (§6/§9)');
+    ok(st.precision.note.includes('avoided_by_repair') && st.precision.note.includes('excluded from the denominator'), '§6/§9 semantics stated in the metric');
+    eq(st.correct, 9, 'correct = materialized + avoided');
+    eq(st.unknown, 3, 'unknown = unresolved only here (expired none)');
   }
 
   /* ---------- §25 settled-only guarantee: repaired ≠ false ---------- */
   {
     const st = Calibration.warningStats();
-    eq(st.avoidedByRepair + st.falseAlarms, 5, 'avoided and false are disjoint sets');
+    eq(st.avoidedByRepair + st.falseAlarms, 6, 'avoided and false are disjoint sets (4 + 2)');
   }
 
   /* ---------- §18 recall over observable failures ---------- */

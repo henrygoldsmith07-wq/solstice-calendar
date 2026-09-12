@@ -1,0 +1,26 @@
+name: provider-sandbox
+
+# §27: weekly live-provider validation against DEDICATED test calendars.
+# Never runs on PRs; never touches personal calendars. Skips silently when
+# the protected secrets are absent.
+on:
+  schedule:
+    - cron: '0 6 * * 1'   # Mondays 06:00 UTC
+  workflow_dispatch: {}
+
+jobs:
+  sandbox:
+    if: ${{ secrets.SOLSTICE_SANDBOX_GOOGLE_TOKEN != '' || secrets.SOLSTICE_SANDBOX_MS_TOKEN != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run test:sandbox
+        env:
+          SOLSTICE_SANDBOX_GOOGLE_TOKEN: ${{ secrets.SOLSTICE_SANDBOX_GOOGLE_TOKEN }}
+          SOLSTICE_SANDBOX_GOOGLE_CAL: ${{ secrets.SOLSTICE_SANDBOX_GOOGLE_CAL }}
+          SOLSTICE_SANDBOX_MS_TOKEN: ${{ secrets.SOLSTICE_SANDBOX_MS_TOKEN }}
+          SOLSTICE_SANDBOX_MS_CAL: ${{ secrets.SOLSTICE_SANDBOX_MS_CAL }}

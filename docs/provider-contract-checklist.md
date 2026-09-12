@@ -6,11 +6,11 @@ endpoint, add its row here AND a contract test in `tests/adapter-contract.js`.
 
 | Provider | Endpoint | Paginated? | Cursor type | Page token field | Completion token | Adapter handles |
 | --- | --- | --- | --- | --- | --- | --- |
-| Google | `calendarList.list` | yes | opaque | `nextPageToken` → `pageToken` | `nextPageToken` absent | yes (§6) — duplicate-safe merge, tested |
-| Google | `events.list` (incremental sync) | yes | opaque | `nextPageToken` → `pageToken` | `nextSyncToken` on last page | yes (§1) — token persisted only after the full round; `410 Gone` → full re-pull with dedupe |
+| Google | `calendarList.list` | yes | opaque | `nextPageToken` → `pageToken` | `nextPageToken` absent | yes — duplicate-safe merge, tested (contract:cal-list-paging) |
+| Google | `events.list` (incremental sync) | yes | opaque | `nextPageToken` → `pageToken` | `nextSyncToken` on last page | yes — token persisted only after the full round; 410 → full re-pull with dedupe (contract:events-paging) |
 | Google | OAuth token client (GIS) | n/a | n/a | n/a | token + `expires_in` | yes (§8) |
-| Microsoft | `calendarView/delta` | yes | opaque server state | `@odata.nextLink` (followed verbatim) | `@odata.deltaLink` | yes (§1/§3) — initial request carries ONLY `startDateTime`+`endDateTime`; `$select`/`$top` are NOT sent (unsupported on delta) |
-| Microsoft | `me/calendars` list | yes | skip token | server URL in `@odata.nextLink` | `nextLink` absent | yes (single call + `@odata.nextLink` guard: link is followed if present) |
+| Microsoft | `calendarView/delta` | yes | opaque server state | `@odata.nextLink` (followed verbatim) | `@odata.deltaLink` | yes — initial request carries ONLY the window; nextLink verbatim; deltaLink atomic (contract:ms-delta-paging) |
+| Microsoft | `me/calendars` list | yes | skip token | server URL in `@odata.nextLink` | `nextLink` absent | yes — paged with duplicate-safe merge (contract:ms-cal-list-paging) |
 | Microsoft | token endpoint | n/a | n/a | n/a | JSON body | yes (§10) — refresh-token rotation |
 
 ## Rules encoded in tests
