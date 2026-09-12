@@ -57,11 +57,14 @@ test('update waits, defers around active work, applies after Finish + persist', 
   // now the update applies and the page adopts the new version. The reload
   // can destroy the execution context mid-evaluate on slow runners — that is
   // EXPECTED and harmless; the app-ready wait below covers the new page.
-  test.setTimeout(120000);
-  await page.evaluate(() => { try { window.App._swUpdate.activate(); } catch (e) { /* reload race */ } })
+  test.setTimeout(180000);
+  /* Do NOT await the activate evaluate: it triggers location.reload() and the
+     promise may never settle — fire it, tolerate context destruction, and
+     wait for the new page instead. */
+  page.evaluate(() => { try { window.App._swUpdate.activate(); } catch (e) { /* reload race */ } })
     .catch(() => { /* context destroyed by the adoption reload */ });
-  await page.waitForSelector('html[data-app-ready="true"]', { timeout: 30000 });
-  await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 30000 });
+  await page.waitForSelector('html[data-app-ready="true"]', { timeout: 60000 });
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 60000 });
 
   // outcome retained after the update + reload
   const kept = await page.evaluate(([i]) => {

@@ -198,13 +198,20 @@ test.describe('scheduling lifecycle', () => {
     await page.locator('#qa-input').fill('task Offline check 30m');
     await page.locator('#qa-input').press('Enter');
     await expect(page.locator('.toast', { hasText: 'Task added' })).toBeVisible();
-    // let the service worker take control, then go dark
-    await page.waitForFunction(() => navigator.serviceWorker && navigator.serviceWorker.controller, null, { timeout: 15000 }).catch(() => {});
-    await page.reload();
-    await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+    // let the service worker take control, then go dark. If the first
+    // registration hasn't taken control yet, one extra reload fixes it —
+    // reloading an UNcontrolled page while offline fails with
+    // ERR_INTERNET_DISCONNECTED (that would be a test bug, not app bug).
+    await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+    const controlled = await page.evaluate(() => !!navigator.serviceWorker.controller);
+    if (!controlled) {
+      await page.reload();
+      await page.waitForSelector('html[data-app-ready="true"]', { timeout: 20000 });
+    }
+    await page.waitForFunction(() => navigator.serviceWorker && navigator.serviceWorker.controller, null, { timeout: 30000 });
     await context.setOffline(true);
     await page.reload();
-    await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+    await page.waitForSelector('html[data-app-ready="true"]', { timeout: 20000 });
     const kept = await page.evaluate(() => window.Store.tasks().some(t => t.title.includes('Offline check')));
     expect(kept).toBe(true);
     await context.setOffline(false);
