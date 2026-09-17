@@ -90,7 +90,12 @@ const Today = (() => {
         if (b.active) { list.unshift({ taskId: t.id, idx: i, block: b, rank: -1, running: true }); continue; }
         if (b.date < today) continue;
         if (b.date === today && b.end <= now) continue; // already past
-        list.push({ taskId: t.id, idx: i, block: b, rank: (b.date === today ? 0 : 1) * 1e9 + b.start });
+        const sess = Store.sessionState ? Store.sessionState(t.id, i) : null;
+        if (sess && sess.paused) {
+          list.push({ taskId: t.id, idx: i, block: b, rank: -0.5, paused: true });
+          continue;
+        }
+        list.push({ taskId: t.id, idx: i, block: b, rank: Math.max(0, U.diffDays(today, b.date)) * 1440 + b.start });
       }
     }
     list.sort((a, b) => a.rank - b.rank);

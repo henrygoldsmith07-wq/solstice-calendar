@@ -242,7 +242,9 @@ const Planning = (() => {
       }
 
       let left = need, placed = 0, done = false, comp = null;
-      const startIdx = Math.max(0, pos[gate.date] != null ? pos[gate.date] : 0);
+      const gateAfterHorizon = gate.date > days[days.length - 1];
+      const startIdx = gateAfterHorizon ? days.length
+        : Math.max(0, pos[gate.date] != null ? pos[gate.date] : 0);
       const overdue = dl < today;
       const endIdx = overdue ? -1 : (pos[dl] != null ? pos[dl] : days.length - 1);
       if (!blocked) {

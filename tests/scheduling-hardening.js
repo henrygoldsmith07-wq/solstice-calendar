@@ -180,6 +180,58 @@ await Store.ready;
   eq(JSON.stringify(Store.findTask(t.id)), taskBefore, 'one undo restores the task from a combined apply');
 }
 
+/* The P0 validator must judge the PROPOSED schedule: a move that creates a
+   pending dependency inversion (dependent starts before its prereq's last
+   block ends) must be rejected, not waved through from the pre-move state. */
+{
+  reset(); cleanSettings();
+  Store.tasks().push(
+    mkTask('pre', 'Pre', [{ date: D(1), start: 540, end: 600, done: false }]),
+    mkTask('sub', 'Sub', [{ date: D(1), start: 600, end: 660, done: false }], { dependencies: ['pre'] }));
+  ok(validate().valid, 'baseline dependency order is valid before the apply');
+  const ret = Store.applyChanges([{ kind: 'move', taskId: 'sub', idx: 0,
+    from: { date: D(1), start: 600, end: 660 }, to: { date: D(1), start: 480, end: 540 } }], { record: false });
+  ok(ret === -1, `a move creating a dependency inversion is rejected (${ret})`);
+  ok(validate().valid, 'rejected apply leaves the valid schedule untouched');
+}
+
+{
+  reset(); cleanSettings();
+  Store.tasks().push(
+    mkTask('pre', 'Pre', [{ date: D(1), start: 540, end: 600, done: false }]),
+    mkTask('sub', 'Sub', [{ date: D(1), start: 480, end: 540, done: false }], { dependencies: ['pre'] }));
+  ok(!validate().valid, 'baseline inversion is detected');
+  const ret = Store.applyChanges([{ kind: 'move', taskId: 'sub', idx: 0,
+    from: { date: D(1), start: 480, end: 540 }, to: { date: D(1), start: 600, end: 660 } }], { record: false });
+  ok(ret >= 0, `a repair that FIXES a dependency inversion still applies (${ret})`);
+  ok(validate().valid, 'schedule is valid after the fixing apply');
+}
+
+/* Unsplittable tasks never emit partial chunks: one 60m gap cannot host
+   a 120m unsplittable task, while a splittable twin uses it honestly. */
+{
+  const mk = (splittable) => ({ id: splittable ? 's' : 'u', title: splittable ? 'S' : 'U',
+    estimatedDuration: 120, minimumBlock: 30, maximumBlock: 120, splittable,
+    dependencies: [], priority: 'med', energyLevel: 'medium', schedulingMode: 'auto',
+    flexibility: 'movable', deadline: D(1), earliestStart: null, doneMinutes: 0 });
+  const busy = [{ date: TODAY, s: 540, e: 1260 }];
+  const run = (splittable) => Scheduler.buildPlan([mk(splittable)], busy,
+    { today: TODAY, days: [TODAY], dayWindow: WIN });
+  const u = run(false).get('u'), s = run(true).get('s');
+  eq(u.blocks.length, 0, 'unsplittable: no partial chunk in a 60m gap');
+  eq(u.unscheduled, 120, 'unsplittable: full 120m stays honestly unscheduled');
+  eq(s.unscheduled, 60, 'splittable: uses the 60m gap, owes 60m');
+}
+
+/* Repair scoring must not accumulate day-hop penalties triangularly: two
+   same-time day hops cost 2×1000 + 240 + 240, not 2000 + 240 + 720. */
+{
+  const mv = (from, to) => ({ kind: 'move', taskId: 't', idx: 0, _title: 'T',
+    from: { date: from, start: 480, end: 540 }, to: { date: to, start: 480, end: 540 } });
+  const r = Recovery.score({ today: TODAY }, [mv(D(0), D(1)), mv(D(1), D(2))], null);
+  eq(r.cost, 2480, 'two day-hops score without triangular accumulation');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

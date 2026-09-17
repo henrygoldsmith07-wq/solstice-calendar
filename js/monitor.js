@@ -23,7 +23,8 @@ const Monitor = (() => {
       capacityByDay[d] = Math.max(0, (model.usableByDay[d] || 0)) * rel;
     }
     const tasks = (model.tasks || []).map(t => ({
-      id: t.id, title: t.title, deadline: t.deadline, gate: t.gate || model.today,
+      id: t.id, title: t.title, deadline: t.deadline,
+      earliestStart: t.earliestStart || t.gate || model.today,
       expectedMin: t.owedMin, satisfiedMin: 0
     }));
     const built = Planning.build({

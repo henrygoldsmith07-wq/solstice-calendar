@@ -9,3 +9,4 @@ blob-report/
 .playwright/
 release-state.json
 js/aikey.local.json
+sandbox-evidence.json

@@ -169,8 +169,9 @@ const Recovery = (() => {
       if (c.kind === 'move') {
         changed++;
         const sameDay = c.to.date === c.from.date;
-        hops += sameDay ? 0 : Math.abs(U.diffDays(c.from.date, c.to.date)) * 240;
-        moved += Math.abs(c.to.start - c.from.start) + hops;
+        const hop = sameDay ? 0 : Math.abs(U.diffDays(c.from.date, c.to.date)) * 240;
+        hops += hop;
+        moved += Math.abs(c.to.start - c.from.start) + hop;
         if (c.deadline && c.to.date > c.deadline) deadlineHit++;
         if (c._protected) protectedHit++;
         if (prof && prof.hourReliability && prof.hourReliability.size) {

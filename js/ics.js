@@ -50,9 +50,32 @@ const ICS = (() => {
 
   function veventLines(ev) {
     const L = [];
+    const ovLines = Object.entries(ev.overrides || {}).flatMap(([slot, ov]) =>
+      veventLines({
+        ...ev,
+        id: ev.id + ':' + slot,
+        recur: null, exdates: [], rdates: [],
+        date: ov.date || slot,
+        start: ov.start != null ? ov.start : null,
+        end: ov.end != null ? ov.end : null,
+        enddate: ov.enddate || null,
+        title: ov.title != null ? ov.title : ev.title,
+        location: ov.location != null ? ov.location : ev.location,
+        notes: ov.notes != null ? ov.notes : ev.notes,
+        reminder: ov.reminder != null ? ov.reminder : (ev.reminder ?? null),
+        _ridSlot: slot,
+        overrides: null
+      }));
     L.push('BEGIN:VEVENT');
     L.push('UID:' + (ev.uid || ev.id) + '@solstice.local');
     L.push('DTSTAMP:' + nowUtcCompact());
+    if (ev._ridSlot) {
+      L.push((TZ.isValidZone(ev.tz)
+        ? `RECURRENCE-ID;TZID=${ev.tz}:` + dtLocal(ev._ridSlot, ev.start || 0)
+        : (ev.start == null
+          ? 'RECURRENCE-ID;VALUE=DATE:' + dCompact(ev._ridSlot)
+          : 'RECURRENCE-ID:' + dtLocal(ev._ridSlot, ev.start))));
+    }
     if (ev.allDayExport || ev.start == null) {
       const last = ev.enddate || ev.date;
       L.push('DTSTART;VALUE=DATE:' + dCompact(ev.date));
@@ -75,32 +98,8 @@ const ICS = (() => {
       L.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT' + ev.reminder + 'M',
         'DESCRIPTION:Reminder', 'END:VALARM');
     }
-    // edited single occurrences → standalone VEVENTs (recurrence-id)
-    for (const [slot, ov] of Object.entries(ev.overrides || {})) {
-      L.push('BEGIN:VEVENT');
-      L.push('UID:' + (ev.uid || ev.id) + '@solstice.local');
-      L.push('DTSTAMP:' + nowUtcCompact());
-      L.push((TZ.isValidZone(ev.tz)
-        ? `RECURRENCE-ID;TZID=${ev.tz}:` + dtLocal(slot, ev.start || 0)
-        : (ev.start == null
-          ? 'RECURRENCE-ID;VALUE=DATE:' + dCompact(slot)
-          : 'RECURRENCE-ID:' + dtLocal(slot, ev.start))));
-      const od = ov.date || slot;
-      if (ov.start == null) {
-        L.push('DTSTART;VALUE=DATE:' + dCompact(od));
-        L.push('DTEND;VALUE=DATE:' + dCompact(U.addDays(ov.enddate || od, 1)));
-      } else {
-        const dur = (ov.end ?? ov.start + 60) - ov.start;
-        L.push(dtStartLine({ tz: ev.tz }, od, ov.start));
-        L.push(dtStartLine({ tz: ev.tz }, dur > 0 ? od : U.addDays(od, 1), ov.end ?? ov.start + 60).replace('DTSTART', 'DTEND'));
-      }
-      L.push('SUMMARY:' + esc(ov.title != null ? ov.title : ev.title));
-      if (ov.location != null ? ov.location : ev.location) L.push('LOCATION:' + esc(ov.location != null ? ov.location : ev.location));
-      if (ov.notes != null ? ov.notes : ev.notes) L.push('DESCRIPTION:' + esc(ov.notes != null ? ov.notes : ev.notes));
-      L.push('END:VEVENT');
-    }
     L.push('END:VEVENT');
-    return L;
+    return [...L, ...ovLines];
   }
 
   /* VTIMEZONE blocks for every distinct event zone in the store */

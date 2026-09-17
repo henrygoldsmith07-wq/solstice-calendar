@@ -205,6 +205,28 @@ Store.tx('sandbox', () => { Store.events().length = 0; Store.tasks().length = 0;
   ok(st2 && typeof st2.robustness.score === 'number', 'robustness recomputes after reload');
 }
 
+/* ================= 6. Coherence regressions ========================= */
+{
+  // Monitor must honor earliestStart: capacity exists only BEFORE the gate.
+  const gated = Monitor.analyze({
+    today: TODAY, days: [TODAY, D(1)],
+    usableByDay: { [TODAY]: 240, [D(1)]: 0 },
+    reliabilityByDay: {},
+    tasks: [{ id: 'g', title: 'Gated', deadline: D(1), earliestStart: D(1), owedMin: 60 }]
+  });
+  ok(!gated.ok, 'task gated past the only capacity is infeasible (gate honored)');
+  ok(gated.top && gated.top.deficitMin > 0, 'gated infeasibility carries a deficit');
+
+  // A gate beyond the horizon must not allocate from day zero.
+  const built = Planning.build({ today: TODAY, days: [TODAY, D(1)],
+    window: { start: 480, end: 1260 }, dailyCap: Infinity,
+    occupancyByDay: {}, reliabilityByDay: {},
+    tasks: [{ id: 'far', title: 'Far', deadline: D(5), earliestStart: D(5),
+      dependencies: [], expectedMin: 60, satisfiedMin: 0 }] });
+  eq(built.completionByTask.get('far'), null, 'gate beyond horizon has no completion');
+  ok(!built.ok, 'gate beyond horizon leaves honest debt, not a day-zero placement');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

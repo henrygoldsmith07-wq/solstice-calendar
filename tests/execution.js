@@ -9,8 +9,8 @@ globalThis.localStorage = {
 };
 const ROOT = __dirname + '/..';
 for (const f of ['util.js','tz.js','recurrence.js','scheduler.js','analytics.js','learning.js',
-  'idb.js','store.js','planning.js','ledger.js','recovery.js','monitor.js']) require(ROOT+'/js/'+f);
-const U = globalThis.U, Store = globalThis.Store;
+  'idb.js','store.js','planning.js','ledger.js','recovery.js','monitor.js','today.js']) require(ROOT+'/js/'+f);
+const U = globalThis.U, Store = globalThis.Store, Today = globalThis.Today;
 
 let pass = 0, fail = 0;
 const eq = (a,e,l)=>{ if(JSON.stringify(a)===JSON.stringify(e)) pass++; else { fail++; console.error(`✗ ${l}\n   expected ${JSON.stringify(e)}\n   actual   ${JSON.stringify(a)}`); } };
@@ -85,6 +85,65 @@ const mk = () => { const t = Store.addTask({ title:'S'+Math.random().toString(36
   eq(Store.findTask(id).skipReason, 'Ran out of the day', 'skip reason recorded on the task');
   Store.undo();
   eq(Store.findTask(id).blocks.length, before, 'undo restores the skipped block');
+}
+
+/* Repairs and reviews applied via applyChanges must never erase genuine
+   timer evidence: banked minutes and startedAt provenance survive a move. */
+{
+  Store.tx('o', () => { Store.tasks().length = 0; Store.outcomes().length = 0; if (Store.predictions().length) Store.predictions().length = 0; });
+  const id = mk();
+  Store.startBlock(id, 0);
+  Store.findTask(id).blocks[0].runStart = Date.now() - 5*MIN;
+  Store.pauseBlock(id, 0);
+  const before = Store.findTask(id).blocks[0];
+  const startedAt = before.startedAt, accrued = before.accruedMs;
+  const ret = Store.applyChanges([{ kind: 'move', taskId: id, idx: 0,
+    from: { date: before.date, start: before.start, end: before.end },
+    to: { date: before.date, start: 600, end: 660 } }], { record: false });
+  ok(ret >= 0, `repair move apply succeeds (${ret})`);
+  const after = Store.findTask(id).blocks[0];
+  eq(after.accruedMs, accrued, 'banked minutes survive a repair move');
+  eq(after.startedAt, startedAt, 'startedAt provenance survives a repair move');
+  ok(!after.active && after.runStart == null, 'no phantom open run after the move');
+  near(Store.measuredMinutes(id, 0), 5, 1, 'measured total preserved after repair');
+}
+
+/* An open run caught by a repair is banked, not discarded */
+{
+  Store.tx('o', () => { Store.tasks().length = 0; Store.outcomes().length = 0; if (Store.predictions().length) Store.predictions().length = 0; });
+  const id = mk();
+  Store.startBlock(id, 0);
+  Store.findTask(id).blocks[0].runStart = Date.now() - 4*MIN;
+  const b = Store.findTask(id).blocks[0];
+  const ret = Store.applyChanges([{ kind: 'move', taskId: id, idx: 0,
+    from: { date: b.date, start: b.start, end: b.end },
+    to: { date: b.date, start: 600, end: 660 } }], { record: false });
+  ok(ret >= 0, `active-run repair apply succeeds (${ret})`);
+  const a = Store.findTask(id).blocks[0];
+  ok(!a.active && a.runStart == null, 'open run is closed by the move');
+  near((a.accruedMs || 0) / MIN, 4, 1, 'open elapsed banked into accrued by the move');
+  ok(Store.sessionState(id, 0).paused === true, 'session reports paused after repair');
+  near(Store.measuredMinutes(id, 0), 4, 1, 'measured total preserved for the banked run');
+}
+
+/* Today.nextUp orders by actual date (not one shared "future" bucket)
+   and surfaces a paused session before untouched future work. */
+{
+  Store.tx('o', () => { Store.tasks().length = 0; Store.outcomes().length = 0; if (Store.predictions().length) Store.predictions().length = 0; });
+  const at = (title, date) => {
+    const t = Store.addTask({ title, estimatedDuration: 60, minimumBlock: 60, maximumBlock: 60,
+      schedulingMode: 'auto', deadline: U.addDays(U.today(), 5) });
+    Store.findTask(t.id).blocks = [{ date, start: 480, end: 540, done: false }];
+    return t.id;
+  };
+  const far = at('Far', U.addDays(U.today(), 3));
+  const nearId = at('Near', U.addDays(U.today(), 1));
+  let up = Today.nextUp();
+  eq(up.first && up.first.taskId, nearId, 'earlier future date ranks before a later one');
+  Store.startBlock(far, 0);
+  Store.pauseBlock(far, 0);
+  up = Today.nextUp();
+  eq(up.first && up.first.taskId, far, 'paused session outranks untouched future work');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

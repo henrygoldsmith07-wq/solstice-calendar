@@ -443,7 +443,7 @@ const Learning = (() => {
       density: 16 * (1 - density),
       pack:    12 * (1 - packFinal / 1.5),
       deadline:24 * deadlineFrac,
-      history: 8 * clamp(1 - Math.abs(prof.bias) / 0.4, 0, 1)
+      history: 8 * clamp(1 - clamp(prof.spread, 0, 0.5) / 0.5, 0, 1)
     };
     const score = clamp(Math.round(parts.slack + parts.density + parts.pack + parts.deadline + parts.history), 3, 99);
     void coverage; void pack;

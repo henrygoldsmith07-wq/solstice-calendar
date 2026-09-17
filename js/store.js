@@ -1648,7 +1648,7 @@ const Store = (() => {
     const simBlocks = simTasks.flatMap(t2 =>
       (t2.blocks||[]).map(b2 => ({ date:b2.date, start:b2.start, end:b2.end, done:b2.done, taskId:t2.id }))
     );
-    const preCheck = validateSchedule(simBlocks, {});
+    const preCheck = validateSchedule(simBlocks, { proposedBlocks: simBlocks });
     if (!preCheck.valid) {
       /* An unrelated historical invalid state must not permanently wedge every
          future apply. Only reject changes that make the schedule WORSE: compare
@@ -1693,15 +1693,18 @@ const Store = (() => {
               if (t.blocks[c.idx]) t.blocks.splice(c.idx, 1);
               t.rescheduleCount = (t.rescheduleCount || 0) + 1; // analytics
               break;
-            case 'move': case 'resize': {
+              case 'move': case 'resize': {
               const b = t.blocks[c.idx];
               if (b) {
                 Object.assign(b, c.to, { moved: true });
                 delete b.origin;
                 if (!b.done) {
-                  b.accruedMs = 0;
+                  if (b.active && b.runStart != null) {
+                    b.accruedMs = (b.accruedMs || 0) + Math.max(0, Date.now() - b.runStart);
+                    b.pausedAt = Date.now();
+                  }
+                  b.active = false;
                   delete b.runStart;
-                  delete b.startedAt;
                 }
               }
               t.rescheduleCount = (t.rescheduleCount || 0) + 1; // analytics
@@ -2031,15 +2034,23 @@ const Store = (() => {
 
     /* dependency order: pending work must start after the latest known
        completion point of each prerequisite, whether that prerequisite is
-       done or still scheduled. */
+       done or still scheduled. Judge the PROPOSED layout when given one, so
+       a move that would CREATE an inversion is rejected by the P0 gate. */
+    const blocksByTaskForOrder = new Map();
+    for (const b of (context && context.proposedBlocks ? context.proposedBlocks : blocks)) {
+      if (!b.taskId) continue;
+      if (!blocksByTaskForOrder.has(b.taskId)) blocksByTaskForOrder.set(b.taskId, []);
+      blocksByTaskForOrder.get(b.taskId).push(b);
+    }
     for (const t of db.tasks) {
-      const myPending = (t.blocks || []).filter(b => !b.done).sort((a, b) => U.cmp(a.date, b.date) || a.start - b.start);
+      const myPending = (blocksByTaskForOrder.get(t.id) || []).filter(b => !b.done)
+        .sort((a, b) => U.cmp(a.date, b.date) || a.start - b.start);
       if (!myPending.length) continue;
       const firstMy = myPending[0];
       for (const dep of t.dependencies || []) {
         const depTask = tasksById2.get(dep);
         if (!depTask) continue;
-        const depLast = (depTask.blocks || [])
+        const depLast = (blocksByTaskForOrder.get(dep) || [])
           .filter(b => b.date && b.end > b.start)
           .sort((a, b) => U.cmp(a.date, b.date) || a.end - b.end)
           .pop();

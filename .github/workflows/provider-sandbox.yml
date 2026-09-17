@@ -1,11 +1,12 @@
 name: provider-sandbox
 
 # Weekly live-provider validation against DEDICATED test calendars.
-# Never fails merely because sandbox secrets are absent: the first step
-# checks credentials and reports SKIPPED_NO_CREDENTIALS instead.
+# Never fails merely because sandbox secrets are absent: the credential
+# check reports SKIPPED_NO_CREDENTIALS and the workflow concludes success.
 # workflow_dispatch enables immediate runs after provider/OAuth changes
 # or provider API incidents.
-on:
+
+"on":
   schedule:
     - cron: '0 6 * * 1'
   workflow_dispatch: {}
@@ -18,24 +19,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: npm ci
+      - name: install
+        run: npm ci
       - name: credential check
         id: creds
+        env:
+          SOLSTICE_SANDBOX_GOOGLE_TOKEN: ${{ secrets.SOLSTICE_SANDBOX_GOOGLE_TOKEN }}
+          SOLSTICE_SANDBOX_MS_TOKEN: ${{ secrets.SOLSTICE_SANDBOX_MS_TOKEN }}
         run: |
           if [ -n "$SOLSTICE_SANDBOX_GOOGLE_TOKEN" ] || [ -n "$SOLSTICE_SANDBOX_MS_TOKEN" ]; then
             echo "status=credentials-present" >> "$GITHUB_OUTPUT"
           else
             echo "status=SKIPPED_NO_CREDENTIALS" >> "$GITHUB_OUTPUT"
           fi
-        env:
-          SOLSTICE_SANDBOX_GOOGLE_TOKEN: ${{ secrets.SOLSTICE_SANDBOX_GOOGLE_TOKEN }}
-          SOLSTICE_SANDBOX_MS_TOKEN: ${{ secrets.SOLSTICE_SANDBOX_MS_TOKEN }}
       - name: report skipped
         if: steps.creds.outputs.status == 'SKIPPED_NO_CREDENTIALS'
-        run: echo "SANDBOX_STATUS: SKIPPED_NO_CREDENTIALS (no dedicated test-calendar credentials configured)"
+        run: |
+          echo "SANDBOX_STATUS: SKIPPED_NO_CREDENTIALS (no dedicated test-calendar credentials configured)"
       - name: live sandbox
         if: steps.creds.outputs.status == 'credentials-present'
-        run: npm run test:sandbox
+        run: |
+          npm run test:sandbox
         env:
           SOLSTICE_SANDBOX_GOOGLE_TOKEN: ${{ secrets.SOLSTICE_SANDBOX_GOOGLE_TOKEN }}
           SOLSTICE_SANDBOX_GOOGLE_CAL: ${{ secrets.SOLSTICE_SANDBOX_GOOGLE_CAL }}

@@ -1,0 +1,88 @@
+'use strict';
+/* §2/§13/§14: release-infrastructure verification.
+   1. Every .github/workflows/*.yml must parse as YAML (malformed workflow
+      syntax cannot land unnoticed).
+   2. The sandbox workflow must treat absent credentials as SUCCESS
+      (SKIPPED_NO_CREDENTIALS), keep workflow_dispatch, keep the weekly
+      schedule, and use block scalars for run values containing ': '.
+   3. Build config: npm run build generates js/public-config.js; determinism
+      (no env → empty config; ids in env → exact config); no secrets. */
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+let pass = 0, fail = 0;
+const eq = (a, e, l) => { if (JSON.stringify(a) === JSON.stringify(e)) pass++; else { fail++; console.error(`✗ ${l}\n   expected ${JSON.stringify(e)}\n   actual   ${JSON.stringify(a)}`); } };
+const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); } };
+
+const ROOT = path.join(__dirname, '..');
+const yaml = require('js-yaml');
+
+/* ---------- §2 workflow syntax validation ---------- */
+const wfDir = path.join(ROOT, '.github', 'workflows');
+const workflows = fs.readdirSync(wfDir).filter(f => /\.ya?ml$/.test(f));
+ok(workflows.length >= 1, 'at least one workflow file exists');
+for (const f of workflows) {
+  let doc = null, err = null;
+  try { doc = yaml.load(fs.readFileSync(path.join(wfDir, f), 'utf8')); }
+  catch (e) { err = e; }
+  ok(!err, `workflow ${f} parses as YAML` + (err ? ` (${err.message.split('\n')[0]})` : ''));
+  if (doc) {
+    ok(doc.jobs && Object.keys(doc.jobs).length >= 1, `workflow ${f} has jobs`);
+    for (const [jobName, job] of Object.entries(doc.jobs)) {
+      for (const step of (job.steps || [])) {
+        if (step.run && !step.run.includes('\n') && /:\s/.test(step.run)) {
+          fail++; console.error(`✗ workflow ${f} step '${step.name || step.run.slice(0, 40)}' uses a plain run: scalar containing ': ' — use a block scalar (|)`);
+        }
+      }
+    }
+  }
+}
+
+/* ---------- §3–§6 sandbox workflow semantics ---------- */
+{
+  const doc = yaml.load(fs.readFileSync(path.join(wfDir, 'provider-sandbox.yml'), 'utf8'));
+  const triggers = doc[true] || doc['on'] || doc.on;
+  ok(triggers && triggers.workflow_dispatch !== undefined, '§5: workflow_dispatch retained (manual runs)');
+  ok(triggers && Array.isArray(triggers.schedule) && /cron/.test(JSON.stringify(triggers.schedule)), '§6: weekly schedule retained');
+  const steps = doc.jobs.sandbox.steps;
+  const credStep = steps.find(s2 => s2.id === 'creds');
+  ok(credStep && credStep.env && credStep.env.SOLSTICE_SANDBOX_GOOGLE_TOKEN !== undefined, '§3: credential check reads secrets');
+  const skipped = steps.find(s2 => s2.name === 'report skipped');
+  ok(skipped && /SKIPPED_NO_CREDENTIALS/.test(skipped.run || ''), '§3/§4: skipped path reports SANDBOX_STATUS: SKIPPED_NO_CREDENTIALS');
+  ok(skipped.if && skipped.if.includes("== 'SKIPPED_NO_CREDENTIALS'"), '§3: skipped step gated on the credential check');
+  ok(!/if:.*secrets\./.test(JSON.stringify(doc)), '§3: no secrets.* reference in if: expressions (unsupported pattern)');
+  const live = steps.find(s2 => s2.name === 'live sandbox');
+  ok(live && live.if && live.if.includes('credentials-present'), '§4: live run gated on credentials-present');
+  ok(live && /test:sandbox/.test(live.run || ''), '§4: live run executes the sandbox');
+}
+
+/* ---------- §13/§14 build config verification + determinism ---------- */
+{
+  const cfgPath = path.join(ROOT, 'js', 'public-config.js');
+  ok(fs.existsSync(cfgPath), '§13: js/public-config.js exists (committed fallback)');
+  // determinism: no env → empty config
+  delete process.env.SOLSTICE_GOOGLE_CLIENT_ID;
+  delete process.env.SOLSTICE_MICROSOFT_CLIENT_ID;
+  execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-config.cjs')], { env: {} });
+  let out = fs.readFileSync(cfgPath, 'utf8');
+  const win1 = out.match(/googleClientId:\s*"([^"]*)"/);
+  eq(win1 && win1[1], '', '§14: no env → empty googleClientId');
+  // determinism: env ids → exact config
+  const env2 = {
+    SOLSTICE_GOOGLE_CLIENT_ID: 'test-google-id.apps.googleusercontent.com',
+    SOLSTICE_MICROSOFT_CLIENT_ID: 'test-ms-id'
+  };
+  execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-config.cjs')], { env: env2 });
+  out = fs.readFileSync(cfgPath, 'utf8');
+  eq(out.match(/googleClientId:\s*"([^"]*)"/) && out.match(/googleClientId:\s*"([^"]*)"/)[1], 'test-google-id.apps.googleusercontent.com', '§14: google id injected exactly');
+  eq(out.match(/microsoftClientId:\s*"([^"]*)"/) && out.match(/microsoftClientId:\s*"([^"]*)"/)[1], 'test-ms-id', '§14: microsoft id injected exactly');
+  ok(/window\.SOLSTICE_PUBLIC_CONFIG/.test(out), '§13: config attaches to window.SOLSTICE_PUBLIC_CONFIG');
+  // restore committed fallback state
+  execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-config.cjs')], { env: {} });
+  /* the word 'secret' may appear in a comment saying secrets are excluded; assert no SECRET VALUE is present */
+  ok(!/(client_secret|clientSecret)s*[:=]/.test(out), '§14: no client-secret fields in generated output (public ids only)');
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exitCode = fail ? 1 : 0;

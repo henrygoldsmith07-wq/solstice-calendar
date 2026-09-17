@@ -54,7 +54,7 @@ const IDB = (() => {
       const rq = indexedDB.open(NAME, VERSION);
       rq.onupgradeneeded = ev => {
         try { migrateStructure(rq.result, rq.transaction, ev.oldVersion); }
-        catch (e) { rej(e); }
+        catch (e) { rq.transaction.abort(); rej(e); }
       };
       rq.onsuccess = () => res(rq.result);
       rq.onerror = () => rej(rq.error);
@@ -85,7 +85,8 @@ const IDB = (() => {
       for (const [k, v] of Object.entries(imported.settings))
         tx.objectStore('settings').put({ key: k, value: v });
       tx.objectStore('settings').put({ key: 'legacyImported', value: true });
-      finishLegacyRemoval();
+      if (tx.addEventListener) tx.addEventListener('complete', finishLegacyRemoval);
+      else tx.oncomplete = finishLegacyRemoval;
     }
     // v2 → v3 : date index on blocks + planner default backfill
     if (oldVersion < 3) {
@@ -188,14 +189,14 @@ const IDB = (() => {
       try { return JSON.parse(readLS(LS_FALLBACK) || 'null') || null; } catch (e) { return null; }
     };
     const saveBlob = b => {
-      try { localStorage.setItem(LS_FALLBACK, JSON.stringify(b)); } catch (e) { /* quota */ }
+      localStorage.setItem(LS_FALLBACK, JSON.stringify(b));
     };
     /** @type {{meta:any, stores:any}} */
     /** @type {{meta:any, stores:any}} */ let blob = loadBlob() || { meta: {}, stores: {} };
 
-    function ensure(name) {
-      if (!blob.stores[name]) blob.stores[name] = {};
-      return blob.stores[name];
+    function ensure(name, target = blob) {
+      if (!target.stores[name]) target.stores[name] = {};
+      return target.stores[name];
     }
     const keyOf = (name, row) =>
       name === 'scheduleBlocks' ? row.taskId + '|' + row.i
@@ -215,8 +216,8 @@ const IDB = (() => {
       }
       for (const [k, v] of Object.entries(imp.settings)) ensure('settings')[k] = { key: k, value: v };
       blob.meta.legacyImported = true;
-      finishLegacyRemoval();
       saveBlob(blob);
+      finishLegacyRemoval();
     }
 
     return Promise.resolve({
@@ -233,17 +234,23 @@ const IDB = (() => {
           const e = /** @type {any} */ (new Error('stale revision: another tab committed newer state'));
           e.code = 'stale-rev'; throw e;
         }
+        const next = JSON.parse(JSON.stringify(blob));
         for (const op of ops) {
-          const st = ensure(op.store);
+          const st = ensure(op.store, next);
           for (const k of op.dels || []) delete st[k];
-          for (const row of op.puts || []) st[keyOf(op.store, row)] = row;
+          for (const row of op.puts || []) st[keyOf(op.store, row)] = JSON.parse(JSON.stringify(row));
         }
-        blob.meta = { ...blob.meta, rev: (blob.meta.rev || 0) + 1 };
-        saveBlob(blob);
+        next.meta = { ...next.meta, rev: (next.meta.rev || 0) + 1 };
+        saveBlob(next);
+        blob = next;
         return blob.meta.rev;
       },
-      async getMeta() { return { ...(blob.meta || {}) }; },
-      async setMeta(patch) { blob.meta = { ...blob.meta, ...patch }; saveBlob(blob); }
+      async getMeta() { return JSON.parse(JSON.stringify(blob.meta || {})); },
+      async setMeta(patch) {
+        const next = JSON.parse(JSON.stringify({ ...blob, meta: { ...blob.meta, ...patch } }));
+        saveBlob(next);
+        blob = next;
+      }
     });
   }
 
@@ -334,7 +341,7 @@ const IDB = (() => {
           } catch (e) { console.error('IDB open failed, falling back to localStorage', e); }
         }
         return lsDriver();
-      })();
+      })().catch(e => { driverPromise = null; throw e; });
     }
     return driverPromise;
   }

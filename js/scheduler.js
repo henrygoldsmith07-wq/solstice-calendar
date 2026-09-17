@@ -461,7 +461,10 @@ const Scheduler = (() => {
           while (owed > 0 && wEnd - cur >= Math.min(minB, owed)) {
             const streakHere = trailingRun(day, cur);
             let len = Math.min(owed, maxB, wEnd - cur);
-            if (!splittable) len = Math.min(owed, wEnd - cur);
+            if (!splittable) {
+              if (wEnd - cur < owed) break;
+              len = owed;
+            }
             // analytics: prefer historically reliable chunk lengths
             if (prefChunk && splittable && len > prefChunk &&
                 len - prefChunk >= minB) len = Math.max(minB, prefChunk);

@@ -313,6 +313,24 @@ Store.tx('sandbox', () => { Store.events().length = 0; Store.tasks().length = 0;
   ok(prof.genuineActuals >= 4, 'genuine actuals survive reload and accumulate');
 }
 
+/* ================= 11. Robustness counts learned bias once ========== */
+{
+  const model = {
+    days: [TODAY], window: { start: 480, end: 1260 }, capacity: 4000,
+    fixedByDate: new Map(),
+    tasks: [{ id: 't', estimate: 60, placedMin: 60, blockDates: [TODAY], deadlineSafe: true }]
+  };
+  const mk = (factor, bias) => ({ ready: true, factor, bias, spread: 0.1, byKey: new Map(),
+    hourReliability: new Map(), dowReliability: new Map(), prefChunk: null, rescheduleRate: 0,
+    densitySensitivity: 0.5, contextCost: 6, overrunPatterns: [] });
+  const hist = r => r.drivers.find(d => d.key === 'history').pct;
+  // same uncertainty, different mean bias -> identical history component
+  // (the mean already lives in demand; penalizing it again double-counts).
+  eq(hist(Learning.robustnessOf(model, mk(1.2, 0.2))),
+     hist(Learning.robustnessOf(model, mk(1.4, 0.4))),
+     'history driver reflects uncertainty, not mean bias');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
