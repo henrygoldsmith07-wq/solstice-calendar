@@ -2,7 +2,7 @@
    Deployed copies keep working with no connection; the app also registers
    it on localhost so the offline path stays verifiable (never file://). */
 'use strict';
-const CACHE = 'solstice-v16';
+const CACHE = 'solstice-v17';
 const SHELL = [
   './', './index.html', './css/styles.css', './css/simulator.css', './manifest.webmanifest', './icon.svg',
   './js/util.js', './js/tz.js', './js/recurrence.js', './js/scheduler.js', './js/analytics.js', './js/learning.js', './js/idb.js', './js/store.js', './js/planning.js', './js/ledger.js', './js/recovery.js', './js/monitor.js', './js/nlp.js', './js/ai.js', './js/subscriptions.js', './js/ics.js',
@@ -28,19 +28,60 @@ self.addEventListener('activate', e => {
   );
 });
 
+async function cachedResponse(request) {
+  try {
+    const cache = await caches.open(CACHE);
+    const response = await cache.match(request, { ignoreSearch: true });
+    return response && response.ok ? response : undefined;
+  } catch {
+    // Cache storage may be unavailable; a working network still takes priority.
+    return undefined;
+  }
+}
+
+async function networkFirst(request) {
+  let response;
+  try {
+    response = await fetch(request);
+  } catch {
+    const cached = await cachedResponse(request);
+    if (cached) return cached;
+    // Only a navigation may fall back to HTML. Asset misses must remain errors.
+    if (request.mode === 'navigate') {
+      const shell = await cachedResponse('./index.html');
+      if (shell) return shell;
+    }
+    return new Response('Resource unavailable offline', {
+      status: 503,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }
+    });
+  }
+
+  if (!response.ok) {
+    // HTTP errors resolve fetch(); never replace a known-good cache entry.
+    // Preserve the upstream status when there is no cached representation.
+    return (await cachedResponse(request)) || response;
+  }
+
+  if (response.status !== 206 && !response.redirected && response.type === 'basic') {
+    try {
+      const cache = await caches.open(CACHE);
+      await cache.put(request, response.clone());
+    } catch {
+      // Quota/storage failures must not discard a successful network response.
+    }
+  }
+  return response;
+}
+
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  e.respondWith(
-    fetch(req).then(res => {
-      const copy = res.clone();
-      caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {});
-      return res;
-    }).catch(() =>
-      caches.match(req, { ignoreSearch: true }).then(r => r || caches.match('./index.html'))
-    )
-  );
+  const response = networkFirst(req);
+  e.respondWith(response);
+  // Keep the worker alive until any cache write has completed.
+  e.waitUntil(response.then(() => undefined, () => undefined));
 });
