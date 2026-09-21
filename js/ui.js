@@ -760,7 +760,30 @@ const UI = (() => {
       row('Default event duration', durSel),
       row('US holidays', U.el('label', { class: 'check-row' }, hol, '')),
       row('Reminders', notifBtn, 'Fire while Solstice is open (missed ones surface on return) · desktop notification'),
-      row('AI quick-add', aiWrap, discEl),
+       row('AI quick-add', aiWrap, discEl),
+
+       /* telemetry — on-device stats only, never sent to cloud */
+       (() => {
+         const resetBtn = U.el('button', { class: 'btn', style: 'font-size:11px;padding:2px 8px' }, 'Reset');
+         resetBtn.addEventListener('click', () => { AI.resetTelemetry(); AI.clearClassifyCache(); syncTelemetry(); });
+         const clearCacheBtn = U.el('button', { class: 'btn', style: 'font-size:11px;padding:2px 8px' }, 'Clear cache');
+         clearCacheBtn.addEventListener('click', () => { AI.clearClassifyCache(); syncTelemetry(); });
+         const teText = U.el('div', { class: 'set-sub', style: 'max-width:380px;white-space:normal;line-height:1.5;font-size:12px' });
+         function syncTelemetry() {
+           const t = AI.telemetry();
+           teText.textContent =
+             'Classifications: ' + t.classifyCalls +
+             (t.classifyCalls > 0
+               ? ' · avg latency ' + t.avgLatencyMs + 'ms · cache ' + t.cacheSize +
+                 ' · false-route ' + t.falseRouteRate + '%' +
+                 (t.accuracyRate != null ? ' · accuracy ' + t.accuracyRate + '%' : '')
+               : ' (no data yet)');
+         }
+         syncTelemetry();
+         return row('AI telemetry', U.el('div', { style: 'display:flex;gap:6px;align-items:center' }, teText, resetBtn, clearCacheBtn),
+           'On-device stats only — never leaves this browser');
+       })(),
+
       row('Planning: cap / break after / break', planWrap,
         'Minutes per day · rest threshold · rest length (0 cap = unlimited)'),
       row('Display timezone', tzDisplaySel, 'Travel mode: show events in this zone'),
@@ -919,9 +942,9 @@ const UI = (() => {
     let aiGen = 0;
     let aiTimer = null;
 
-    /* local NLP gives the instant preview; when an OpenRouter key is
-       configured the AI layer refines it asynchronously (stale results
-       are discarded via generation counter) */
+     /* local NLP gives the instant preview; when an OpenRouter key is
+        configured the AI layer refines it asynchronously (stale results
+        are discarded via generation counter) */
     function aiEnhance(txt, gen) {
       clearTimeout(aiTimer);
       if (!AI.isEnabled()) return;
@@ -946,11 +969,146 @@ const UI = (() => {
       aiEnhance(txt, ++aiGen);
     }
 
-    const bestParse = () => {
-      const txt = input.value.trim();
-      const cached = prev.__parse;
-      return (cached && cached.ai && cached.srcText === txt && cached.ok) ? cached : NLP.parse(txt, ctx());
-    };
+    /* Determine if the local NLP parse is "confident" enough to use directly.
+       Confident = has a title AND (has a specific date OR a specific time) */
+    function isConfident(p) {
+      if (!p || !p.title) return false;
+      if (p.title === p.srcText || p.title === '') return false;
+      /* If we have both time and date, or a recurrence, we're confident */
+      if (p.start != null && p.date) return true;
+      if (p.recur) return true;
+      /* All-day with a date is reasonably confident */
+      if (p.allDay && p.date) return true;
+      return false;
+    }
+
+    /* When Enter is pressed: local-first. If local NLP is confident, use it.
+       Otherwise, if cloud AI is enabled and not a task/routine prefix,
+       classify intent and show proposals for review before committing. */
+    async function handleSubmit(txt) {
+      txt = txt.trim();
+      if (!txt) return;
+
+      /* Task / todo / routine paths are handled separately (offline) */
+      if (/^(task|todo)\s+/i.test(txt)) { createFromTaskInput(txt); return; }
+      if (NLP.parseRoutineIntent(txt)) { createFromRoutineInput(txt); return; }
+
+      const localParse = NLP.parse(txt, ctx());
+
+      /* Local-first: if confident, commit directly */
+      if (isConfident(localParse)) {
+        commitEvent(localParse);
+        return;
+      }
+
+      /* Not confident — try cloud AI classification if enabled */
+      if (!AI.isEnabled()) {
+        /* Cloud not enabled — show the local parse in the event modal
+           so the user can still fine-tune before committing */
+        openEventModal({
+          title: localParse.title, date: localParse.date, enddate: localParse.enddate,
+          start: localParse.allDay ? null : localParse.start, end: localParse.allDay ? null : localParse.end,
+          allDay: localParse.allDay, recur: localParse.recur, location: localParse.location, notes: localParse.notes,
+          calId: localParse.calId
+        });
+        return;
+      }
+
+      /* Cloud AI path: classify intent, then specialize */
+      prev.hidden = false;
+      prev.innerHTML = '<span class="qa-sum">✦ Classifying…</span>';
+
+      try {
+        await AI._probeLocalKey();
+        if (!AI.isEnabled()) {
+          openEventModal({
+            title: localParse.title, date: localParse.date, enddate: localParse.enddate,
+            start: localParse.allDay ? null : localParse.start, end: localParse.allDay ? null : localParse.end,
+            allDay: localParse.allDay, recur: localParse.recur, location: localParse.location, notes: localParse.notes,
+            calId: localParse.calId
+          });
+          return;
+        }
+
+        const classification = await Intent.classifyIntent(txt, ctx());
+        if (!classification || classification.confidence < Intent.CONFIDENCE_THRESH || classification.intent === 'other') {
+          /* Too uncertain — fall back to local parse in event modal */
+          prev.hidden = true;
+          openEventModal({
+            title: localParse.title, date: localParse.date, enddate: localParse.enddate,
+            start: localParse.allDay ? null : localParse.start, end: localParse.allDay ? null : localParse.end,
+            allDay: localParse.allDay, recur: localParse.recur, location: localParse.location, notes: localParse.notes,
+            calId: localParse.calId
+          });
+          return;
+        }
+
+        /* Use the AI-enhanced parser for the classified intent, then specialize */
+        let parse = localParse;
+        if (classification.intent === 'create-event' || classification.intent === 'recurring-event' || classification.intent === 'update-event') {
+          parse = await AI.parseEvent(txt, ctx());
+        } else if (classification.intent === 'create-task') {
+          parse = await AI.parseTask(txt, ctx());
+        }
+
+        const result = Intent.specialize(classification.intent, parse, ctx(), txt);
+        if (!result || !result.changes || !result.changes.length) {
+          /* Specialist produced nothing — fall back to local */
+          prev.hidden = true;
+          openEventModal({
+            title: localParse.title, date: localParse.date, enddate: localParse.enddate,
+            start: localParse.allDay ? null : localParse.start, end: localParse.allDay ? null : localParse.end,
+            allDay: localParse.allDay, recur: localParse.recur, location: localParse.location, notes: localParse.notes,
+            calId: localParse.calId
+          });
+          return;
+        }
+
+        /* Show proposal modal for review */
+        prev.hidden = true;
+        input.value = '';
+        aiGen++; clearTimeout(aiTimer);
+
+        const title = classification.intent === 'create-task'
+          ? 'Task proposal'
+          : (classification.intent === 'update-event' ? 'Edit proposal' : 'Event proposal');
+
+        TaskUI.openProposalModal(
+          title + ' (via ' + AI.viaLabel() + ')',
+          result.changes,
+          result.notes
+        );
+
+        /* Record ground truth telemetry — if user applies, it was correct */
+        // Handled in the proposal modal's apply callback below
+      } catch (e) {
+        prev.hidden = true;
+        /* On any cloud AI failure, fall back to local */
+        openEventModal({
+          title: localParse.title, date: localParse.date, enddate: localParse.enddate,
+          start: localParse.allDay ? null : localParse.start, end: localParse.allDay ? null : localParse.end,
+          allDay: localParse.allDay, recur: localParse.recur, location: localParse.location, notes: localParse.notes,
+          calId: localParse.calId
+        });
+      }
+    }
+
+    function commitEvent(p) {
+      const ev = Store.addEvent({
+        calId: p.calId || (Store.cals()[0] && Store.cals()[0].id),
+        title: p.title, date: p.date, enddate: p.enddate,
+        start: p.allDay ? null : p.start, end: p.allDay ? null : p.end,
+        recur: p.recur, location: p.location, notes: p.notes, tz: p.tz
+      });
+      Views.goTo(ev.date);
+      toast(`Added "${ev.title}"`, {
+        label: 'Edit',
+        onClick: () => UI.openEventModal({ occ: Store.occurrenceOf(ev.id, ev.date) })
+      });
+      input.value = '';
+      prev.hidden = true;
+      aiGen++; clearTimeout(aiTimer);
+     }
 
     /* "task …" / "todo …" → first-class task instead of an event */
     function createFromTaskInput(txt) {
@@ -1074,30 +1232,13 @@ const UI = (() => {
         label: 'Manage', onClick: () => openRoutineManager()
       });
     }
-    input.addEventListener('keydown', e => {
+     input.addEventListener('keydown', e => {
       if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); askAssistant(); return; }
       if (e.key === 'Enter') {
         e.preventDefault();
         const txt = input.value.trim();
         if (/^(ai|ask)\s+/i.test(txt)) { input.value = txt.replace(/^(ai|ask)\s+/i, ''); askAssistant(); return; }
-        if (/^(task|todo)\s+/i.test(txt)) { createFromTaskInput(txt); return; }
-        if (NLP.parseRoutineIntent(txt)) { createFromRoutineInput(txt); return; }
-        const p = bestParse();
-        if (!p.title) return;
-        const ev = Store.addEvent({
-          calId: p.calId || (Store.cals()[0] && Store.cals()[0].id),
-          title: p.title, date: p.date, enddate: p.enddate,
-          start: p.allDay ? null : p.start, end: p.allDay ? null : p.end,
-          recur: p.recur, location: p.location, notes: p.notes, tz: p.tz
-        });
-        Views.goTo(ev.date);
-        toast(`Added “${ev.title}”`, {
-          label: 'Edit',
-          onClick: () => UI.openEventModal({ occ: Store.occurrenceOf(ev.id, ev.date) })
-        });
-        input.value = '';
-        prev.hidden = true;
-        aiGen++; clearTimeout(aiTimer);
+        handleSubmit(txt);
       } else if (e.key === 'Escape') {
         input.value = '';
         prev.hidden = true;

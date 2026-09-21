@@ -229,6 +229,162 @@ const AI = (() => {
     return !isNaN(d.getTime()) && `${d.getFullYear()}-${U.pad2(d.getMonth() + 1)}-${U.pad2(d.getDate())}` === s;
   }
 
+  /* ---------------- intent classification (cloud AI) ---------------- */
+
+  /* Versioned taxonomy — must match Intent.TAXONOMY for consistency. */
+  const TAXONOMY = [
+    'create-event', 'update-event', 'delete-event',
+    'query-calendar', 'find-time', 'plan-work', 'recurring-event',
+    'create-task', 'reschedule', 'availability', 'other'
+  ];
+
+  /* Confidence threshold: above this, the classified intent is trusted
+     and routed to a specialist parser instead of using the local NLP
+     result directly. */
+  const CONFIDENCE_THRESH = 0.8;
+
+  /* In-memory cache of classify results: textHash -> { intent, confidence }.
+     Only high-confidence, non-'other' results are cached. Never persisted,
+     never synced — cleared on page reload. */
+  const classifyCache = new Map();
+  const CACHE_MAX = 64;
+
+  function hashText(s) {
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36);
+  }
+
+  /* classifyIntent: send the quick-add sentence + today's date to the
+     cloud provider. Returns { intent, confidence } or null on any failure.
+     Never throws — callers fall back to local parsing on null. */
+  async function classifyIntent(text, ctx) {
+    if (!AI.isEnabled()) return null;
+
+    const trimmed = text.trim();
+    if (!trimmed) return null;
+
+    const key = hashText(trimmed);
+    const cached = classifyCache.get(key);
+    if (cached) return cached;
+
+    const sys =
+      'You classify a single calendar quick-add command into one of these intents:\n' +
+      TAXONOMY.join(', ') + '\n' +
+      'Context: today is ' + ctx.today + '.\n' +
+      'Reply with ONLY a JSON object: {"intent":"<one of the intents>","confidence":<0.0-1.0>}.\n' +
+      'Do not pick "other" unless the request is truly unclassifiable or unrelated to calendar/task planning.\n' +
+      'If the text only sets a preference with no actionable scheduling, pick "other".';
+
+    try {
+      const t0 = Date.now();
+      const j = await AI.askJson(sys, trimmed, 300);
+      const dt = Date.now() - t0;
+
+      if (!j || typeof j !== 'object') throw new Error('malformed');
+      const intent = String(j.intent || '').trim();
+      const conf = Number(j.confidence);
+      if (!TAXONOMY.includes(intent)) throw new Error('bad taxonomy node');
+      if (!Number.isFinite(conf) || conf < 0 || conf > 1) throw new Error('bad confidence');
+
+      const result = { intent, confidence: Math.round(conf * 1000) / 1000 };
+
+      /* Safe caching: only cache above-threshold, non-'other' results */
+      if (result.confidence >= CONFIDENCE_THRESH && result.intent !== 'other') {
+        classifyCache.set(key, result);
+        if (classifyCache.size > CACHE_MAX) {
+          const firstKey = classifyCache.keys().next().value;
+          classifyCache.delete(firstKey);
+        }
+      }
+
+      recordClassification(result.intent, result.confidence, dt, false);
+      return result;
+    } catch (e) {
+      /* Malformed response, timeout, network error → fall back silently */
+      recordClassification('other', 0, 0, true);
+      return null;
+    }
+  }
+
+  /* ---------------- telemetry (on-device only) ---------------- */
+
+  const metrics = {
+    classifyCalls: 0,
+    parseFailures: 0,
+    expensiveCalls: 0,
+    totalLatencyMs: 0,
+    samples: []
+  };
+
+  const EXPENSIVE_MODEL_PAT = /gpt-4|o1|o3|claude-3-opus|gemini-1\.5-pro|large/i;
+
+  function recordClassification(intent, confidence, latencyMs, failed) {
+    metrics.classifyCalls++;
+    if (failed) metrics.parseFailures++;
+    metrics.totalLatencyMs += latencyMs;
+    /* Track if the active model name looks expensive */
+    try {
+      const m = AI.getMode();
+      if (m && m !== 'local') {
+        const mdl = AI.getModel(m);
+        if (mdl && EXPENSIVE_MODEL_PAT.test(mdl)) metrics.expensiveCalls++;
+      }
+    } catch (e) { /* noop */ }
+    /* Store samples for accuracy computation (text-hash, intent, confidence, actual) */
+    if (intent !== 'other' || failed) {
+      metrics.samples.push({ intent, confidence, failed });
+      if (metrics.samples.length > 1000) metrics.samples.shift();
+    }
+  }
+
+  /* Record ground truth: was the classified intent actually correct?
+     Called by the UI after user accepts/rejects a cloud-proposed change. */
+  function recordGroundTruth(text, classifiedIntent, accepted) {
+    const key = hashText(text.trim());
+    const idx = metrics.samples.findIndex(s => s.key === key);
+    if (idx >= 0) {
+      metrics.samples[idx].accepted = accepted;
+    } else {
+      metrics.samples.push({ key, intent: classifiedIntent, accepted });
+      if (metrics.samples.length > 1000) metrics.samples.shift();
+    }
+  }
+
+  function telemetry() {
+    const calls = metrics.classifyCalls;
+    const avgLatency = calls > 0 ? Math.round(metrics.totalLatencyMs / calls) : 0;
+    const falseRouteRate = calls > 0 ? Math.round((metrics.parseFailures / calls) * 10000) / 100 : 0;
+    const expensiveRate = calls > 0 ? Math.round((metrics.expensiveCalls / calls) * 10000) / 100 : 0;
+    /* Accuracy: among samples with ground truth, fraction accepted */
+    const withTruth = metrics.samples.filter(s => 'accepted' in s);
+    const accuracy = withTruth.length > 0
+      ? Math.round((withTruth.filter(s => s.accepted).length / withTruth.length) * 10000) / 100
+      : null;
+    return {
+      classifyCalls: calls,
+      parseFailures: metrics.parseFailures,
+      falseRouteRate,
+      expensiveModelRate: expensiveRate,
+      avgLatencyMs: avgLatency,
+      cacheSize: classifyCache.size,
+      accuracyRate: accuracy
+    };
+  }
+
+  function resetTelemetry() {
+    metrics.classifyCalls = 0;
+    metrics.parseFailures = 0;
+    metrics.expensiveCalls = 0;
+    metrics.totalLatencyMs = 0;
+    metrics.samples = [];
+    classifyCache.clear();
+  }
+
+  function clearClassifyCache() {
+    classifyCache.clear();
+  }
+
   /* validate one field of an AI payload against our schema */
   function saneField(k, v) {
     switch (k) {
@@ -351,6 +507,11 @@ const AI = (() => {
     describeTransmission, viaLabel,
     askJson,
     chat, parseEvent, parseTask, extractJson,
+    classifyIntent,
+    telemetry, resetTelemetry, clearClassifyCache,
+    recordGroundTruth,
+    TAXONOMY,
+    CONFIDENCE_THRESH,
     _setFetch: f => { _fetch = f; },
     _probeLocalKey: probeLocalKey, _migrate: migrateLegacyKey
   };

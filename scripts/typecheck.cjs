@@ -13,7 +13,7 @@ const ROOT = path.join(__dirname, '..');
 const MODULES = {
   util: 'U', tz: 'TZ', recurrence: 'Recur', scheduler: 'Scheduler',
   analytics: 'Analytics', learning: 'Learning', idb: 'IDB', store: 'Store',
-  ledger: 'Ledger', recovery: 'Recovery', monitor: 'Monitor', planning: 'Planning', nlp: 'NLP', ai: 'AI',
+  ledger: 'Ledger', recovery: 'Recovery', monitor: 'Monitor', planning: 'Planning',   nlp: 'NLP', ai: 'AI', intent: 'Intent',
   ics: 'ICS', subscriptions: 'Subs', oauth: 'OAuth', 'sync-dates': 'SyncDates', 'sync-recurrence': 'SyncRecurrence', sync: 'Sync', routines: 'Routines', calibration: 'Calibration', views: 'Views', ui: 'UI',
   'ui-tasks': 'TaskUI', reminders: 'Reminders', assistant: 'Assistant',
   today: 'Today'

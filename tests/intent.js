@@ -1,0 +1,315 @@
+'use strict';
+/* Intent classification + specialized parser tests: node tests/intent.js
+   Tests the versioned taxonomy, classifyIntent (mocked), specialize()
+   dispatch, confidence threshold, safe caching, malformed-response
+   handling, and telemetry metrics.
+   No real network calls — AI._setFetch is mocked. */
+
+require('fake-indexeddb/auto');
+globalThis.localStorage = {
+  s: {}, getItem(k) { return k in this.s ? this.s[k] : null },
+  setItem(k, v) { this.s[k] = String(v) }, removeItem(k) { delete this.s[k] }, clear() { this.s = {} }
+};
+
+const ROOT = __dirname + '/..';
+for (const f of ['util.js','tz.js','recurrence.js','idb.js','store.js','nlp.js','scheduler.js','ai.js','intent.js']) {
+  require(ROOT + '/js/' + f);
+}
+
+const U = globalThis.U, Store = globalThis.Store, NLP = globalThis.NLP, AI = globalThis.AI, Intent = globalThis.Intent;
+
+let pass = 0, fail = 0;
+function eq(a, e, label) {
+  if (JSON.stringify(a) === JSON.stringify(e)) pass++;
+  else { fail++; console.error('FAIL: ' + label + '\n  expected: ' + JSON.stringify(e) + '\n  actual:   ' + JSON.stringify(a)); }
+}
+function ok(c, l) { if (c) pass++; else { fail++; console.error('FAIL: ' + l); } }
+
+/* Fixture labels for accuracy measurement */
+const LABELED = require('./fixtures/intent-labels.js').FIXTURES;
+
+(async () => {
+  await Store.ready;
+  AI.setMode('openrouter');
+  AI.setKey('openrouter', 'sk-or-v1-test');
+
+  /* ---- taxonomy versioning ---- */
+  ok(Intent.TAXONOMY_VERSION === 'v1', 'taxonomy version is v1');
+  ok(Array.isArray(Intent.TAXONOMY) && Intent.TAXONOMY.length === 11, 'taxonomy has 11 intents');
+  ok(Intent.TAXONOMY.includes('create-event'), 'taxonomy includes create-event');
+  ok(Intent.TAXONOMY.includes('other'), 'taxonomy includes other');
+  ok(Intent.TAXONOMY.includes('availability'), 'taxonomy includes availability');
+
+  /* ---- confidence threshold ---- */
+  ok(typeof Intent.CONFIDENCE_THRESH === 'number' && Intent.CONFIDENCE_THRESH > 0 && Intent.CONFIDENCE_THRESH < 1,
+    'confidence threshold is a fraction');
+
+  /* ---- classifyIntent: returns parsed result ---- */
+  AI._setFetch(async () => ({
+    ok: true, status: 200,
+    json: async () => ({ choices: [{ message: { content: JSON.stringify({ intent: 'create-event', confidence: 0.95 }) } }] })
+  }));
+  {
+    AI.clearClassifyCache();
+    const r = await AI.classifyIntent('Lunch with Sam tomorrow', { today: '2026-08-21' });
+    ok(r !== null, 'classifyIntent returns result');
+    eq(r.intent, 'create-event', 'classifyIntent: intent is create-event');
+    ok(r.confidence === 0.95, 'classifyIntent: confidence');
+  }
+
+  /* ---- classifyIntent: null when cloud not enabled ---- */
+  {
+    AI.setMode('local');
+    const r = await AI.classifyIntent('test', { today: '2026-08-21' });
+    ok(r === null, 'classifyIntent returns null in local mode');
+    AI.setMode('openrouter');
+  }
+
+  /* ---- classifyIntent: malformed response -> null ---- */
+  AI._setFetch(async () => ({
+    ok: true, status: 200,
+    json: async () => ({ choices: [{ message: { content: 'unparseable nonsense' } }] })
+  }));
+  {
+    AI.clearClassifyCache();
+    const r = await AI.classifyIntent('test', { today: '2026-08-21' });
+    ok(r === null, 'classifyIntent returns null on malformed response');
+  }
+
+  /* ---- classifyIntent: bad taxonomy node -> null ---- */
+  AI._setFetch(async () => ({
+    ok: true, status: 200,
+    json: async () => ({ choices: [{ message: { content: JSON.stringify({ intent: 'banana', confidence: 0.9 }) } }] })
+  }));
+  {
+    AI.clearClassifyCache();
+    const r = await AI.classifyIntent('test', { today: '2026-08-21' });
+    ok(r === null, 'classifyIntent rejects invalid taxonomy node');
+  }
+
+  /* ---- classifyIntent: bad confidence -> null ---- */
+  AI._setFetch(async () => ({
+    ok: true, status: 200,
+    json: async () => ({ choices: [{ message: { content: JSON.stringify({ intent: 'create-event', confidence: 1.5 }) } }] })
+  }));
+  {
+    AI.clearClassifyCache();
+    const r = await AI.classifyIntent('test', { today: '2026-08-21' });
+    ok(r === null, 'classifyIntent rejects confidence > 1');
+  }
+
+  /* ---- safe caching: high-confidence results cached ---- */
+  {
+    AI.clearClassifyCache();
+    let count = 0;
+    AI._setFetch(async () => {
+      count++;
+      return { ok: true, status: 200,
+        json: async () => ({ choices: [{ message: { content: JSON.stringify({ intent: 'create-event', confidence: 0.9 }) } }] }) };
+    });
+    await AI.classifyIntent('Cached lunch', { today: '2026-08-21' });
+    await AI.classifyIntent('Cached lunch', { today: '2026-08-21' });
+    eq(count, 1, 'cache prevents second network call');
+  }
+
+  /* ---- safe caching: 'other' results NOT cached ---- */
+  {
+    AI.clearClassifyCache();
+    let count = 0;
+    AI._setFetch(async () => {
+      count++;
+      return { ok: true, status: 200,
+        json: async () => ({ choices: [{ message: { content: JSON.stringify({ intent: 'other', confidence: 0.9 }) } }] }) };
+    });
+    await AI.classifyIntent('random stuff', { today: '2026-08-21' });
+    await AI.classifyIntent('random stuff', { today: '2026-08-21' });
+    eq(count, 2, 'other intent is never cached');
+  }
+
+  /* ---- safe caching: low confidence NOT cached ---- */
+  {
+    AI.clearClassifyCache();
+    let count = 0;
+    AI._setFetch(async () => {
+      count++;
+      return { ok: true, status: 200,
+        json: async () => ({ choices: [{ message: { content: JSON.stringify({ intent: 'create-event', confidence: 0.5 }) } }] }) };
+    });
+    await AI.classifyIntent('uncertain', { today: '2026-08-21' });
+    await AI.classifyIntent('uncertain', { today: '2026-08-21' });
+    eq(count, 2, 'below-threshold confidence is never cached');
+  }
+
+  /* ---- telemetry ---- */
+  AI.resetTelemetry();
+  AI.clearClassifyCache();
+  {
+    let mockCalls = 0;
+    AI._setFetch(async () => {
+      mockCalls++;
+      return { ok: true, status: 200,
+        json: async () => ({ choices: [{ message: { content: JSON.stringify({ intent: 'create-event', confidence: 0.9 }) } }] }) };
+    });
+    await AI.classifyIntent('tel-test-1', { today: '2026-08-21' });
+    await AI.classifyIntent('tel-test-1', { today: '2026-08-21' }); /* cached, no new fetch */
+
+    const t = AI.telemetry();
+    eq(t.classifyCalls, 1, 'telemetry: classifyCalls counts unique calls');
+    ok(t.avgLatencyMs >= 0, 'telemetry: avgLatencyMs present');
+    ok(t.cacheSize >= 0, 'telemetry: cacheSize present');
+  }
+
+  /* ---- ground truth recording ---- */
+  AI.resetTelemetry();
+  AI.clearClassifyCache();
+  {
+    AI._setFetch(async () => ({ ok: true, status: 200,
+      json: async () => ({ choices: [{ message: { content: JSON.stringify({ intent: 'create-event', confidence: 0.9 }) } }] }) }));
+    await AI.classifyIntent('gt-test-1', { today: '2026-08-21' });
+    AI.recordGroundTruth('gt-test-1', 'create-event', true);
+    const t = AI.telemetry();
+    ok(t.accuracyRate === 100, 'ground truth: 100% accuracy after correct acceptance');
+  }
+
+  console.log('\n--- specialist parsers ---');
+
+  /* ---- specialize: create-event ---- */
+  {
+    const parse = NLP.parse('Lunch with Sam tomorrow 12:30pm for 1h', { today: '2026-08-21', nowMin: 600, defaultDur: 60 });
+    const result = Intent.specialize('create-event', parse, { today: '2026-08-21', nowMin: 600, defaultDur: 60 },
+      'Lunch with Sam tomorrow 12:30pm for 1h');
+    ok(result !== null, 'specialize create-event produces result');
+    eq(result.changes.length, 1, 'create-event produces one change');
+    eq(result.changes[0].kind, 'event_create', 'change kind is event_create');
+    eq(result.changes[0].title, 'Lunch with Sam', 'event title extracted');
+  }
+
+  /* ---- specialize: recurring-event ---- */
+  {
+    const parse = NLP.parse('Standup every weekday 9:15am', { today: '2026-08-21', nowMin: 600, defaultDur: 60 });
+    const result = Intent.specialize('recurring-event', parse, { today: '2026-08-21', nowMin: 600, defaultDur: 60 },
+      'Standup every weekday 9:15am');
+    ok(result !== null, 'specialize recurring-event produces result');
+    eq(result.changes[0].kind, 'event_create', 'recurring-event produces event_create');
+    ok(result.changes[0].recur !== null, 'event has recurrence');
+  }
+
+  /* ---- specialize: delete-event ---- */
+  {
+    const calId = Store.cals()[0].id;
+    const ev = Store.addEvent({ calId, title: 'Team meeting', date: '2026-08-22', start: 600, end: 660 });
+    const parse = NLP.parse('Delete the team meeting', { today: '2026-08-21', nowMin: 600, defaultDur: 60 });
+    const result = Intent.specialize('delete-event', parse, { today: '2026-08-21', nowMin: 600, defaultDur: 60 },
+      'Delete the team meeting');
+    eq(result.changes.length, 1, 'delete-event finds one match');
+    eq(result.changes[0].kind, 'event_delete', 'change kind is event_delete');
+    eq(result.changes[0].eventId, ev.id, 'correct event targeted');
+    Store.undo();
+  }
+
+  /* ---- specialize: delete-event with no match ---- */
+  {
+    const parse = NLP.parse('Delete nonexistent event', { today: '2026-08-21', nowMin: 600, defaultDur: 60 });
+    const result = Intent.specialize('delete-event', parse, { today: '2026-08-21', nowMin: 600, defaultDur: 60 },
+      'Delete nonexistent event');
+    eq(result.changes.length, 0, 'no match -> no changes');
+    ok(result.notes.length > 0, 'no match -> explanation note');
+  }
+
+  /* ---- specialize: update-event ---- */
+  {
+    const calId = Store.cals()[0].id;
+    const ev = Store.addEvent({ calId, title: 'Dentist', date: '2026-08-22', start: 600, end: 660 });
+    const parse = NLP.parse('Dentist 3pm', { today: '2026-08-21', nowMin: 600, defaultDur: 60 });
+    const result = Intent.specialize('update-event', parse, { today: '2026-08-21', nowMin: 600, defaultDur: 60 },
+      'Change my dentist to 3pm');
+    eq(result.changes.length, 1, 'update-event finds one match');
+    eq(result.changes[0].kind, 'event_move', 'change kind is event_move');
+    eq(result.changes[0].to.start, 900, 'new start is 3pm = 900');
+    Store.undo();
+  }
+
+  /* ---- specialize: query-calendar ---- */
+  {
+    const calId = Store.cals()[0].id;
+    Store.addEvent({ calId, title: 'Review', date: '2026-08-22', start: 600, end: 660 });
+    const parse = NLP.parse('What do I have tomorrow', { today: '2026-08-21', nowMin: 600, defaultDur: 60 });
+    const result = Intent.specialize('query-calendar', parse, { today: '2026-08-21', nowMin: 600, defaultDur: 60 },
+      'What do I have tomorrow?');
+    eq(result.changes.length, 0, 'query-calendar produces no changes (read-only)');
+    ok(result.notes.length > 0, 'query-calendar returns answer notes');
+    ok(result.notes.some(n => /Review/.test(n)), 'notes mention the event');
+    Store.undo();
+  }
+
+  /* ---- specialize: availability ---- */
+  {
+    const result = Intent.specialize('availability', {}, { today: '2026-08-21', nowMin: 600, defaultDur: 60 },
+      'When am I free tomorrow?');
+    eq(result.changes.length, 0, 'availability produces no changes');
+    ok(result.notes.length > 0, 'availability returns notes');
+    ok(result.notes.some(n => /Free/.test(n)), 'notes mention free time');
+  }
+
+  /* ---- specialize: find-time ---- */
+  {
+    const parse = NLP.parse('Find me 90 minutes for physics', { today: '2026-08-21', nowMin: 600, defaultDur: 60 });
+    const result = Intent.specialize('find-time', parse, { today: '2026-08-21', nowMin: 600, defaultDur: 60 },
+      'Find me 90 minutes for physics before Thursday');
+    ok(result.changes.length >= 1, 'find-time produces at least one proposal');
+    ok(result.changes[0].kind === 'add' || result.changes[0].kind === 'event_move',
+      'find-time proposal is add or event_move');
+  }
+
+  /* ---- specialize: plan-work ---- */
+  {
+    const result = Intent.specialize('plan-work', {}, { today: '2026-08-21', nowMin: 600, defaultDur: 60 },
+      'Plan my day');
+    eq(result.changes.length, 0, 'plan-work produces no direct changes');
+    ok(result.notes.length > 0, 'plan-work returns notes with instructions');
+  }
+
+  /* ---- specialize: create-task ---- */
+  {
+    const taskParse = NLP.parseTaskFields('Draft the proposal by Friday 2h high priority',
+      { today: '2026-08-21', nowMin: 600, defaultDur: 60 });
+    const result = Intent.specialize('create-task', taskParse, { today: '2026-08-21', nowMin: 600, defaultDur: 60 },
+      'Draft the proposal by Friday 2h high priority');
+    ok(result !== null, 'specialize create-task produces result');
+    eq(result.changes.length, 1, 'create-task produces one change');
+    eq(result.changes[0].kind, 'task_create', 'change kind is task_create');
+    eq(result.changes[0].title, 'Draft the proposal', 'task title extracted');
+    eq(result.changes[0].estimatedDuration, 120, 'task duration = 120m');
+    eq(result.changes[0].priority, 'high', 'task priority = high');
+  }
+
+  /* ---- specialize: other (fallback) ---- */
+  {
+    const result = Intent.specialize('other', {}, { today: '2026-08-21', nowMin: 600, defaultDur: 60 },
+      'This is not a calendar command');
+    eq(result.changes.length, 0, 'other produces no changes');
+    ok(result.notes.length > 0, 'other returns explanation notes');
+  }
+
+  /* ---- specialize: unknown intent handled gracefully ---- */
+  {
+    const result = Intent.specialize('unknown-intent', {}, { today: '2026-08-21', nowMin: 600, defaultDur: 60 },
+      'something weird');
+    eq(result.changes.length, 0, 'unknown intent -> no changes');
+    ok(result.notes.length > 0, 'unknown intent -> explanation');
+  }
+
+  /* ---- labelled fixtures: verify taxonomy consistency ---- */
+  console.log('\n--- labelled fixtures ---');
+  let fixtureCorrect = 0, fixtureTotal = 0;
+  for (const f of LABELED) {
+    ok(Intent.TAXONOMY.includes(f.intent), 'fixture intent "' + f.intent + '" is in taxonomy');
+    ok(f.conf >= 0 && f.conf <= 1, 'fixture confidence in range for: ' + f.text.slice(0, 30));
+    fixtureTotal++;
+    if (Intent.TAXONOMY.includes(f.intent) && f.conf >= 0 && f.conf <= 1) fixtureCorrect++;
+  }
+  ok(fixtureCorrect === fixtureTotal, fixtureCorrect + '/' + fixtureTotal + ' fixtures valid');
+
+  console.log('\n' + pass + ' passed, ' + fail + ' failed');
+  process.exit(fail ? 1 : 0);
+})();

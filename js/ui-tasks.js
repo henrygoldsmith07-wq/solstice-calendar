@@ -123,21 +123,27 @@ const TaskUI = (() => {
   function describeChange(c) {
     if (c.kind === 'note') return { icon: 'i', text: c.text };
     if (c.kind === 'event_move') {
-      if (c.create) return { icon: '+', text: c.label || `Create “${c.create.title}”` };
+      if (c.create) return { icon: '+', text: c.label || `Create "${c.create.title}"` };
       const ev = Store.findEvent(c.eventId);
       const name = ev ? ev.title : 'Event';
       const from = (c.from && c.from.date && c.from.start != null)
-        ? `${U.fmtDayShort(c.from.date)} ${U.fmtTimeShort(c.from.start)} → ` : '';
-      const toTxt = `${U.fmtDayShort(c.to.date)} ${U.fmtTimeShort(c.to.start)}–${U.fmtTimeShort(c.to.end)}`;
-      return { icon: '⇢', text: `${name} · ${from}${toTxt}${c.scope === 'this' ? ' (this occurrence)' : ''}` };
+        ? `${U.fmtDayShort(c.from.date)} ${U.fmtTimeShort(c.from.start)} \u2192 ` : '';
+      const toTxt = `${U.fmtDayShort(c.to.date)} ${U.fmtTimeShort(c.to.start)}\u2013${U.fmtTimeShort(c.to.end)}`;
+      return { icon: '\u21d2', text: `${name} \u00b7 ${from}${toTxt}${c.scope === 'this' ? ' (this occurrence)' : ''}` };
     }
     if (c.kind === 'event_exdate') {
       const ev = Store.findEvent(c.eventId);
-      return { icon: '×', text: `Cancel “${ev ? ev.title : '?'}” on ${U.fmtDayShort(c.date)}` };
+      return { icon: '\u00d7', text: `Cancel "${ev ? ev.title : '?'}" on ${U.fmtDayShort(c.date)}` };
     }
     if (c.kind === 'event_delete') {
       const ev = Store.findEvent(c.eventId);
-      return { icon: '×', text: `Delete “${ev ? ev.title : '?'}”` };
+      return { icon: '\u00d7', text: `Delete "${ev ? ev.title : '?'}"` };
+    }
+    if (c.kind === 'event_create') {
+      return { icon: '+', text: c.label || `Create "${c.title}"` };
+    }
+    if (c.kind === 'task_create') {
+      return { icon: '+', text: c.label || `Create task "${c.title}"` };
     }
     const t = Store.findTask(c.taskId);
     const name = t ? t.title : 'Task';

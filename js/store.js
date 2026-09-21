@@ -1642,6 +1642,9 @@ const Store = (() => {
             st.blocks.push({ ...c.block, done: false });
             st.blocks.sort((a, b2) => U.cmp(a.date, b2.date) || a.start - b2.start);
             break;
+          case 'task_create':
+            /* creation is fine in simulation — just won't affect block validation */
+            break;
         }
       }
     }
@@ -1752,6 +1755,24 @@ const Store = (() => {
           if (ev && ev.recur && !ev.exdates.includes(c.date)) ev.exdates.push(c.date);
         } else if (c.kind === 'event_delete') {
           db.events = db.events.filter(e => e.id !== c.eventId);
+        } else if (c.kind === 'event_create') {
+          addEvent({
+            title: c.title, date: c.date, enddate: c.enddate,
+            start: c.start, end: c.end, allDay: c.allDay,
+            recur: c.recur, location: c.location, notes: c.notes,
+            calId: c.calId, reminder: c.reminder || null, tz: c.tz || ''
+          });
+        } else if (c.kind === 'task_create') {
+          const nt = normalizeTask({
+            title: c.title, project: c.project, deadline: c.deadline,
+            estimatedDuration: c.estimatedDuration, priority: c.priority,
+            splittable: c.splittable !== false, minimumBlock: c.minimumBlock,
+            maximumBlock: c.maximumBlock, energyLevel: c.energyLevel,
+            notes: c.notes, calId: c.calId,
+            schedulingMode: 'auto', flexibility: 'movable'
+          });
+          db.tasks.push(nt);
+          try { scheduleTasks([nt.id], { scope: 'week' }); } catch (e) { /* noop — scheduling is best-effort */ }
         }
       }
     });

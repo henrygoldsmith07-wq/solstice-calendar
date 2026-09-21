@@ -14,6 +14,7 @@ declare const Views: any;
 declare const ICS: any;
 declare const NLP: any;
 declare const AI: any;
+declare const Intent: any;
 declare const Reminders: any;
 declare const IDB: any;
 declare const Store: any;
