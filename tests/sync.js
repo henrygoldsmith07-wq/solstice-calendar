@@ -195,9 +195,77 @@ const onlineTransport = () => fakeTransport(A);
     ok(Sync.listConflicts().some(c => c.remoteEventId === rev.remoteEventId),
       'stale push detected; recorded as conflict instead of clobbering the external edit');
     eq(Store.findEvent(ev.id).title, 'Stale check (edited)', 'local change retained through the stale push');
+    const unavailable = Sync.listConflicts().find(c => c.remoteEventId === rev.remoteEventId);
+    ok(unavailable.remoteUnavailable, 'stale push conflict marks remote snapshot as unavailable');
+    eq(await Sync.resolveConflict('fake', 'cal1', rev.remoteEventId, 'remote', onlineTransport()), false,
+      'cannot choose remote without a current provider snapshot');
+    ok(Sync.listConflicts().some(c => c.remoteEventId === rev.remoteEventId),
+      'unresolved remote choice keeps the conflict visible');
     await Sync.resolveConflict('fake', 'cal1', rev.remoteEventId, 'local', onlineTransport());
     eq(Sync.listConflicts().length, 0, 'conflict resolved explicitly');
     await Store.flush();
+  }
+
+  /* ---------- . keep-remote preserves full remote metadata ---------- */
+  {
+    const calId = Store.cals()[0].id;
+    const ev = Store.addEvent({
+      title: 'Metadata baseline', notes: 'Local notes', location: 'Local room',
+      calId, date: U.addDays(U.today(), 5), start: 600, end: 660
+    });
+    await Sync.pushLocalChange(ev.id, 'update', onlineTransport());
+    const rev = Store.getSyncRow(`mapl:fake:${ev.id}`);
+    Store.updateEvent(ev.id, { title: 'Metadata local edit' });
+
+    A.state.events.set('cal1', [{
+      remoteEventId: rev.remoteEventId,
+      remoteVersion: 'metadata-remote-v2',
+      title: 'Metadata remote winner',
+      notes: 'Remote notes preserved',
+      location: 'Remote lab',
+      start: { dateTime: ev.date + 'T11:00:00' },
+      end: { dateTime: ev.date + 'T12:00:00' }
+    }]);
+    const rep = await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    eq(rep.conflicts, 1, 'metadata conflict detected');
+    const cfl = Sync.listConflicts().find(c2 => c2.remoteEventId === rev.remoteEventId);
+    eq([cfl.remote.notes, cfl.remote.location],
+      ['Remote notes preserved', 'Remote lab'],
+      'conflict snapshot keeps normalized remote metadata');
+
+    await Sync.resolveConflict('fake', 'cal1', rev.remoteEventId, 'remote', onlineTransport());
+    const remap = Store.getSyncRow(`map:fake:cal1:${rev.remoteEventId}`);
+    const adopted = Store.findEvent(remap.localId);
+    eq([adopted.title, adopted.notes, adopted.location],
+      ['Metadata remote winner', 'Remote notes preserved', 'Remote lab'],
+      'keep-remote resolution preserves title, notes and location');
+    eq(adopted.calId, calId, 'keep-remote resolution preserves the local calendar assignment');
+  }
+
+  /* ---------- . confirmed remote deletion can be accepted ---------- */
+  {
+    const ev = Store.addEvent({
+      title: 'Remote delete winner', calId: Store.cals()[0].id,
+      date: U.addDays(U.today(), 6), start: 720, end: 780
+    });
+    await Sync.pushLocalChange(ev.id, 'update', onlineTransport());
+    const rev = Store.getSyncRow(`mapl:fake:${ev.id}`);
+    Store.updateEvent(ev.id, { title: 'Locally changed before remote delete' });
+
+    A.state.deleted.push(rev.remoteEventId);
+    const rep = await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    eq(rep.conflicts, 1, 'remote deletion conflicts with an unsynced local edit');
+    const cfl = Sync.listConflicts().find(c2 => c2.remoteEventId === rev.remoteEventId);
+    ok(cfl && cfl.remoteDeleted, 'conflict records a confirmed remote deletion');
+
+    await Sync.resolveConflict('fake', 'cal1', rev.remoteEventId, 'remote', onlineTransport());
+    eq(Store.findEvent(ev.id), undefined, 'keep-remote on a deletion removes the local event');
+    eq(Store.getSyncRow(`map:fake:cal1:${rev.remoteEventId}`), undefined,
+      'accepted remote deletion removes the forward mapping');
+    eq(Store.getSyncRow(`mapl:fake:${ev.id}`), undefined,
+      'accepted remote deletion removes the reverse mapping');
+    ok(!Sync.listConflicts().some(c2 => c2.remoteEventId === rev.remoteEventId),
+      'accepted remote deletion clears the conflict');
   }
 
   /* ---------- . local-only mode untouched ---------- */
