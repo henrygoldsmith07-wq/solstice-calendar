@@ -7,6 +7,14 @@ const Reminders = (() => {
   const MAX_TICK_MS = 60000;
   const MIN_TICK_MS = 250;
 
+  function reminderKey(o, reminder, start, zone) {
+    // `o.key` identifies the logical occurrence and intentionally remains
+    // stable when that occurrence is moved. Include its scheduled wall time
+    // so a reminder that fired before a reschedule does not suppress the
+    // reminder for the new time. Timezone is part of the schedule too.
+    return `${o.key}|${o.date}|${start}|${zone || ''}|${reminder}`;
+  }
+
   function computeDue(occs, now, fired) {
     const due = [], missed = [], stale = [];
     const seen = new Set(fired);
@@ -38,7 +46,7 @@ const Reminders = (() => {
       const startDT = new Date(startMs);
       const fireAt = new Date(startMs - reminder * 60000);
       if (!Number.isFinite(fireAt.getTime())) continue;
-      const key = `${o.key}|${reminder}`;
+      const key = reminderKey(o, reminder, start, zone);
       if (seen.has(key)) continue;
       seen.add(key);
       if (now < fireAt) {
@@ -55,16 +63,13 @@ const Reminders = (() => {
   }
 
   function tauriAvailable() {
-    return typeof window !== 'undefined' &&
-      !!(window.__TAURI__ && window.__TAURI__.notification);
+    return typeof window !== 'undefined' && !!(window.__TAURI__ && window.__TAURI__.notification);
   }
 
   async function notifyDesktop(title, body, tag) {
     if (tauriAvailable()) {
-      try {
-        await window.__TAURI__.notification.sendNotification({ title, body });
-        return 'tauri';
-      } catch (e) { /* fall through to web */ }
+      try { await window.__TAURI__.notification.sendNotification({ title, body }); return 'tauri'; }
+      catch (e) { /* fall through to web */ }
     }
     if ('Notification' in window && Notification.permission === 'granted') {
       try {
