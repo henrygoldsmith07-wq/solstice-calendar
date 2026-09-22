@@ -2,10 +2,10 @@
    Deployed copies keep working with no connection; the app also registers
    it on localhost so the offline path stays verifiable (never file://). */
 'use strict';
-const CACHE = 'solstice-v16';
+const CACHE = 'solstice-v17';
 const SHELL = [
   './', './index.html', './css/styles.css', './css/simulator.css', './manifest.webmanifest', './icon.svg',
-  './js/util.js', './js/tz.js', './js/recurrence.js', './js/scheduler.js', './js/analytics.js', './js/learning.js', './js/idb.js', './js/store.js', './js/planning.js', './js/ledger.js', './js/recovery.js', './js/monitor.js', './js/nlp.js', './js/ai.js', './js/subscriptions.js', './js/ics.js',
+  './js/util.js', './js/tz.js', './js/recurrence.js', './js/scheduler.js', './js/analytics.js', './js/learning.js', './js/idb.js', './js/store.js', './js/planning.js', './js/ledger.js', './js/recovery.js', './js/monitor.js', './js/nlp.js', './js/ai.js', './js/intent.js', './js/subscriptions.js', './js/ics.js',
   './js/public-config.js', './js/oauth.js', './js/sync-dates.js', './js/sync-recurrence.js', './js/sync.js', './js/routines.js', './js/calibration.js', './js/views.js', './js/ui.js', './js/ui-tasks.js', './js/reminders.js', './js/assistant.js', './js/today.js', './js/simulator.js', './js/app.js'
 ];
 
@@ -36,11 +36,27 @@ self.addEventListener('fetch', e => {
 
   e.respondWith(
     fetch(req).then(res => {
-      const copy = res.clone();
-      caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {});
+      if (res.ok) {
+        const copy = res.clone();
+        caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {});
+      }
       return res;
-    }).catch(() =>
-      caches.match(req, { ignoreSearch: true }).then(r => r || caches.match('./index.html'))
-    )
+    }).catch(async () => {
+      const cached = await caches.match(req, { ignoreSearch: true });
+      if (cached) return cached;
+
+      // Only document navigations may fall back to the app shell. Returning
+      // index.html for a missing script/style makes the browser parse HTML as
+      // JavaScript/CSS and hides the real missing-asset failure.
+      if (req.mode === 'navigate' || req.destination === 'document') {
+        const shell = await caches.match('./index.html');
+        if (shell) return shell;
+      }
+
+      return new Response('Offline resource unavailable', {
+        status: 503,
+        statusText: 'Offline'
+      });
+    })
   );
 });
