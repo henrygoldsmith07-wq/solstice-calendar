@@ -247,6 +247,10 @@ const Intent = (() => {
     }
 
     for (const ev of matches) {
+      if (Store.isReadOnlyEvent(ev.id)) {
+        notes.push('“' + ev.title + '” is from a read-only subscription and cannot be changed here');
+        continue;
+      }
       const occ = Store.occurrenceOf(ev.id, targetDate || ev.date);
       if (!occ) continue;
       const newStart = parse.start != null ? parse.start : occ.start;
@@ -293,6 +297,10 @@ const Intent = (() => {
     }
 
     for (const ev of matches) {
+      if (Store.isReadOnlyEvent(ev.id)) {
+        notes.push('“' + ev.title + '” is from a read-only subscription and cannot be deleted here');
+        continue;
+      }
       changes.push({
         kind: 'event_delete',
         eventId: ev.id,
