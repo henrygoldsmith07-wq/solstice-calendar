@@ -430,6 +430,21 @@ const onlineTransport = () => fakeTransport(A);
       'master mapping advances only when the master itself advances');
   }
 
+  /* ---------- Microsoft DateTimeOffset exception identity reaches recurrence core ---------- */
+  {
+    const ms = Sync.adapters.microsoft.toLocal({
+      id: 'ms-exception-1',
+      changeKey: 'ck-ex-1',
+      subject: 'Moved Outlook occurrence',
+      seriesMasterId: 'ms-master-1',
+      originalStart: '2026-10-12T09:00:00.0000000Z',
+      start: { dateTime: '2026-10-13T11:00:00.0000000', timeZone: 'UTC' },
+      end: { dateTime: '2026-10-13T12:00:00.0000000', timeZone: 'UTC' }
+    });
+    eq(ms.originalStart, { dateTime: '2026-10-12T09:00:00.0000000Z' },
+      'Microsoft adapter normalizes originalStart string to shared dateTime shape');
+  }
+
   /* ---------- . local-only mode untouched ---------- */
   {
     const n = Store.events().length;
