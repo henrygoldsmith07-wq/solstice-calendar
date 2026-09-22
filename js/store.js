@@ -1456,7 +1456,7 @@ const Store = (() => {
         today,
         days,
         globalState,
-        dayWindow: { start: s.taskWindowStart || 8 * 60, end: s.taskWindowEnd || 21 * 60 },
+        dayWindow: { start: s.taskWindowStart ?? 8 * 60, end: s.taskWindowEnd || 21 * 60 },
         holidays: s.holidays ? new Set(holidaysRange(today, toYmd)) : null,
         caps: {
           dailyCap: s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity,
@@ -1976,7 +1976,7 @@ const Store = (() => {
           `${label}: scheduled on holiday ${b.date}` });
       }
       /* §1 task-window bounds: no future task work where the planner may not book */
-      if (b.start < (s.taskWindowStart || 8 * 60) || b.end > (s.taskWindowEnd || 21 * 60)) {
+      if (b.start < (s.taskWindowStart ?? 8 * 60) || b.end > (s.taskWindowEnd || 21 * 60)) {
         violations.push({ rule: 'window-bounds', taskId: b.taskId, date: b.date, message:
           `${label}: block ${U.fmtTimeShort(b.start)}–${U.fmtTimeShort(b.end)} lies outside the task window` });
       }
@@ -2151,7 +2151,7 @@ const Store = (() => {
     if (!pending.length) return [];
 
     const s = db.settings;
-    const dayWindow = { start: s.taskWindowStart || 480, end: s.taskWindowEnd || 1260 };
+    const dayWindow = { start: s.taskWindowStart ?? 480, end: s.taskWindowEnd || 1260 };
     const caps = {
       dailyCap: s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity,
       breakAfter: s.breakAfterMinutes > 0 ? s.breakAfterMinutes : Infinity,
@@ -2555,7 +2555,7 @@ const Store = (() => {
   function buildDayStates(daysList, prof, override, now) {
     if (!globalThis.Planning) return null;
     const s = db.settings, today = U.today();
-    const window = { start: s.taskWindowStart || 8 * 60, end: s.taskWindowEnd || 21 * 60 };
+    const window = { start: s.taskWindowStart ?? 8 * 60, end: s.taskWindowEnd || 21 * 60 };
     const dailyCap = s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity;
     const lastDay = daysList[daysList.length - 1] || today;
     const taskList = (override && override.tasks) || db.tasks;
@@ -2771,7 +2771,7 @@ const Store = (() => {
       daysList = [];
       for (let d = today, guard = 0; U.cmp(d, maxDl) <= 0 && guard < 45; d = U.addDays(d, 1), guard++) daysList.push(d);
     }
-    const window = { start: s.taskWindowStart || 8 * 60, end: s.taskWindowEnd || 21 * 60 };
+    const window = { start: s.taskWindowStart ?? 8 * 60, end: s.taskWindowEnd || 21 * 60 };
     const fixedByDate = new Map();
     for (const o of expand(today, maxDl, { all: true })) {
       if (o.isTask) continue;
