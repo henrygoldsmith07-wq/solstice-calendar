@@ -194,7 +194,7 @@ eq(occDates('2026-08-19', '2026-09-30', 'cnt'),
 // an override-specific all-day span must replace the base series span
 {
   const ev = addTestEv({
-    title: 'span override', date: '2026-08-03', start: null, end: null,
+    title: 'override-long-span', date: '2026-08-03', start: null, end: null,
     recur: { freq: 'W', interval: 1, byday: ['MO'] }
   });
   ev.overrides['2026-08-17'] = { enddate: '2026-08-19' };
