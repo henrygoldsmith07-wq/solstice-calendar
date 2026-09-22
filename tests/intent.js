@@ -69,6 +69,40 @@ const LABELED = require('./fixtures/intent-labels.js').FIXTURES;
     Store.removeEvent(ev.id);
   }
 
+  /* ---- dated event mutations target real occurrences only ---- */
+  {
+    const today = U.today();
+    const tomorrow = U.addDays(today, 1);
+    const later = U.addDays(today, 2);
+    const calId = Store.cals()[0].id;
+    const a = Store.addEvent({ title: 'Targeted dentist', date: tomorrow, start: 600, end: 660, calId });
+    const b = Store.addEvent({ title: 'Targeted dentist', date: later, start: 600, end: 660, calId });
+
+    eq(Store.occurrenceOf(a.id, later), null,
+      'occurrenceOf: non-recurring event is not fabricated on an arbitrary date');
+
+    const oneDay = Intent.specialize('delete-event', { ok: true }, { today },
+      'delete Targeted dentist tomorrow');
+    eq(oneDay.changes.map(c => c.eventId), [a.id],
+      'delete-event: date qualifier selects only the event actually on that date');
+
+    const recur = Store.addEvent({
+      title: 'Targeted standup', date: tomorrow, start: 540, end: 570, calId,
+      recur: { freq: 'D', interval: 1 }, exdates: [], overrides: {}
+    });
+    const oneOccurrence = Intent.specialize('delete-event', { ok: true }, { today },
+      'delete Targeted standup tomorrow');
+    eq(oneOccurrence.changes.map(c => [c.kind, c.eventId, c.date]),
+      [['event_exdate', recur.id, tomorrow]],
+      'delete-event: dated recurring deletion excludes one occurrence, not the whole series');
+
+    const isoDate = U.addDays(today, 5);
+    eq(Intent._extractKeywords('delete Targeted dentist ' + isoDate, { today }).date, isoDate,
+      'intent keywords: explicit ISO date is retained as the target date');
+
+    Store.removeEvent(a.id); Store.removeEvent(b.id); Store.removeEvent(recur.id);
+  }
+
   /* ---- taxonomy versioning ---- */
   ok(Intent.TAXONOMY_VERSION === 'v1', 'taxonomy version is v1');
   ok(Array.isArray(Intent.TAXONOMY) && Intent.TAXONOMY.length === 11, 'taxonomy has 11 intents');
