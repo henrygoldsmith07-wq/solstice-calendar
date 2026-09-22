@@ -160,12 +160,27 @@ Store.scheduleTasks([gym.id], { scope: 'week' });
 {
   const friday = Assistant.dayToYmd('friday', TODAY);
   Store.events().push(Store.normalize({
-    id: 'ev-friday', uid: 'ev-friday', calId, title: 'Friday fixture',
+    id: 'ev-friday-morning', uid: 'ev-friday-morning', calId, title: 'Friday morning fixture',
+    date: friday, start: 9 * 60, end: 10 * 60, recur: null, exdates: [], overrides: {}
+  }));
+  Store.events().push(Store.normalize({
+    id: 'ev-friday-afternoon', uid: 'ev-friday-afternoon', calId, title: 'Friday afternoon fixture',
     date: friday, start: 16 * 60, end: 17 * 60, recur: null, exdates: [], overrides: {}
   }));
-  const r = await ask({ operation: 'query', day: 'friday', timeAfterMinutes: 0 },
+
+  const wholeDay = await ask({ operation: 'query', day: 'friday' },
     'What am I doing Friday?');
-  ok(r.notes.some(n2 => /Friday fixture/.test(n2)), 'query: bare weekday resolves to the next matching weekday');
+  ok(wholeDay.notes.some(n2 => /Friday morning fixture/.test(n2)),
+    'query: no time filter includes morning events');
+  ok(wholeDay.notes.some(n2 => /Friday afternoon fixture/.test(n2)),
+    'query: no time filter includes afternoon events');
+
+  const afterThree = await ask({ operation: 'query', day: 'friday', timeAfterMinutes: 15 * 60 },
+    'What am I doing Friday after 3pm?');
+  ok(!afterThree.notes.some(n2 => /Friday morning fixture/.test(n2)),
+    'query: explicit time filter excludes earlier events');
+  ok(afterThree.notes.some(n2 => /Friday afternoon fixture/.test(n2)),
+    'query: explicit time filter keeps later events');
 }
 
 /* ---------------- sanitization ---------------- */
