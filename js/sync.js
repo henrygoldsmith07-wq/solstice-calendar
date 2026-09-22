@@ -482,7 +482,9 @@ const Sync = (() => {
     }
     const patch = applyRemoteToLocal(remoteRow);
     const overrides = { ...(masterEv.overrides || {}) };
-    overrides[origDate] = { ...(overrides[origDate] || {}), ...patch, date: origDate };
+    // The override KEY identifies the original recurrence slot. patch.date is
+    // the occurrence's current destination and must survive cross-day moves.
+    overrides[origDate] = { ...(overrides[origDate] || {}), ...patch };
     S().updateEvent(masterEv.id, { overrides });
     return { applied: true, override: origDate };
   }
