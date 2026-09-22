@@ -2,6 +2,7 @@
 /* Reminder engine tests: node tests/reminders.js — pure logic only. */
 
 require('../js/util.js');
+require('../js/tz.js');
 require('../js/nlp.js');
 require('../js/reminders.js');
 const U = globalThis.U, Reminders = globalThis.Reminders;
@@ -66,6 +67,20 @@ const base = [occ(TODAY, 540, 15)];
   const r = Reminders.computeDue(occs, new Date(TODAY + 'T10:00:00'), new Set());
   const want = new Date(TODAY + 'T11:30:00').getTime(); // 12:00 minus 30m
   ok(r.nextAt && r.nextAt.getTime() === want, 'nextAt picks earliest pending reminder');
+}
+
+/* event timezone controls the absolute reminder instant */
+{
+  const zoned = [{
+    key: 'ny-dst', title: 'NY morning', date: '2026-03-08',
+    start: 9 * 60, reminder: 30, enddate: '2026-03-08', tz: 'America/New_York'
+  }];
+  const before = Reminders.computeDue(zoned, new Date('2026-03-08T12:29:00Z'), new Set());
+  ok(before.nextAt && before.nextAt.toISOString() === '2026-03-08T12:30:00.000Z',
+    'timezone reminder: 09:00 New York after DST jump fires at 12:30Z for 30m reminder');
+  const due = Reminders.computeDue(zoned, new Date('2026-03-08T12:45:00Z'), new Set());
+  eq(due.due.map(x => x.key), ['ny-dst|30'],
+    'timezone reminder: due classification uses event-zone instant, not device wall time');
 }
 
 /* adapter availability without a Tauri shell */
