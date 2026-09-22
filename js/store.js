@@ -2296,7 +2296,7 @@ const Store = (() => {
       id: ev.id, ev,
       title: ev.title || '(untitled)',
       location: ev.location, notes: ev.notes,
-      calId: ev.calId, reminder: ev.reminder,
+      calId: ev.calId, reminder: ev.reminder, tz: ev.tz || '',
       date,
       enddate: ev.enddate ? U.addDays(date, spanDays(ev)) : date,
       start: ev.start, end: ev.end,
