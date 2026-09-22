@@ -2421,8 +2421,12 @@ const Store = (() => {
   /* Find a single occurrence by base event id + occurrence slot date. */
   function occurrenceOf(evId, date) {
     const ev = findEvent(evId);
-    if (!ev) return null;
-    return makeOcc(ev, date, !!ev.recur);
+    if (!ev || !date) return null;
+    if (!ev.recur) return date === ev.date ? makeOcc(ev, ev.date, false) : null;
+    // date is a recurrence slot, not an arbitrary display date. Verify it
+    // belongs to the series (and is not excluded) before constructing it.
+    if (!recurSlots(ev, date, date).includes(date)) return null;
+    return makeOcc(ev, date, true);
   }
 
   /* ---------------- US federal holidays (computed, any year) ---------------- */
