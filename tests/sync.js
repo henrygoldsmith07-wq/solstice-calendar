@@ -100,8 +100,16 @@ const onlineTransport = () => fakeTransport(A);
     eq(m.ownership, 'remote', 'ownership tracked');
     eq(m.syncStatus, 'synced', 'syncStatus tracked');
     eq(m.lastSyncedVersion, 'e1', 'lastSyncedVersion tracked');
+    ok(ev.calId && Store.calById(ev.calId), 'remote event is assigned to a real local calendar');
+    ok(Store.expand(ev.date, ev.date).some(o => o.id === ev.id),
+      'remote event is visible through normal filtered calendar expansion');
+    const remoteCal = Store.getSyncRow('conn:fake').calendars.cal1;
+    eq(remoteCal.localCalId, ev.calId, 'connection stores remote-to-local calendar identity');
     await reload();
     ok(Store.getSyncRow('map:fake:cal1:r1'), 'sync metadata survives reload (durable)');
+    const reloaded = Store.events().find(e => e.title === 'Remote standup');
+    ok(reloaded && Store.expand(reloaded.date, reloaded.date).some(o => o.id === reloaded.id),
+      'synced event stays visible after persistence reload');
   }
 
   /* ---------- . external remote edit adopted when local unchanged ---------- */
@@ -210,14 +218,36 @@ const onlineTransport = () => fakeTransport(A);
     eq(Sync.getStatus().find(s => s.provider === 'google').connected, false, 'google reports disconnected by default');
   }
 
-  /* ---------- . disconnect detaches maps but keeps local data ---------- */
+  /* ---------- . disconnect detaches maps but keeps local data/calendar identity ---------- */
   {
     await Sync.connect('fake', { transport: onlineTransport(), accountLabel: 're' });
+    const connected = Store.getSyncRow('conn:fake');
+    const localCalId = connected.calendars.cal1.localCalId;
+    const calCount = Store.cals().length;
     const before = Store.events().length;
+
     Sync.disconnect('fake');
     eq(Store.events().length, before, 'disconnect keeps every local event');
     const st = Sync.getStatus().find(s => s.provider === 'fake');
     eq(st.connected, false, 'disconnected state recorded');
+    eq(Store.getSyncRow('conn:fake').calendars.cal1.localCalId, localCalId,
+      'disconnect preserves remote-to-local calendar identity');
+
+    await Sync.connect('fake', { transport: onlineTransport(), accountLabel: 'reconnected' });
+    eq(Store.getSyncRow('conn:fake').calendars.cal1.localCalId, localCalId,
+      'reconnect reuses the same local calendar');
+
+    A.state.events.set('cal1', [{
+      remoteEventId: 'r-reconnect', remoteVersion: 'rv1', title: 'Reconnect fixture',
+      start: { dateTime: U.addDays(U.today(), 5) + 'T12:00:00' },
+      end: { dateTime: U.addDays(U.today(), 5) + 'T12:30:00' }
+    }]);
+    await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    const fresh = Store.events().find(e => e.title === 'Reconnect fixture');
+    eq(fresh.calId, localCalId, 'new remote events after reconnect use the existing local calendar');
+    eq(Store.cals().length, calCount, 'reconnect does not create a duplicate provider calendar');
+    ok(Store.expand(fresh.date, fresh.date).some(o => o.id === fresh.id),
+      'reconnected remote event is visible in normal calendar views');
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);
