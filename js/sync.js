@@ -627,8 +627,18 @@ const Sync = (() => {
     if (choice === 'local' && cfl.local) {
       const ev = S().findEvent(cfl.local.id);
       if (ev && m) {
-        await adapter.pushUpdate(t, remoteCalendarId, remoteEventId, adapter.toRemote(ev));
-        if (m) { m.syncStatus = 'synced'; m.lastSyncedVersion = m.remoteVersion; m.lastSyncedAt = Date.now(); setMap(provider, remoteCalendarId, remoteEventId, m); }
+        const remote = await adapter.pushUpdate(t, remoteCalendarId, remoteEventId, adapter.toRemote(ev));
+        const version = adapter.versionOf(remote);
+        if (version) {
+          m.remoteVersion = version;
+          m.lastSyncedVersion = version;
+        } else {
+          m.lastSyncedVersion = m.remoteVersion;
+        }
+        m.localSig = localSignature(ev);
+        m.syncStatus = 'synced';
+        m.lastSyncedAt = Date.now();
+        setMap(provider, remoteCalendarId, remoteEventId, m);
       }
     } else if (choice === 'remote' && cfl.remote) {
       if (m && m.localId) {
