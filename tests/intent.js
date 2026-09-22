@@ -54,6 +54,21 @@ const LABELED = require('./fixtures/intent-labels.js').FIXTURES;
     eq(Store.events().length, before, 'event_create fixture cleaned up');
   }
 
+  /* ---- mutating specialists respect read-only subscriptions ---- */
+  {
+    const ev = Store.addEvent({
+      title: 'Read only school meeting', date: U.addDays(U.today(), 2),
+      start: 600, end: 660, calId: 'sub:test', subId: 'test-sub',
+      recur: null, exdates: [], overrides: {}
+    });
+    const del = Intent.specialize('delete-event', { ok: true }, { today: U.today() },
+      'delete Read only school meeting');
+    eq(del.changes.length, 0, 'delete-event: no destructive proposal for subscribed event');
+    ok(del.notes.some(n => /read-only subscription/i.test(n)),
+      'delete-event: explains subscribed event is read-only');
+    Store.removeEvent(ev.id);
+  }
+
   /* ---- taxonomy versioning ---- */
   ok(Intent.TAXONOMY_VERSION === 'v1', 'taxonomy version is v1');
   ok(Array.isArray(Intent.TAXONOMY) && Intent.TAXONOMY.length === 11, 'taxonomy has 11 intents');
