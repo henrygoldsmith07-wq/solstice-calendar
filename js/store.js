@@ -781,6 +781,8 @@ const Store = (() => {
     tx('Calendar deleted', () => {
       const cal = db.cals.find(c => c.id === id);
       if (!cal || cal.readOnly || cal.system) return;
+      const writable = db.cals.filter(c => !c.readOnly && !c.system);
+      if (writable.length <= 1) return; // always keep one visible destination for local events
       db.cals = db.cals.filter(c => c.id !== id);
       db.events = db.events.filter(e => e.calId !== id);
     });
