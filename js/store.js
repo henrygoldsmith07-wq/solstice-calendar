@@ -1734,7 +1734,7 @@ const Store = (() => {
             continue;
           }
           const ev = findEvent(c.eventId);
-          if (!ev) continue;
+          if (!ev || isReadOnlyEvent(c.eventId)) continue;
           const to = c.to || {};
           if (ev.recur && c.scope === 'this' && c.from && c.from.date) {
             addOverride(ev.id, c.from.date, {
@@ -1752,9 +1752,9 @@ const Store = (() => {
           }
         } else if (c.kind === 'event_exdate') {
           const ev = findEvent(c.eventId);
-          if (ev && ev.recur && !ev.exdates.includes(c.date)) ev.exdates.push(c.date);
+          if (ev && !isReadOnlyEvent(c.eventId) && ev.recur && !ev.exdates.includes(c.date)) ev.exdates.push(c.date);
         } else if (c.kind === 'event_delete') {
-          db.events = db.events.filter(e => e.id !== c.eventId);
+          if (!isReadOnlyEvent(c.eventId)) db.events = db.events.filter(e => e.id !== c.eventId);
         } else if (c.kind === 'event_create') {
           addEvent({
             title: c.title, date: c.date, enddate: c.enddate,
