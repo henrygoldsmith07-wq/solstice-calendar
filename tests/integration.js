@@ -117,7 +117,7 @@ const fire = (el, type, opts = {}) => {
   await sleep(50);
   ok(!!Store.events().find(e => e.title === 'Board review'), 'quick-add created event');
   ok(qa.value === '', 'quick-add input cleared');
-  ok($('.toast').length > 0, 'toast shown after quick add');
+  ok($$('.toast').length > 0, 'toast shown after quick add');
 
   /* ---------- C2. read-only quick-add intent ---------- */
   {
@@ -142,9 +142,9 @@ const fire = (el, type, opts = {}) => {
       'read-only intent opens an answer modal');
     ok($('.modal').textContent.includes('Early tomorrow fixture'),
       'whole-day calendar answer includes early-morning events');
-    ok(!$('.modal .modal-foot button').some(b => /^Apply/.test(b.textContent.trim())),
+    ok(!$$('.modal .modal-foot button').some(b => /^Apply/.test(b.textContent.trim())),
       'answer modal has no Apply action');
-    const closeAnswer = $('.modal .modal-foot button').find(b => b.textContent.trim() === 'Close');
+    const closeAnswer = $$('.modal .modal-foot button').find(b => b.textContent.trim() === 'Close');
     ok(!!closeAnswer, 'answer modal exposes Close instead of proposal controls');
     if (closeAnswer) { closeAnswer.click(); await sleep(20); }
     AI.setMode('local');
