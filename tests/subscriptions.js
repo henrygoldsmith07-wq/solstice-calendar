@@ -133,6 +133,14 @@ Subs._setFetch(async (url, init) => {
   const ev = Store.events().find(e => e.subId === s.id);
   ok(Store.isReadOnlyEvent(ev.id), 'read-only flag detected on subscribed event');
   ok(Store.isReadOnlyCal(ev.calId), 'read-only calendar detected');
+  const calBefore = JSON.parse(JSON.stringify(Store.calById(ev.calId)));
+  const eventIdsBefore = Store.events().filter(e => e.subId === s.id).map(e => e.id).sort();
+  Store.updateCal(ev.calId, { name: 'Should not rename', color: '#ffffff' });
+  eq(Store.calById(ev.calId), calBefore, 'generic calendar edit cannot mutate subscription calendar');
+  Store.deleteCal(ev.calId);
+  eq(Store.calById(ev.calId), calBefore, 'generic calendar delete cannot remove subscription calendar');
+  eq(Store.events().filter(e => e.subId === s.id).map(e => e.id).sort(), eventIdsBefore,
+    'blocked generic calendar delete preserves subscription events');
   // guard helper exists for views wiring
   ok(typeof Store.isReadOnlyEvent === 'function', 'guard API exported');
 }
