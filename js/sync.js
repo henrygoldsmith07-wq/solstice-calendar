@@ -868,7 +868,15 @@ const Sync = (() => {
         const out = applySeriesException({ ...remoteRow, status: remoteRow.status }, masterMap);
         if (out.applied) report.pulled++;
         const m = masterMap;
-        if (m) { m.remoteVersion = version; m.lastSyncedVersion = version; m.lastSyncedAt = Date.now(); m.syncStatus = 'synced'; setMap(provider, remoteCalendarId, remoteRow.recurringEventId, m); }
+        if (m && out.applied) {
+          const masterEv = m.localId ? S().findEvent(m.localId) : null;
+          if (masterEv) m.localSig = localSignature(masterEv);
+          // The exception has its own provider version/identity. Never replace
+          // the master map's remoteVersion with an exception version.
+          m.lastSyncedAt = Date.now();
+          m.syncStatus = 'synced';
+          setMap(provider, remoteCalendarId, remoteRow.recurringEventId, m);
+        }
         continue;
       }
 
