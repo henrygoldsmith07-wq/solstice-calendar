@@ -274,7 +274,11 @@ const MicrosoftAdapter = {
       location: (it.location && it.location.displayName) || '',
       recurrence: it.recurrence ? [it.recurrence] : null,   // Graph pattern object, kept verbatim
       recurringEventId: it.seriesMasterId || null,
-      originalStart: it.originalStart || null,
+      // Graph exposes originalStart as a DateTimeOffset string, while the
+      // shared recurrence core consumes provider-neutral date/dateTime fields.
+      originalStart: typeof it.originalStart === 'string'
+        ? { dateTime: it.originalStart }
+        : (it.originalStart || null),
       isAllDay: !!it.isAllDay,                              // §3: carried through explicitly
       start: it.start || {},
       end: it.end || {},
