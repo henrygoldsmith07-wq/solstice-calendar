@@ -117,7 +117,27 @@ const fire = (el, type, opts = {}) => {
   await sleep(50);
   ok(!!Store.events().find(e => e.title === 'Board review'), 'quick-add created event');
   ok(qa.value === '', 'quick-add input cleared');
-  ok($$('.toast').length > 0, 'toast shown after quick add');
+  ok($('.toast').length > 0, 'toast shown after quick add');
+
+  qa.value = 'task Deep work 120m min 30m max 60m';
+  fire(qa, 'input');
+  await sleep(50);
+  ok(!$('#qa-preview').hidden, 'task quick-add preview visible');
+  fire(qa, 'keydown', { key: 'Enter' });
+  await sleep(50);
+  const quickTask = Store.tasks().find(t => t.title === 'Deep work');
+  ok(!!quickTask, 'task quick-add created a task');
+  eq([quickTask.minimumBlock, quickTask.maximumBlock], [30, 60],
+    'task quick-add persists parsed minimum/maximum block constraints');
+
+  qa.value = 'task Default block task 80m';
+  fire(qa, 'input');
+  await sleep(50);
+  fire(qa, 'keydown', { key: 'Enter' });
+  await sleep(50);
+  const defaultTask = Store.tasks().find(t => t.title === 'Default block task');
+  eq([defaultTask.minimumBlock, defaultTask.maximumBlock], [25, 80],
+    'task quick-add without explicit maximum uses estimated duration');
 
   /* ---------- D. create via modal ---------- */
   $('#btn-create').click();
