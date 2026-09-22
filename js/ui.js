@@ -535,6 +535,7 @@ const UI = (() => {
   /* ---------------- calendar editor ---------------- */
 
   function openCalModal(cal) {
+    if (cal && (cal.readOnly || cal.system)) return;
     const nameIn = U.el('input', { type: 'text', value: cal ? cal.name : '', placeholder: 'Calendar name', autocomplete: 'off' });
     let color = cal ? cal.color : Store.COLORS[Math.floor(Math.random() * Store.COLORS.length)].h;
     const swatches = U.el('div', { class: 'swatches' });
@@ -880,7 +881,7 @@ const UI = (() => {
       dot.addEventListener('click', () => Store.setCalVisible(c.id, !c.visible));
       const name = U.el('span', { class: 'cal-name' }, c.name);
       row.append(dot, name);
-      if (!isHol && !isTask) {
+      if (!isHol && !isTask && !c.readOnly && !c.system) {
         const actions = U.el('div', { class: 'cal-actions' },
           U.el('button', { title: 'Edit' }, iconSvg('pencil')),
           U.el('button', { title: 'Delete' }, iconSvg('trash')));
