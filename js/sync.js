@@ -446,6 +446,12 @@ const Sync = (() => {
           localCalId: sel[c.remoteCalendarId] && sel[c.remoteCalendarId].localCalId || null
         }]))
     });
+    const conn = S().getSyncRow(connKey(provider));
+    for (const c of calendars) {
+      if (conn.calendars[c.remoteCalendarId] && conn.calendars[c.remoteCalendarId].selected) {
+        ensureLocalCalendar(provider, c.remoteCalendarId);
+      }
+    }
     return calendars;
   }
 
@@ -470,8 +476,9 @@ const Sync = (() => {
     if (!conn) return;
     const cals = conn.calendars || {};
     if (cals[remoteCalendarId]) cals[remoteCalendarId].selected = !!selected;
-    else cals[remoteCalendarId] = { name: remoteCalendarId, selected: !!selected };
+    else cals[remoteCalendarId] = { name: remoteCalendarId, selected: !!selected, localCalId: null };
     S().setSyncRow(connKey(provider), { ...conn, calendars: cals });
+    if (selected) ensureLocalCalendar(provider, remoteCalendarId);
   }
 
   /* ---------- local model conversion ---------- */
@@ -1031,11 +1038,14 @@ const Sync = (() => {
         }
         try { return await flushQueue(p, t); } catch (e) { return 0; }
       }
-      if (!rev && selected !== false && kind !== 'delete') {
-        // new local event in a connected, selected calendar → pushCreate
-        const defaultCal = Object.keys(status.calendars)[0];
-        if (!defaultCal) continue;
-        enqueue({ provider: p, remoteCalendarId: defaultCal, remoteEventId: null, localId, kind: 'create' });
+      if (!rev && kind !== 'delete') {
+        const ev = S().findEvent(localId);
+        if (!ev) continue;
+        const target = Object.entries(status.calendars)
+          .find(([, info]) => info && info.selected && info.localCalId === ev.calId);
+        if (!target) continue; // local-only calendar, or provider calendar not selected
+        const remoteCalendarId = target[0];
+        enqueue({ provider: p, remoteCalendarId, remoteEventId: null, localId, kind: 'create' });
         try { return await flushQueue(p, t); } catch (e) { return 0; }
       }
     }
