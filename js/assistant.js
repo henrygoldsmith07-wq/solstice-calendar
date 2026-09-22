@@ -410,7 +410,7 @@ const Assistant = (() => {
 
   function resolveQuery(cmd, ctx) {
     const day = dayToYmd(cmd.day, ctx.today) || U.addDays(ctx.today, 1);
-    const minStart = cmd.timeAfterMinutes != null ? cmd.timeAfterMinutes : 15 * 60;
+    const minStart = cmd.timeAfterMinutes != null ? cmd.timeAfterMinutes : 0;
     const occs = Store.expand(day, day, { all: true })
       .filter(o => o.start == null || o.start >= minStart)
       .sort((a, b) => (a.start ?? -1) - (b.start ?? -1));
