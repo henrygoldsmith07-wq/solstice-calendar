@@ -333,6 +333,17 @@ const ADAPTERS = { google: GoogleAdapter, microsoft: MicrosoftAdapter };
 const Sync = (() => {
   const S = () => globalThis.Store;
 
+  /* app.js wraps Store event methods to enqueue local edits. Sync also calls
+     those methods while adopting provider state; mark those writes so a pull
+     cannot echo back into the provider as a new local mutation. */
+  let syncMutationDepth = 0;
+  function mutateStore(fn) {
+    syncMutationDepth++;
+    try { return fn(); }
+    finally { syncMutationDepth--; }
+  }
+  const shouldQueueLocalMutation = () => syncMutationDepth === 0;
+
   /* OAuth access tokens are stored ONLY in this browser's localStorage (same
      policy as optional AI keys) and sent ONLY to the connected provider as a
      Bearer header. Survives reload so the offline queue can flush on boot. */
@@ -476,14 +487,14 @@ const Sync = (() => {
     if (remoteRow.status === 'cancelled') {
       if (!masterEv.exdates) masterEv.exdates = [];
       if (!masterEv.exdates.includes(origDate)) {
-        S().updateEvent(masterEv.id, { exdates: [...masterEv.exdates, origDate] });
+        mutateStore(() => S().updateEvent(masterEv.id, { exdates: [...masterEv.exdates, origDate] }));
       }
       return { applied: true, exdate: origDate };
     }
     const patch = applyRemoteToLocal(remoteRow);
     const overrides = { ...(masterEv.overrides || {}) };
     overrides[origDate] = { ...(overrides[origDate] || {}), ...patch, date: origDate };
-    S().updateEvent(masterEv.id, { overrides });
+    mutateStore(() => S().updateEvent(masterEv.id, { overrides }));
     return { applied: true, override: origDate };
   }
 
@@ -625,7 +636,7 @@ const Sync = (() => {
     } else if (choice === 'remote' && cfl.remote) {
       if (m && m.localId) {
         const ev = S().findEvent(m.localId);
-        if (ev) S().removeEvent(m.localId);
+        if (ev) mutateStore(() => S().removeEvent(m.localId));
       }
       const remoteRow = { remoteEventId, remoteVersion: cfl.remote.remoteVersion, title: cfl.remote.title,
         start: cfl.remote.start, end: cfl.remote.end, status: 'confirmed' };
@@ -648,7 +659,7 @@ const Sync = (() => {
         const patch = applyRemoteToLocal(remoteRow);
         if (remoteRow.recur) patch.recur = remoteRow.recur;
         if (remoteRow.exdates && remoteRow.exdates.length) patch.exdates = remoteRow.exdates;
-        S().updateEvent(localEv.id, patch);
+        mutateStore(() => S().updateEvent(localEv.id, patch));
         setMap(p, c, remoteRow.remoteEventId, {
           localId: localEv.id, remoteVersion: remoteRow.remoteVersion,
           lastSyncedVersion: remoteRow.remoteVersion,
@@ -666,7 +677,7 @@ const Sync = (() => {
       const patch = applyRemoteToLocal(remoteRow);
       if (remoteRow.recur !== undefined) patch.recur = remoteRow.recur;
       if (remoteRow.exdates) patch.exdates = remoteRow.exdates;
-      if (localSignature(localEv) === existing.localSig) S().updateEvent(localEv.id, patch);
+      if (localSignature(localEv) === existing.localSig) mutateStore(() => S().updateEvent(localEv.id, patch));
       existing.remoteVersion = remoteRow.remoteVersion;
       existing.lastSyncedVersion = remoteRow.remoteVersion;
       existing.lastSyncedAt = Date.now();
@@ -677,7 +688,7 @@ const Sync = (() => {
     const patch = applyRemoteToLocal(remoteRow);
     if (remoteRow.recur) patch.recur = remoteRow.recur;
     if (remoteRow.exdates && remoteRow.exdates.length) patch.exdates = remoteRow.exdates;
-    const ev = S().addEvent(patch);
+    const ev = mutateStore(() => S().addEvent(patch));
     setMap(p, c, remoteRow.remoteEventId, {
       localId: ev.id, remoteVersion: remoteRow.remoteVersion,
       lastSyncedVersion: remoteRow.remoteVersion,
@@ -785,7 +796,7 @@ const Sync = (() => {
           if (cls.recur !== undefined) patch.recur = cls.recur;          // master: adopt series rules
           if (cls.exdates) patch.exdates = cls.exdates;
           if (cls.providerOwned) { m.providerOwned = true; m.rawRecurrence = remoteRow.recurrence || null; }
-          S().updateEvent(localEv.id, patch);
+          mutateStore(() => S().updateEvent(localEv.id, patch));
           m.remoteVersion = version; m.lastSyncedVersion = version; m.lastSyncedAt = Date.now();
           m.localSig = localSignature(S().findEvent(localEv.id));
           m.syncStatus = 'synced';
@@ -804,7 +815,7 @@ const Sync = (() => {
       const localChanged = localEv && localSignature(localEv) !== m.localSig;
       if (localChanged) { recordConflict(provider, remoteCalendarId, r, localEv, null); report.conflicts++; }
       else {
-        if (localEv) { S().removeEvent(localEv.id); report.deleted++; }
+        if (localEv) { mutateStore(() => S().removeEvent(localEv.id)); report.deleted++; }
         S().delSyncRow(mapKey(provider, remoteCalendarId, r));
         if (m.localId) S().delSyncRow(localKey(provider, m.localId));
       }
@@ -836,7 +847,7 @@ const Sync = (() => {
     if (!m) return 'drop';                               // mapping gone
     const ev = S().findEvent(m.localId);
     if (op.kind === 'delete') {
-      if (ev) S().removeEvent(m.localId);
+      if (ev) mutateStore(() => S().removeEvent(m.localId));
       await adapter.pushDelete(t, op.remoteCalendarId, op.remoteEventId);
       S().delSyncRow(mapKey(op.provider, op.remoteCalendarId, op.remoteEventId));
       S().delSyncRow(localKey(op.provider, m.localId));
@@ -1033,7 +1044,7 @@ const Sync = (() => {
   return {
     horizon, freshness, worstFreshness, mapDiagnostics, quarantineMalformedMaps,
     getStatus, connect, disconnect, setCalendarSelected,
-    syncCalendar, pushLocalChange, flushQueue, queueDepth,
+    syncCalendar, pushLocalChange, flushQueue, queueDepth, shouldQueueLocalMutation,
     listConflicts, resolveConflict, syncNow: syncCalendar, formatConflict,
     claimSyncLease, isSyncLeader,
     healthFor: (p, c) => S().getSyncRow('health:' + p + ':' + c) || null,
