@@ -240,18 +240,6 @@ const onlineTransport = () => fakeTransport(A);
     eq(Sync.listConflicts().filter(c2 => c2.remoteEventId === rev.remoteEventId).length, 0,
       'keep-local resolution clears the recurring conflict');
 
-    const beforeExceptionStamp = Store.findEvent(ev.id).updated;
-    Store.addException(ev.id, U.addDays(date, 7));
-    ok(Store.findEvent(ev.id).updated > beforeExceptionStamp,
-      'single-occurrence deletion advances the event updated stamp');
-
-    const beforeAppliedExdate = Store.findEvent(ev.id).updated;
-    Store.applyChanges([{
-      kind: 'event_exdate', eventId: ev.id, date: U.addDays(date, 14)
-    }]);
-    ok(Store.findEvent(ev.id).updated > beforeAppliedExdate,
-      'proposal-applied recurring deletion advances the event updated stamp');
-
     // A later genuine remote edit should now be compared against the refreshed
     // local baseline and adopted, not bounce into the same conflict again.
     A.state.events.set('cal1', [{
@@ -265,6 +253,27 @@ const onlineTransport = () => fakeTransport(A);
     eq(follow.conflicts, 0, 'resolved recurring edit does not immediately re-conflict');
     eq(Store.findEvent(ev.id).title, 'Recurring remote follow-up',
       'remote follow-up is adopted after local conflict rebaseline');
+
+    // Timestamp behavior is independent of sync conflict state; use a separate
+    // unmapped recurring event so these local edits do not intentionally make
+    // the rebaseline fixture dirty again.
+    const stampEv = Store.addEvent({
+      title: 'Recurring stamp fixture', date: U.addDays(date, 21),
+      start: 600, end: 660,
+      recur: { freq: 'W', interval: 1, byday: [U.BYDAY[U.dowOf(U.addDays(date, 21))]] },
+      exdates: [], overrides: {}
+    });
+    const beforeExceptionStamp = stampEv.updated;
+    Store.addException(stampEv.id, U.addDays(stampEv.date, 7));
+    ok(Store.findEvent(stampEv.id).updated > beforeExceptionStamp,
+      'single-occurrence deletion advances the event updated stamp');
+
+    const beforeAppliedExdate = Store.findEvent(stampEv.id).updated;
+    Store.applyChanges([{
+      kind: 'event_exdate', eventId: stampEv.id, date: U.addDays(stampEv.date, 14)
+    }]);
+    ok(Store.findEvent(stampEv.id).updated > beforeAppliedExdate,
+      'proposal-applied recurring deletion advances the event updated stamp');
   }
 
   /* ---------- . local-only mode untouched ---------- */
