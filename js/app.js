@@ -419,10 +419,14 @@ const App = (() => {
       updateEvent: Store.updateEvent.bind(Store),
       removeEvent: Store.removeEvent.bind(Store)
     };
-    Store.addEvent = ev => { const r = orig.addEvent(ev); try { Sync.pushLocalChange(r.id, 'update'); } catch (e) { /* sync is best-effort */ } return r; };
-    Store.replaceEvent = ev => { const r = orig.replaceEvent(ev); try { Sync.pushLocalChange(ev.id, 'update'); } catch (e) { /* best-effort */ } return r; };
-    Store.updateEvent = (id, patch) => { const r = orig.updateEvent(id, patch); try { Sync.pushLocalChange(id, 'update'); } catch (e) { /* best-effort */ } return r; };
-    Store.removeEvent = id => { try { Sync.pushLocalChange(id, 'delete'); } catch (e) { /* best-effort */ } return orig.removeEvent(id); };
+    const queue = (id, kind) => {
+      if (typeof Sync.shouldQueueLocalMutation === 'function' && !Sync.shouldQueueLocalMutation()) return;
+      try { Sync.pushLocalChange(id, kind); } catch (e) { /* sync is best-effort */ }
+    };
+    Store.addEvent = ev => { const r = orig.addEvent(ev); queue(r.id, 'update'); return r; };
+    Store.replaceEvent = ev => { const r = orig.replaceEvent(ev); queue(ev.id, 'update'); return r; };
+    Store.updateEvent = (id, patch) => { const r = orig.updateEvent(id, patch); queue(id, 'update'); return r; };
+    Store.removeEvent = id => { queue(id, 'delete'); return orig.removeEvent(id); };
   }
 
   function maybeShowSyncConflicts() {
