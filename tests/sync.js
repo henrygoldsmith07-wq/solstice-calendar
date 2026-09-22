@@ -202,7 +202,7 @@ const onlineTransport = () => fakeTransport(A);
 
   /* ---------- Microsoft DateTimeOffset exception identity reaches recurrence core ---------- */
   {
-    const ms = Sync.adapters.microsoft.toLocal({
+    const ms = globalThis.SyncAdapters.microsoft.toLocal({
       id: 'ms-exception-1',
       changeKey: 'ck-ex-1',
       subject: 'Moved Outlook occurrence',
