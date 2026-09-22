@@ -767,7 +767,7 @@ const Store = (() => {
   function updateCal(id, patch) {
     tx('Calendar updated', () => {
       const c = db.cals.find(c => c.id === id);
-      if (c) Object.assign(c, patch);
+      if (c && !c.readOnly && !c.system) Object.assign(c, patch);
     });
   }
   function setCalVisible(id, visible) { // visibility is a preference, not undoable
@@ -779,6 +779,8 @@ const Store = (() => {
   }
   function deleteCal(id) {
     tx('Calendar deleted', () => {
+      const cal = db.cals.find(c => c.id === id);
+      if (!cal || cal.readOnly || cal.system) return;
       db.cals = db.cals.filter(c => c.id !== id);
       db.events = db.events.filter(e => e.calId !== id);
     });
