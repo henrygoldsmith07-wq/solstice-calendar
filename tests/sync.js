@@ -235,6 +235,22 @@ const onlineTransport = () => fakeTransport(A);
 
     await Sync.resolveConflict('fake', 'cal1', rev.remoteEventId, 'local', onlineTransport());
     eq(Sync.listConflicts().length, 0, 'recurring override conflict resolves explicitly');
+
+    const rebased = Store.getSyncRow(`map:fake:cal1:${rev.remoteEventId}`);
+    eq(rebased.remoteVersion, rebased.lastSyncedVersion,
+      'keep-local resolution adopts the provider version as the new baseline');
+
+    A.state.events.set('cal1', [{
+      remoteEventId: rev.remoteEventId, remoteVersion: 'after-resolve',
+      title: 'Recurring sync exception remote follow-up',
+      start: { dateTime: slot + 'T13:00:00' },
+      end: { dateTime: slot + 'T14:00:00' }
+    }]);
+    const followUp = await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    eq(followUp.conflicts, 0,
+      'remote update after keep-local resolution does not repeat the old conflict');
+    eq(Store.findEvent(ev.id).title, 'Recurring sync exception remote follow-up',
+      'unchanged local series accepts later remote updates after rebaseline');
   }
 
   /* ---------- . local-only mode untouched ---------- */
