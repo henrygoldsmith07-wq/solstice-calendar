@@ -251,7 +251,12 @@ const MicrosoftAdapter = {
       const j = await safeJson(r);
       for (const it of (j.value || [])) {
         if (!it || !it.id) { malformed++; continue; }
-        if (it['@removed'] || it.isCancelled) { deleted.push(it.id); continue; }
+        if (it['@removed']) { deleted.push(it.id); continue; }
+        // A cancelled detached occurrence still carries seriesMasterId +
+        // originalStart and must reach the recurrence core so it can become
+        // an EXDATE on the master. Only standalone/master cancellations are
+        // ordinary remote deletions here.
+        if (it.isCancelled && !it.seriesMasterId) { deleted.push(it.id); continue; }
         if (!inHorizon(it.start, it.end)) continue;
         events.push(this.toLocal(it));
       }
