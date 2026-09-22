@@ -13,6 +13,7 @@ const Monitor = (() => {
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const finiteOr = (v, fallback) => Number.isFinite(Number(v)) ? Number(v) : fallback;
+  const numberOr = (v, fallback) => Number.isNaN(Number(v)) ? fallback : Number(v);
 
   /* Deadline risks via the shared engine (single source of truth). */
   function deadlineRisks(model) {
@@ -39,7 +40,7 @@ const Monitor = (() => {
   /* Physically over-booked days (fixed + protected + placed exceed the cap). */
   function overbookRisks(model) {
     return (model.overbook || [])
-      .map(o => ({ ...o, loadMin: finiteOr(o.loadMin, 0), capMin: finiteOr(o.capMin, 0) }))
+      .map(o => ({ ...o, loadMin: numberOr(o.loadMin, 0), capMin: numberOr(o.capMin, 0) }))
       .filter(o => o.loadMin > o.capMin + 5)
       .map(o => ({ kind: 'overbooked', date: o.date, deadline: o.date, taskIds: o.taskIds || [], titles: o.titles || [],
         needMin: Math.round(o.loadMin), reliableMin: Math.round(o.capMin),
