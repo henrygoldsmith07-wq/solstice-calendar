@@ -64,17 +64,19 @@ const ICS = (() => {
         notes: ov.notes != null ? ov.notes : ev.notes,
         reminder: ov.reminder != null ? ov.reminder : (ev.reminder ?? null),
         _ridSlot: slot,
+        _ridStart: ev.start,
         overrides: null
       }));
     L.push('BEGIN:VEVENT');
     L.push('UID:' + (ev.uid || ev.id) + '@solstice.local');
     L.push('DTSTAMP:' + nowUtcCompact());
     if (ev._ridSlot) {
+      const ridStart = ev._ridStart;
       L.push((TZ.isValidZone(ev.tz)
-        ? `RECURRENCE-ID;TZID=${ev.tz}:` + dtLocal(ev._ridSlot, ev.start || 0)
-        : (ev.start == null
+        ? `RECURRENCE-ID;TZID=${ev.tz}:` + dtLocal(ev._ridSlot, ridStart || 0)
+        : (ridStart == null
           ? 'RECURRENCE-ID;VALUE=DATE:' + dCompact(ev._ridSlot)
-          : 'RECURRENCE-ID:' + dtLocal(ev._ridSlot, ev.start))));
+          : 'RECURRENCE-ID:' + dtLocal(ev._ridSlot, ridStart))));
     }
     if (ev.allDayExport || ev.start == null) {
       const last = ev.enddate || ev.date;
