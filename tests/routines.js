@@ -175,6 +175,73 @@ const reset = () => Store.tx('reset', () => {
     ok(rep8.created >= 1, "parsed intent materializes sessions");
   }
 
+  /* ---------- 9. backup replacement is complete and reversible ---------- */
+  {
+    reset();
+    const cal = Store.cals()[0];
+    Store.events().push(Store.normalize({
+      id: 'before-event', uid: 'before-event', calId: cal.id, title: 'Before restore',
+      date: today, start: 600, end: 660, recur: null, exdates: [], overrides: {}
+    }));
+    Store.outcomes().splice(0, Store.outcomes().length, { id: 'before-outcome', actualMin: 30 });
+    Store.predictions().splice(0, Store.predictions().length, { id: 'before-prediction', predictedMin: 30 });
+    Store.getSubs().splice(0, Store.getSubs().length, { id: 'before-sub', name: 'Before subscription' });
+    Store.tx('Backup baseline settings', () => { Store.settings().defaultDur = 35; });
+    const originalRoutine = Routines.setRoutine({
+      id: 'rt-before', title: 'Before routine', frequency: 2, version: 4
+    });
+    const previousRoutines = Routines.listRoutines().map(x => JSON.parse(JSON.stringify(x)));
+
+    const imported = {
+      events: [Store.normalize({
+        id: 'backup-event', uid: 'backup-event', calId: cal.id, title: 'From backup',
+        date: U.addDays(today, 1), start: 480, end: 540, recur: null, exdates: [], overrides: {}
+      })],
+      tasks: [],
+      cals: JSON.parse(JSON.stringify(Store.cals())),
+      settings: { ...Store.settings(), defaultDur: 95 },
+      outcomes: [{ id: 'backup-outcome', actualMin: 95 }],
+      predictions: [{ id: 'backup-prediction', predictedMin: 90 }],
+      subs: [{ id: 'backup-sub', name: 'Backup subscription' }]
+    };
+
+    Store.replaceData(imported);
+    eq(Store.events().map(e => e.id), ['backup-event'], 'backup restore replaces events');
+    eq(Store.settings().defaultDur, 95, 'backup restore replaces settings');
+    eq(Store.outcomes().map(x => x.id), ['backup-outcome'], 'backup restore replaces outcomes');
+    eq(Store.predictions().map(x => x.id), ['backup-prediction'], 'backup restore replaces predictions');
+    eq(Store.getSubs().map(x => x.id), ['backup-sub'], 'backup restore replaces subscriptions');
+    const exported = Store.getData();
+    ok(Array.isArray(exported.outcomes) && Array.isArray(exported.predictions) && Array.isArray(exported.subs),
+      'backup snapshot includes auxiliary persisted collections');
+
+    Store.undo();
+    eq(Store.events().some(e => e.id === 'before-event'), true, 'undo restores pre-backup events');
+    eq(Store.settings().defaultDur, 35, 'undo restores pre-backup settings');
+    eq(Store.outcomes().map(x => x.id), ['before-outcome'], 'undo restores pre-backup outcomes');
+    eq(Store.predictions().map(x => x.id), ['before-prediction'], 'undo restores pre-backup predictions');
+    eq(Store.getSubs().map(x => x.id), ['before-sub'], 'undo restores pre-backup subscriptions');
+
+    Store.setSyncRow('rmat:stale-guard', { at: Date.now() });
+    const importedRoutine = {
+      id: 'rt-imported', title: 'Imported routine', frequency: 3, durationMin: 40,
+      period: 'week', version: 7, createdAt: 12345
+    };
+    Routines.replaceRoutines([importedRoutine]);
+    ok(!Routines.listRoutines().some(x => x.id === originalRoutine.id),
+      'routine restore replaces old definitions instead of merging');
+    eq(Routines.getRoutine('rt-imported').version, 7,
+      'routine restore preserves the backed-up version');
+    ok(!Store.getSyncRow('rmat:stale-guard'),
+      'routine restore clears stale materialization guards');
+
+    Routines.replaceRoutines(previousRoutines);
+    eq(Routines.listRoutines().map(x => x.id), ['rt-before'],
+      'explicit restore undo can reinstate the previous routine set');
+    eq(Routines.getRoutine('rt-before').version, previousRoutines[0].version,
+      'explicit restore undo preserves previous routine version');
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
