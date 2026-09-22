@@ -18,15 +18,18 @@
  * ------------------------------------------------------------------ */
 const Reminders = (() => {
 
-  const GRACE_MS = 60 * 60 * 1000;   // report "missed" up to 1h after start
-  const MAX_TICK_MS = 60000;         // re-evaluate at least every minute
+  const GRACE_MS = 60 * 60 * 1000;
+  const MAX_TICK_MS = 60000;
   const MIN_TICK_MS = 250;
 
-  /* Pure classifier.
-     occs : Store.expand(...) results (needs date/start/reminder/key/title)
-     now  : Date
-     fired: Set<string> of already-fired keys
-     → { due:[{occ,key}], missed:[{occ,key}], nextAt:Date|null } */
+  function reminderKey(o) {
+    // `o.key` identifies the logical occurrence and intentionally remains
+    // stable when that occurrence is moved. Include its scheduled wall time
+    // so a reminder that fired before a reschedule does not suppress the
+    // reminder for the new time. Timezone is part of the schedule too.
+    return `${o.key}|${o.date}|${o.start}|${o.timezone || ''}|${o.reminder}`;
+  }
+
   function computeDue(occs, now, fired) {
     const due = [], missed = [], stale = [];
     let nextAt = null;
@@ -35,36 +38,29 @@ const Reminders = (() => {
       const startDT = new Date(o.date + 'T00:00:00');
       startDT.setMinutes(startDT.getMinutes() + o.start);
       const fireAt = new Date(startDT.getTime() - o.reminder * 60000);
-      const key = `${o.key}|${o.reminder}`;
+      const key = reminderKey(o);
       if (fired.has(key)) continue;
       if (now < fireAt) {
         if (!nextAt || fireAt < nextAt) nextAt = fireAt;
         continue;
       }
-      if (now < startDT) { due.push({ occ: o, key }); continue; }       // late but still useful
+      if (now < startDT) { due.push({ occ: o, key }); continue; }
       if (now.getTime() - startDT.getTime() <= GRACE_MS) {
-        missed.push({ occ: o, key }); continue;                          // fired while closed
+        missed.push({ occ: o, key }); continue;
       }
-      // far in the past → too stale to be useful; reported so the
-      // caller can persist them as fired and they never resurface
       stale.push(key);
     }
     return { due, missed, stale, nextAt };
   }
 
-  /* ---------------- notification channels ---------------- */
-
   function tauriAvailable() {
-    return typeof window !== 'undefined' &&
-      !!(window.__TAURI__ && window.__TAURI__.notification);
+    return typeof window !== 'undefined' && !!(window.__TAURI__ && window.__TAURI__.notification);
   }
 
   async function notifyDesktop(title, body, tag) {
     if (tauriAvailable()) {
-      try {
-        await window.__TAURI__.notification.sendNotification({ title, body });
-        return 'tauri';
-      } catch (e) { /* fall through to web */ }
+      try { await window.__TAURI__.notification.sendNotification({ title, body }); return 'tauri'; }
+      catch (e) { /* fall through to web */ }
     }
     if ('Notification' in window && Notification.permission === 'granted') {
       try {
@@ -75,8 +71,6 @@ const Reminders = (() => {
     }
     return null;
   }
-
-  /* ---------------- runtime loop ---------------- */
 
   let timer = null;
   let stopped = false;
@@ -111,7 +105,6 @@ const Reminders = (() => {
 
   function stop() { stopped = true; clearTimeout(timer); }
 
-  /* Fire everything due + report what was missed while closed. */
   function runOnce(occs) {
     const firedSet = (_deps || _deps || { fired: () => new Set() }).fired();
     const { due, missed, stale } = computeDue(occs, new Date(), firedSet);
