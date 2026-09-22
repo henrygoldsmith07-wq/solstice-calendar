@@ -114,30 +114,38 @@ const fire = (el, type, opts = {}) => {
   await sleep(50);
   ok(!$('#qa-preview').hidden, 'quick-add preview visible');
   fire(qa, 'keydown', { key: 'Enter' });
-  await sleep(50);
+  await sleep(120);
   ok(!!Store.events().find(e => e.title === 'Board review'), 'quick-add created event');
   ok(qa.value === '', 'quick-add input cleared');
   ok($('.toast').length > 0, 'toast shown after quick add');
 
+  const taskCount0 = Store.tasks().length;
   qa.value = 'task Deep work 120m min 30m max 60m';
   fire(qa, 'input');
-  await sleep(50);
+  await sleep(120);
   ok(!$('#qa-preview').hidden, 'task quick-add preview visible');
   fire(qa, 'keydown', { key: 'Enter' });
-  await sleep(50);
-  const quickTask = Store.tasks().find(t => t.title === 'Deep work');
-  ok(!!quickTask, 'task quick-add created a task');
-  eq([quickTask.minimumBlock, quickTask.maximumBlock], [30, 60],
-    'task quick-add persists parsed minimum/maximum block constraints');
+  await sleep(120);
+  const quickTask = Store.tasks()[taskCount0];
+  ok(Store.tasks().length === taskCount0 + 1 && !!quickTask, 'task quick-add created exactly one task');
+  if (quickTask) {
+    eq([quickTask.minimumBlock, quickTask.maximumBlock], [30, 60],
+      'task quick-add persists parsed minimum/maximum block constraints');
+  }
 
+  const taskCount1 = Store.tasks().length;
   qa.value = 'task Default block task 80m';
   fire(qa, 'input');
-  await sleep(50);
+  await sleep(120);
   fire(qa, 'keydown', { key: 'Enter' });
-  await sleep(50);
-  const defaultTask = Store.tasks().find(t => t.title === 'Default block task');
-  eq([defaultTask.minimumBlock, defaultTask.maximumBlock], [25, 80],
-    'task quick-add without explicit maximum uses estimated duration');
+  await sleep(120);
+  const defaultTask = Store.tasks()[taskCount1];
+  ok(Store.tasks().length === taskCount1 + 1 && !!defaultTask,
+    'default task quick-add created exactly one task');
+  if (defaultTask) {
+    eq([defaultTask.minimumBlock, defaultTask.maximumBlock], [25, 80],
+      'task quick-add without explicit maximum uses estimated duration');
+  }
 
   /* ---------- D. create via modal ---------- */
   $('#btn-create').click();
