@@ -124,6 +124,19 @@ Subs._setFetch(async (url, init) => {
   ok(!Store.allCals().some(c => c.id === Store.subCalId(s.id)), 'remove: sub calendar gone');
 }
 
+/* ---------------- last writable calendar guard ---------------- */
+
+{
+  const writable = Store.cals().filter(c => !c.readOnly && !c.system);
+  for (const c of writable.slice(1)) Store.deleteCal(c.id);
+  const last = Store.cals().find(c => !c.readOnly && !c.system);
+  ok(!!last, 'at least one writable calendar remains before final-delete test');
+  const before = Store.cals().map(c => c.id);
+  Store.deleteCal(last.id);
+  eq(Store.cals().map(c => c.id), before,
+    'deleteCal refuses to remove the final writable local calendar');
+}
+
 /* ---------------- read-only guards ---------------- */
 
 {
