@@ -64,17 +64,21 @@ const ICS = (() => {
         notes: ov.notes != null ? ov.notes : ev.notes,
         reminder: ov.reminder != null ? ov.reminder : (ev.reminder ?? null),
         _ridSlot: slot,
+        _ridStart: ev.start,
+        _ridAllDay: ev.start == null,
         overrides: null
       }));
     L.push('BEGIN:VEVENT');
     L.push('UID:' + (ev.uid || ev.id) + '@solstice.local');
     L.push('DTSTAMP:' + nowUtcCompact());
     if (ev._ridSlot) {
-      L.push((TZ.isValidZone(ev.tz)
-        ? `RECURRENCE-ID;TZID=${ev.tz}:` + dtLocal(ev._ridSlot, ev.start || 0)
-        : (ev.start == null
-          ? 'RECURRENCE-ID;VALUE=DATE:' + dCompact(ev._ridSlot)
-          : 'RECURRENCE-ID:' + dtLocal(ev._ridSlot, ev.start))));
+      if (ev._ridAllDay) {
+        L.push('RECURRENCE-ID;VALUE=DATE:' + dCompact(ev._ridSlot));
+      } else if (TZ.isValidZone(ev.tz)) {
+        L.push(`RECURRENCE-ID;TZID=${ev.tz}:` + dtLocal(ev._ridSlot, ev._ridStart));
+      } else {
+        L.push('RECURRENCE-ID:' + dtLocal(ev._ridSlot, ev._ridStart));
+      }
     }
     if (ev.allDayExport || ev.start == null) {
       const last = ev.enddate || ev.date;
@@ -236,7 +240,14 @@ const ICS = (() => {
     }
 
     const events = [];
-    const byUid = new Map(); // uid → model (for override attach)
+    const byUid = new Map(); // uid → master model (for override attach)
+    const pendingOverrides = [];
+    const attachOverride = (parent, model, ridSlot) => {
+      const patch = { date: model.date, start: model.start, end: model.end, title: model.title,
+                      location: model.location, notes: model.notes, reminder: model.reminder };
+      if (model.start == null && model.enddate) patch.enddate = model.enddate;
+      parent.overrides[ridSlot] = patch;
+    };
     let skipped = 0;
 
     for (const r of raw) {
@@ -298,20 +309,30 @@ const ICS = (() => {
       }
 
       if (r.rid) {
-        // edited occurrence of a series already imported?
         const ridSlot = slotOf(r.rid);
         const parent = byUid.get(uid);
         if (parent) {
-          const patch = { date: model.date, start: model.start, end: model.end, title: model.title,
-                          location: model.location, notes: model.notes, reminder: model.reminder };
-          if (model.start == null && model.enddate) patch.enddate = model.enddate;
-          parent.overrides[ridSlot] = patch;
-          continue;
+          attachOverride(parent, model, ridSlot);
+        } else {
+          // RFC 5545 does not require exceptions to appear after the master.
+          // Hold them until all VEVENTs have been read, then attach by UID.
+          pendingOverrides.push({ uid, ridSlot, model });
         }
-        // no parent seen (or ordering) — import as standalone
+        continue;
       }
       byUid.set(uid, model);
       events.push(model);
+    }
+
+    for (const pending of pendingOverrides) {
+      const parent = byUid.get(pending.uid);
+      if (parent) {
+        attachOverride(parent, pending.model, pending.ridSlot);
+      } else {
+        // A detached exception with no master is still useful as a standalone
+        // event rather than being discarded.
+        events.push(pending.model);
+      }
     }
     return { events, skipped };
   }
