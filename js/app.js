@@ -412,21 +412,13 @@ const App = (() => {
      the network returns, and (c) surface unresolved conflicts. Local-only
      mode never touches any of this (pushLocalChange no-ops unconnected). */
 
-  function wrapEventMutationsForSync() {
-    const orig = {
-      addEvent: Store.addEvent.bind(Store),
-      replaceEvent: Store.replaceEvent.bind(Store),
-      updateEvent: Store.updateEvent.bind(Store),
-      removeEvent: Store.removeEvent.bind(Store)
-    };
-    const queue = (id, kind) => {
+  function subscribeEventMutationsForSync() {
+    Store.onEventMutations(mutations => {
       if (typeof Sync.shouldQueueLocalMutation === 'function' && !Sync.shouldQueueLocalMutation()) return;
-      try { Sync.pushLocalChange(id, kind); } catch (e) { /* sync is best-effort */ }
-    };
-    Store.addEvent = ev => { const r = orig.addEvent(ev); queue(r.id, 'update'); return r; };
-    Store.replaceEvent = ev => { const r = orig.replaceEvent(ev); queue(ev.id, 'update'); return r; };
-    Store.updateEvent = (id, patch) => { const r = orig.updateEvent(id, patch); queue(id, 'update'); return r; };
-    Store.removeEvent = id => { queue(id, 'delete'); return orig.removeEvent(id); };
+      for (const m of mutations) {
+        try { void Sync.pushLocalChange(m.id, m.kind); } catch (e) { /* sync is best-effort */ }
+      }
+    });
   }
 
   function maybeShowSyncConflicts() {
@@ -458,7 +450,7 @@ const App = (() => {
 
   function initSync() {
     if (!globalThis.Sync) return;               // sync layer not loaded (integration-test eval)
-    wrapEventMutationsForSync();
+    subscribeEventMutationsForSync();
     // flush persisted offline mutations on boot (tokens are stored locally)
     if (navigator.onLine) {
       Sync.getStatus().forEach(async st => {
