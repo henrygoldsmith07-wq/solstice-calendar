@@ -240,6 +240,18 @@ const onlineTransport = () => fakeTransport(A);
     eq(Sync.listConflicts().filter(c2 => c2.remoteEventId === rev.remoteEventId).length, 0,
       'keep-local resolution clears the recurring conflict');
 
+    const beforeExceptionStamp = Store.findEvent(ev.id).updated;
+    Store.addException(ev.id, U.addDays(date, 7));
+    ok(Store.findEvent(ev.id).updated > beforeExceptionStamp,
+      'single-occurrence deletion advances the event updated stamp');
+
+    const beforeAppliedExdate = Store.findEvent(ev.id).updated;
+    Store.applyChanges([{
+      kind: 'event_exdate', eventId: ev.id, date: U.addDays(date, 14)
+    }]);
+    ok(Store.findEvent(ev.id).updated > beforeAppliedExdate,
+      'proposal-applied recurring deletion advances the event updated stamp');
+
     // A later genuine remote edit should now be compared against the refreshed
     // local baseline and adopted, not bounce into the same conflict again.
     A.state.events.set('cal1', [{
@@ -253,18 +265,6 @@ const onlineTransport = () => fakeTransport(A);
     eq(follow.conflicts, 0, 'resolved recurring edit does not immediately re-conflict');
     eq(Store.findEvent(ev.id).title, 'Recurring remote follow-up',
       'remote follow-up is adopted after local conflict rebaseline');
-
-    const beforeExceptionStamp = Store.findEvent(ev.id).updated;
-    Store.addException(ev.id, U.addDays(date, 7));
-    ok(Store.findEvent(ev.id).updated > beforeExceptionStamp,
-      'single-occurrence deletion advances the event updated stamp');
-
-    const beforeAppliedExdate = Store.findEvent(ev.id).updated;
-    Store.applyChanges([{
-      kind: 'event_exdate', eventId: ev.id, date: U.addDays(date, 14)
-    }]);
-    ok(Store.findEvent(ev.id).updated > beforeAppliedExdate,
-      'proposal-applied recurring deletion advances the event updated stamp');
   }
 
   /* ---------- . local-only mode untouched ---------- */
