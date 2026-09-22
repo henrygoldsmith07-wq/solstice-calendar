@@ -1760,7 +1760,8 @@ const Store = (() => {
             title: c.title, date: c.date, enddate: c.enddate,
             start: c.start, end: c.end, allDay: c.allDay,
             recur: c.recur, location: c.location, notes: c.notes,
-            calId: c.calId, reminder: c.reminder || null, tz: c.tz || ''
+            calId: c.calId || (db.cals[0] && db.cals[0].id),
+            reminder: c.reminder ?? null, tz: c.tz || ''
           });
         } else if (c.kind === 'task_create') {
           const nt = normalizeTask({
