@@ -353,9 +353,17 @@ const Sync = (() => {
   /* deterministic local-change detection: compare a signature of the
      user-editable fields against the one recorded at the last successful
      sync — immune to clock resolution and equal-millisecond ties */
+  function stableOverrides(overrides) {
+    return Object.keys(overrides || {}).sort().map(slot => {
+      const patch = overrides[slot] || {};
+      return [slot, Object.keys(patch).sort().map(key => [key, patch[key]])];
+    });
+  }
+
   function localSignature(ev) {
     return JSON.stringify([ev.title, ev.location, ev.notes, ev.date, ev.start,
-      ev.end, ev.enddate, ev.tz, ev.exdates, ev.rdates, ev.recur]);
+      ev.end, ev.enddate, ev.tz, ev.exdates, ev.rdates, ev.recur,
+      stableOverrides(ev.overrides)]);
   }
 
   const connKey  = p => `conn:${p}`;
