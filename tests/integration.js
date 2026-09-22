@@ -117,7 +117,7 @@ const fire = (el, type, opts = {}) => {
   await sleep(120);
   ok(!!Store.events().find(e => e.title === 'Board review'), 'quick-add created event');
   ok(qa.value === '', 'quick-add input cleared');
-  ok($('.toast').length > 0, 'toast shown after quick add');
+  ok(!!$('.toast'), 'toast shown after quick add');
 
   const taskCount0 = Store.tasks().length;
   qa.value = 'task Deep work 120m min 30m max 60m';
