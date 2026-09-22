@@ -37,7 +37,7 @@ const dom = new JSDOM(html, {
 
 const window = dom.window, document = window.document;
 for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
-                 'idb.js', 'store.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'ai.js', 'subscriptions.js',
+                 'idb.js', 'store.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'ai.js', 'intent.js', 'subscriptions.js',
                  'ics.js', 'views.js', 'ui.js', 'ui-tasks.js', 'reminders.js',
                  'assistant.js', 'today.js', 'app.js']) {
   window.eval(fs.readFileSync(path.join(ROOT, 'js', f), 'utf8'));
@@ -117,7 +117,39 @@ const fire = (el, type, opts = {}) => {
   await sleep(50);
   ok(!!Store.events().find(e => e.title === 'Board review'), 'quick-add created event');
   ok(qa.value === '', 'quick-add input cleared');
-  ok($$('.toast').length > 0, 'toast shown after quick add');
+  ok($('.toast').length > 0, 'toast shown after quick add');
+
+  /* ---------- C2. read-only quick-add intent ---------- */
+  {
+    const AI = window.AI;
+    const tomorrow = U.addDays(U.today(), 1);
+    mk({ title: 'Early tomorrow fixture', date: tomorrow, start: 480, end: 540 });
+    const beforeCount = Store.events().length;
+    AI.setMode('openrouter');
+    AI.setKey('openrouter', 'k');
+    AI.clearClassifyCache();
+    AI._setFetch(async () => ({
+      ok: true, status: 200,
+      json: async () => ({ choices: [{ message: { content:
+        JSON.stringify({ intent: 'query-calendar', confidence: 0.98 }) } }] })
+    }));
+    qa.value = 'What am I doing tomorrow?';
+    fire(qa, 'keydown', { key: 'Enter' });
+    await sleep(100);
+    eq(Store.events().length, beforeCount,
+      'read-only calendar query never creates an accidental all-day event');
+    ok(!!$('.modal') && $('.modal h2').textContent.trim() === 'Answer',
+      'read-only intent opens an answer modal');
+    ok($('.modal').textContent.includes('Early tomorrow fixture'),
+      'whole-day calendar answer includes early-morning events');
+    ok(!$('.modal .modal-foot button').some(b => /^Apply/.test(b.textContent.trim())),
+      'answer modal has no Apply action');
+    const closeAnswer = $('.modal .modal-foot button').find(b => b.textContent.trim() === 'Close');
+    ok(!!closeAnswer, 'answer modal exposes Close instead of proposal controls');
+    if (closeAnswer) { closeAnswer.click(); await sleep(20); }
+    AI.setMode('local');
+    AI.clearClassifyCache();
+  }
 
   /* ---------- D. create via modal ---------- */
   $('#btn-create').click();
