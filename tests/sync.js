@@ -207,7 +207,6 @@ const onlineTransport = () => fakeTransport(A);
       remoteEventId: 'master-ex',
       remoteVersion: 'master-v1',
       title: 'Exception series master',
-      recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=' + U.BYDAY[U.dowOf(date)]],
       start: { dateTime: date + 'T09:00:00' },
       end: { dateTime: date + 'T10:00:00' }
     }]);
@@ -245,7 +244,6 @@ const onlineTransport = () => fakeTransport(A);
       remoteEventId: 'master-ex',
       remoteVersion: 'master-v2',
       title: 'Exception master refreshed',
-      recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=' + U.BYDAY[U.dowOf(date)]],
       start: { dateTime: date + 'T09:00:00' },
       end: { dateTime: date + 'T10:00:00' }
     }]);
