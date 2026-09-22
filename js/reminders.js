@@ -32,8 +32,13 @@ const Reminders = (() => {
     let nextAt = null;
     for (const o of occs) {
       if (o.reminder == null || o.start == null) continue;
-      const startDT = new Date(o.date + 'T00:00:00');
-      startDT.setMinutes(startDT.getMinutes() + o.start);
+      let startDT;
+      if (o.tz && typeof TZ !== 'undefined' && TZ.isValidZone(o.tz)) {
+        startDT = new Date(TZ.wallToUtc(o.date, o.start, o.tz));
+      } else {
+        startDT = new Date(o.date + 'T00:00:00');
+        startDT.setMinutes(startDT.getMinutes() + o.start);
+      }
       const fireAt = new Date(startDT.getTime() - o.reminder * 60000);
       const key = `${o.key}|${o.reminder}`;
       if (fired.has(key)) continue;
