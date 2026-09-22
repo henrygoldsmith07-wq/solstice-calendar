@@ -1122,6 +1122,8 @@ const UI = (() => {
         estimatedDuration: base.estimatedDuration || 60,
         priority: base.priority || 'med',
         splittable: base.splittable !== false,
+        minimumBlock: base.minimumBlock,
+        maximumBlock: base.maximumBlock,
         energyLevel: base.energyLevel || 'medium',
         notes: base.notes || ''
       });
