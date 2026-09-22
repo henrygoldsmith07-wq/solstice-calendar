@@ -200,6 +200,72 @@ const onlineTransport = () => fakeTransport(A);
     await Store.flush();
   }
 
+  /* ---------- recurring local edits are first-class sync mutations ---------- */
+  {
+    const date = U.addDays(U.today(), 7);
+    const ev = Store.addEvent({
+      title: 'Recurring sync edit', date, start: 540, end: 600,
+      recur: { freq: 'W', interval: 1, byday: [U.BYDAY[U.dowOf(date)]] },
+      exdates: [], overrides: {}
+    });
+    await Sync.pushLocalChange(ev.id, 'update', onlineTransport());
+    const rev = Store.getSyncRow(`mapl:fake:${ev.id}`);
+    ok(rev && rev.remoteEventId, 'recurring event receives a remote mapping');
+    const mapKey = `map:fake:cal1:${rev.remoteEventId}`;
+    const baseline = Store.getSyncRow(mapKey);
+
+    const beforeOverrideStamp = Store.findEvent(ev.id).updated;
+    Store.addOverride(ev.id, date, {
+      date: U.addDays(date, 1), start: 660, end: 720, title: 'Recurring sync edit moved'
+    });
+    ok(Store.findEvent(ev.id).updated > beforeOverrideStamp,
+      'single-occurrence override advances the event updated stamp');
+
+    // Simulate an unseen provider edit. A local occurrence override must make
+    // localChanged=true; otherwise the remote edit could overwrite silently.
+    Store.setSyncRow(mapKey, {
+      ...baseline, remoteVersion: 'external-recurring-version',
+      lastSyncedVersion: baseline.lastSyncedVersion
+    });
+    await Sync.pushLocalChange(ev.id, 'update', onlineTransport());
+    ok(Sync.listConflicts().some(c2 => c2.remoteEventId === rev.remoteEventId),
+      'single-occurrence override participates in sync conflict detection');
+
+    await Sync.resolveConflict('fake', 'cal1', rev.remoteEventId, 'local', onlineTransport());
+    const resolved = Store.getSyncRow(mapKey);
+    eq(resolved.remoteVersion, resolved.lastSyncedVersion,
+      'keep-local resolution adopts the provider version it just wrote');
+    ok(resolved.remoteVersion !== 'external-recurring-version',
+      'keep-local resolution replaces the stale remote version');
+    eq(Sync.listConflicts().filter(c2 => c2.remoteEventId === rev.remoteEventId).length, 0,
+      'keep-local resolution clears the recurring conflict');
+
+    // A later genuine remote edit should now be compared against the refreshed
+    // local baseline and adopted, not bounce into the same conflict again.
+    A.state.events.set('cal1', [{
+      remoteEventId: rev.remoteEventId,
+      remoteVersion: 'remote-after-recurring-resolution',
+      title: 'Recurring remote follow-up',
+      date, start: 540, end: 600
+    }]);
+    const follow = await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    eq(follow.conflicts, 0, 'resolved recurring edit does not immediately re-conflict');
+    eq(Store.findEvent(ev.id).title, 'Recurring remote follow-up',
+      'remote follow-up is adopted after local conflict rebaseline');
+
+    const beforeExceptionStamp = Store.findEvent(ev.id).updated;
+    Store.addException(ev.id, U.addDays(date, 7));
+    ok(Store.findEvent(ev.id).updated > beforeExceptionStamp,
+      'single-occurrence deletion advances the event updated stamp');
+
+    const beforeAppliedExdate = Store.findEvent(ev.id).updated;
+    Store.applyChanges([{
+      kind: 'event_exdate', eventId: ev.id, date: U.addDays(date, 14)
+    }]);
+    ok(Store.findEvent(ev.id).updated > beforeAppliedExdate,
+      'proposal-applied recurring deletion advances the event updated stamp');
+  }
+
   /* ---------- . local-only mode untouched ---------- */
   {
     const n = Store.events().length;
