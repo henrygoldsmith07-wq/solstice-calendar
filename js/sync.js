@@ -354,8 +354,13 @@ const Sync = (() => {
      user-editable fields against the one recorded at the last successful
      sync — immune to clock resolution and equal-millisecond ties */
   function localSignature(ev) {
+    const overrides = Object.keys(ev.overrides || {}).sort().map(slot => {
+      const ov = ev.overrides[slot] || {};
+      return [slot, ov.date ?? null, ov.start ?? null, ov.end ?? null, ov.enddate ?? null,
+        ov.title ?? null, ov.location ?? null, ov.notes ?? null, ov.reminder ?? null];
+    });
     return JSON.stringify([ev.title, ev.location, ev.notes, ev.date, ev.start,
-      ev.end, ev.enddate, ev.tz, ev.exdates, ev.rdates, ev.recur]);
+      ev.end, ev.enddate, ev.tz, ev.exdates, ev.rdates, ev.recur, overrides]);
   }
 
   const connKey  = p => `conn:${p}`;
