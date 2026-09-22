@@ -176,6 +176,14 @@ Subs._setFetch(async (url, init) => {
   eq(Store.calById(ev.calId), calBefore, 'generic calendar delete cannot remove subscription calendar');
   eq(Store.events().filter(e => e.subId === s.id).map(e => e.id).sort(), eventIdsBefore,
     'blocked generic calendar delete preserves subscription events');
+  const before = JSON.parse(JSON.stringify(ev));
+  Store.applyChanges([{ kind: 'event_move', eventId: ev.id, scope: 'all',
+    from: {}, to: { date: ev.date, start: 720, end: 780 } }]);
+  eq(Store.findEvent(ev.id), before, 'proposal move cannot mutate a subscribed event');
+  Store.applyChanges([{ kind: 'event_exdate', eventId: ev.id, date: ev.date }]);
+  eq(Store.findEvent(ev.id), before, 'proposal occurrence deletion cannot mutate a subscribed series');
+  Store.applyChanges([{ kind: 'event_delete', eventId: ev.id }]);
+  eq(Store.findEvent(ev.id), before, 'proposal delete cannot remove a subscribed event');
   // guard helper exists for views wiring
   ok(typeof Store.isReadOnlyEvent === 'function', 'guard API exported');
 }
