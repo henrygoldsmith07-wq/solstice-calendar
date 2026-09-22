@@ -129,7 +129,7 @@ const Assistant = (() => {
   /* contiguous free slots of ≥ duration inside the day window */
   function slotSearch(duration, fromYmd, toYmd, opts = {}) {
     const s = Store.settings();
-    const win = { start: s.taskWindowStart || 480, end: s.taskWindowEnd || 1260 };
+    const win = { start: s.taskWindowStart ?? 480, end: s.taskWindowEnd || 1260 };
     const busyByDate = new Map();
     for (const b of busySegments(fromYmd, toYmd)) {
       busyByDate.set(b.date, [...(busyByDate.get(b.date) || []), { s: b.s, e: b.e }]);
@@ -322,7 +322,7 @@ const Assistant = (() => {
       cursor = newStart;
     }
     const earliest = changes.length ? Math.min(...changes.map(c => c.to.start)) : null;
-    const win = Store.settings().taskWindowStart || 480;
+    const win = Store.settings().taskWindowStart ?? 480;
     if (earliest != null && earliest < win) {
       notes.push(`⚠ Packing starts at ${U.fmtTimeShort(earliest)} — earlier than your usual day start`);
     }
@@ -381,7 +381,7 @@ const Assistant = (() => {
       doneMinutes: doneMin, flexibility: t.flexibility || 'movable'
     }], filtered, {
       today: ctx.today, days,
-      dayWindow: { start: s.taskWindowStart || 480, end: s.taskWindowEnd || 1260 },
+      dayWindow: { start: s.taskWindowStart ?? 480, end: s.taskWindowEnd || 1260 },
       holidays: s.holidays ? new Set(Store.holidaysFor(Number(ctx.today.slice(0, 4)))
         .concat(Store.holidaysFor(Number(ctx.today.slice(0, 4)) + 1)).map(h => h.date)) : null,
       caps: { dailyCap: s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity,
