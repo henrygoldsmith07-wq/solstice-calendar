@@ -2306,19 +2306,29 @@ const Store = (() => {
     };
     const ov = ev.overrides && ev.overrides[date];
     if (ov) {
+      const has = key => Object.prototype.hasOwnProperty.call(ov, key);
       occ.isOverride = true;
       if (ov.date && ov.date !== date) occ.date = ov.date;
-      if (ov.start != null) occ.start = ov.start;
-      if (ov.end != null) occ.end = ov.end;
+      if (has('start')) occ.start = ov.start;
+      if (has('end')) occ.end = ov.end;
       if (ov.title != null) occ.title = ov.title;
       if (ov.location != null) occ.location = ov.location;
       if (ov.notes != null) occ.notes = ov.notes;
-      if (ov.reminder != null) occ.reminder = ov.reminder;
-      // recompute effective last day
-      if (ov.start == null) occ.start = null;
+      if (has('reminder')) occ.reminder = ov.reminder;
+
+      // Missing fields inherit from the series. Explicit null is meaningful:
+      // start:null converts this occurrence to all-day, while an omitted start
+      // must never do so for title/location-only edits.
       if (occ.start == null) {
+        occ.start = null;
         occ.end = null;
-        occ.enddate = ev.enddate ? U.addDays(occ.date, spanDays(ev)) : occ.date;
+        if (has('enddate')) {
+          occ.enddate = ov.enddate && ov.enddate >= occ.date ? ov.enddate : occ.date;
+        } else {
+          occ.enddate = ev.enddate ? U.addDays(occ.date, spanDays(ev)) : occ.date;
+        }
+      } else if (has('enddate')) {
+        occ.enddate = ov.enddate && ov.enddate >= occ.date ? ov.enddate : occ.date;
       } else {
         const spills = occ.end <= occ.start;
         const natural = U.diffDays(date, ev.enddate || date); // day offset of stored end
