@@ -81,8 +81,6 @@ await Store.ready;
   ok(!checked.violations.some(v => v.rule === 'window-bounds'),
     'taskWindowStart=0 allows a 01:00 block instead of falling back to 08:00');
 
-  const slots = globalThis.Assistant ? globalThis.Assistant._slotSearch(30, TODAY, TODAY) : [];
-  void slots; // Assistant is not loaded in this suite; Store validation is the source-of-truth assertion.
   Store.removeTask(midnightTask.id);
   Store.setSetting('taskWindowStart', 480);
   Store.setSetting('dailyCapMinutes', 240);
