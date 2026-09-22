@@ -67,6 +67,18 @@ const Routines = (() => {
     S().delSyncRow(rowKey(id));
   }
 
+  function replaceRoutines(list) {
+    /* Backup restore is replacement, not merge. Clear both definitions and
+       materialization guards so routines absent from the backup cannot leak
+       into the restored plan and imported routines can materialize cleanly. */
+    for (const k of Object.keys(S().allSyncRows())) {
+      if (k.startsWith('routine:') || k.startsWith('rmat:')) S().delSyncRow(k);
+    }
+    const restored = [];
+    for (const r of (Array.isArray(list) ? list : [])) restored.push(setRoutine(r));
+    return restored;
+  }
+
   /* ---------- periods ---------- */
 
   function isoWeekKey(ymd) {
@@ -250,7 +262,7 @@ const Routines = (() => {
   }
 
   return {
-    listRoutines, getRoutine, setRoutine, removeRoutine,
+    listRoutines, getRoutine, setRoutine, removeRoutine, replaceRoutines,
     normalizeRoutine, periodKeyOf, periodEndOf, occurrences, deficit,
     catchUpPlan, materialize, materializeAll, summary,
     _internal: { rowKey, isoWeekKey }
