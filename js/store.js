@@ -1835,13 +1835,25 @@ const Store = (() => {
   function getSubs() { return db.subs; }
   function getSub(id) { return (db.subs || []).find(s3 => s3.id === id); }
 
+  function ensureSubCalendar(s3) {
+    const id = subCalId(s3.id);
+    let cal = db.cals.find(c2 => c2.id === id);
+    if (!cal) {
+      cal = { id, name: s3.name, color: s3.color, visible: true, system: true, readOnly: true };
+      db.cals.push(cal);
+    } else {
+      cal.name = s3.name;
+      cal.color = s3.color;
+      cal.system = true;
+      cal.readOnly = true;
+    }
+    return cal;
+  }
+
   function addSub(fields) {
     const s3 = normalizeSub({ ...fields, id: U.uid() });
     db.subs.push(s3);
-    if (!db.cals.some(c2 => c2.id === subCalId(s3.id))) {
-      db.cals.push({ id: subCalId(s3.id), name: s3.name, color: s3.color,
-        visible: true, system: true, readOnly: true });
-    }
+    ensureSubCalendar(s3);
     save('Subscription added');
     notify();
     return s3;
@@ -1853,8 +1865,7 @@ const Store = (() => {
       const s3 = getSub(id);
       if (!s3) return;
       Object.assign(s3, normalizeSub({ ...s3, ...patch, id }));
-      const cal = db.cals.find(c2 => c2.id === subCalId(id));
-      if (cal) { cal.name = s3.name; cal.color = s3.color; cal.readOnly = true; }
+      ensureSubCalendar(s3);
       out = s3;
     });
     return out;
@@ -1874,6 +1885,7 @@ const Store = (() => {
     const s3 = getSub(subId);
     if (!s3) return 0;
     tx('Subscription refreshed', () => {
+      ensureSubCalendar(s3);
       db.events = db.events.filter(e => e.subId !== subId);
       const calId = subCalId(subId);
       parsedEvents.forEach((e, i) => {
