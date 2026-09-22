@@ -103,6 +103,37 @@ const LABELED = require('./fixtures/intent-labels.js').FIXTURES;
     Store.removeEvent(a.id); Store.removeEvent(b.id); Store.removeEvent(recur.id);
   }
 
+  /* ---- ambiguous mutations never fan out destructively ---- */
+  {
+    const today = U.today();
+    const calId = Store.cals()[0].id;
+    const a = Store.addEvent({
+      title: 'Ambiguous project review', date: U.addDays(today, 3),
+      start: 600, end: 660, calId
+    });
+    const b = Store.addEvent({
+      title: 'Ambiguous project review follow-up', date: U.addDays(today, 4),
+      start: 600, end: 660, calId
+    });
+
+    const del = Intent.specialize('delete-event', { ok: true }, { today },
+      'delete Ambiguous project review');
+    eq(del.changes.length, 0,
+      'delete-event: partial-title ambiguity does not delete multiple events');
+    ok(del.notes.some(n => /Found 2 events/i.test(n) && /specific/i.test(n)),
+      'delete-event: ambiguity asks for a more specific target');
+
+    const upd = Intent.specialize('update-event',
+      { ok: true, date: null, start: 15 * 60, end: 16 * 60 },
+      { today }, 'move Ambiguous project review to 3pm');
+    eq(upd.changes.length, 0,
+      'update-event: partial-title ambiguity does not move multiple events');
+    ok(upd.notes.some(n => /Found 2 events/i.test(n)),
+      'update-event: ambiguity is surfaced instead of silently fanning out');
+
+    Store.removeEvent(a.id); Store.removeEvent(b.id);
+  }
+
   /* ---- taxonomy versioning ---- */
   ok(Intent.TAXONOMY_VERSION === 'v1', 'taxonomy version is v1');
   ok(Array.isArray(Intent.TAXONOMY) && Intent.TAXONOMY.length === 11, 'taxonomy has 11 intents');
