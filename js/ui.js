@@ -556,11 +556,12 @@ const UI = (() => {
       U.el('div', { class: 'frow' },
         U.el('div', { class: 'field full' }, U.el('label', null, 'Name'), nameIn),
         U.el('div', { class: 'field full' }, U.el('label', null, 'Color'), swatches)));
+    const canDelete = !!cal && Store.cals().filter(c => !c.readOnly && !c.system).length > 1;
     const content = U.el('div', null,
       U.el('div', { class: 'modal-head' }, U.el('h2', null, cal ? 'Edit calendar' : 'New calendar')),
       body,
       U.el('div', { class: 'modal-foot' },
-        cal ? U.el('div', { class: 'left' }, U.el('button', { class: 'btn danger-text' }, 'Delete…')) : null,
+        canDelete ? U.el('div', { class: 'left' }, U.el('button', { class: 'btn danger-text' }, 'Delete…')) : null,
         U.el('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
         U.el('button', { class: 'btn primary' }, 'Save')));
     const m = openModal(content, { small: true });
@@ -882,11 +883,12 @@ const UI = (() => {
       const name = U.el('span', { class: 'cal-name' }, c.name);
       row.append(dot, name);
       if (!isHol && !isTask && !c.readOnly && !c.system) {
-        const actions = U.el('div', { class: 'cal-actions' },
-          U.el('button', { title: 'Edit' }, iconSvg('pencil')),
-          U.el('button', { title: 'Delete' }, iconSvg('trash')));
-        actions.querySelectorAll('button')[0].addEventListener('click', () => openCalModal(c));
-        actions.querySelectorAll('button')[1].addEventListener('click', () => {
+        const canDelete = Store.cals().filter(x => !x.readOnly && !x.system).length > 1;
+        const editBtn = U.el('button', { title: 'Edit' }, iconSvg('pencil'));
+        const deleteBtn = canDelete ? U.el('button', { title: 'Delete' }, iconSvg('trash')) : null;
+        const actions = U.el('div', { class: 'cal-actions' }, editBtn, deleteBtn);
+        editBtn.addEventListener('click', () => openCalModal(c));
+        if (deleteBtn) deleteBtn.addEventListener('click', () => {
           const n = Store.events().filter(e => e.calId === c.id).length;
           confirmModal({
             title: 'Delete calendar',
