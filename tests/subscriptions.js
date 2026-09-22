@@ -137,6 +137,28 @@ Subs._setFetch(async (url, init) => {
     'deleteCal refuses to remove the final writable local calendar');
 }
 
+/* ---------------- missing subscription calendar self-repairs ---------------- */
+
+{
+  responses.unshift({ text: FEED_V1 });
+  const s = Store.addSub({ name: 'Repair feed', url: 'https://repair.example/f.ics', refreshMinutes: 0 });
+  await Subs.syncOne(Store.getSub(s.id));
+  const calId = Store.subCalId(s.id);
+  const idx = Store.cals().findIndex(c => c.id === calId);
+  ok(idx >= 0, 'repair fixture starts with subscription calendar');
+  Store.cals().splice(idx, 1); // emulate legacy/broken state from an older build
+  eq(Store.calById(calId), undefined, 'legacy fixture calendar row removed');
+
+  responses.unshift({ text: FEED_V2 });
+  await Subs.syncOne(Store.getSub(s.id));
+  const repaired = Store.calById(calId);
+  ok(repaired && repaired.readOnly && repaired.system,
+    'subscription refresh recreates a missing read-only calendar');
+  ok(Store.events().filter(e => e.subId === s.id).every(e => e.calId === calId),
+    'repaired refresh attaches imported events to the recreated calendar');
+  Store.removeSub(s.id);
+}
+
 /* ---------------- read-only guards ---------------- */
 
 {
