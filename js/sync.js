@@ -412,15 +412,25 @@ const Sync = (() => {
       connectedAt: Date.now(),
       accountLabel: opts.accountLabel || '',
       calendars: Object.fromEntries(calendars.map(c =>
-        [c.remoteCalendarId, { name: c.name, selected: sel[c.remoteCalendarId] ? sel[c.remoteCalendarId].selected : c.primary }]))
+        [c.remoteCalendarId, {
+          name: c.name,
+          selected: sel[c.remoteCalendarId] ? sel[c.remoteCalendarId].selected : c.primary,
+          localCalId: sel[c.remoteCalendarId] && sel[c.remoteCalendarId].localCalId || null
+        }]))
     });
     return calendars;
   }
 
   function disconnect(provider) {
     try { localStorage.removeItem(tokenKey(provider)); } catch (e) { /* noop */ }
-    S().delSyncRow(connKey(provider));
-    // keep maps: local data stays; a reconnect re-adopts via lastSyncedVersion
+    const conn = S().getSyncRow(connKey(provider));
+    if (conn) {
+      S().setSyncRow(connKey(provider), {
+        ...conn, connected: false, disconnectedAt: Date.now()
+      });
+    }
+    // keep maps + calendar metadata: local data stays and reconnect reuses the
+    // same local calendar rather than creating duplicate provider calendars.
     for (const [k, v] of Object.entries(S().allSyncRows())) {
       if (k.startsWith('mapl:')) continue;
       if (k.startsWith('map:') && v.provider === provider) S().setSyncRow(k, { ...v, syncStatus: 'detached' });
@@ -635,7 +645,39 @@ const Sync = (() => {
     return true;
   }
 
+  function ensureLocalCalendar(p, c) {
+    const conn = S().getSyncRow(connKey(p));
+    const state = conn && conn.calendars && conn.calendars[c];
+    if (!state) return (S().cals()[0] && S().cals()[0].id) || null;
+
+    if (state.localCalId && S().calById(state.localCalId)) return state.localCalId;
+
+    // Recover the mapping from any surviving remote event before creating a
+    // new calendar. This keeps reconnects duplicate-free even after older
+    // connection metadata has been lost.
+    for (const [k, row] of Object.entries(S().allSyncRows())) {
+      if (!k.startsWith('map:') || k.startsWith('mapl:')) continue;
+      if (!row || row.provider !== p || row.remoteCalendarId !== c || !row.localId) continue;
+      const ev = S().findEvent(row.localId);
+      if (ev && ev.calId && S().calById(ev.calId)) {
+        const calendars = { ...(conn.calendars || {}), [c]: { ...state, localCalId: ev.calId } };
+        S().setSyncRow(connKey(p), { ...conn, calendars });
+        return ev.calId;
+      }
+    }
+
+    const label = p === 'google' ? 'Google' : p === 'microsoft' ? 'Outlook'
+      : String(p || 'Remote').replace(/^./, x => x.toUpperCase());
+    const colors = S().COLORS || [];
+    const color = colors.length ? colors[S().cals().length % colors.length].h : '#4263eb';
+    const local = S().addCal(`${label} · ${state.name || c}`, color);
+    const calendars = { ...(conn.calendars || {}), [c]: { ...state, localCalId: local.id } };
+    S().setSyncRow(connKey(p), { ...conn, calendars });
+    return local.id;
+  }
+
   function createLocalFromRemote(p, c, remoteRow) {
+    const localCalId = ensureLocalCalendar(p, c);
     /* §36 mapping repair: a quarantined malformed mapping may have preserved
        a local event for this calendar — ADOPT it into the new mapping rather
        than duplicating. */
@@ -646,6 +688,7 @@ const Sync = (() => {
         S().delSyncRow(k);
         const localEv = S().findEvent(entry.localId);
         const patch = applyRemoteToLocal(remoteRow);
+        if (!localEv.calId || !S().calById(localEv.calId)) patch.calId = localCalId;
         if (remoteRow.recur) patch.recur = remoteRow.recur;
         if (remoteRow.exdates && remoteRow.exdates.length) patch.exdates = remoteRow.exdates;
         S().updateEvent(localEv.id, patch);
@@ -664,6 +707,7 @@ const Sync = (() => {
     if (existing && existing.localId && S().findEvent(existing.localId)) {
       const localEv = S().findEvent(existing.localId);
       const patch = applyRemoteToLocal(remoteRow);
+      if (!localEv.calId || !S().calById(localEv.calId)) patch.calId = localCalId;
       if (remoteRow.recur !== undefined) patch.recur = remoteRow.recur;
       if (remoteRow.exdates) patch.exdates = remoteRow.exdates;
       if (localSignature(localEv) === existing.localSig) S().updateEvent(localEv.id, patch);
@@ -675,6 +719,7 @@ const Sync = (() => {
       return localEv;
     }
     const patch = applyRemoteToLocal(remoteRow);
+    patch.calId = localCalId;
     if (remoteRow.recur) patch.recur = remoteRow.recur;
     if (remoteRow.exdates && remoteRow.exdates.length) patch.exdates = remoteRow.exdates;
     const ev = S().addEvent(patch);
