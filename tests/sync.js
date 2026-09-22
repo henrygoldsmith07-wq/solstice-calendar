@@ -375,6 +375,63 @@ const onlineTransport = () => fakeTransport(A);
       'accepted remote deletion clears the conflict');
   }
 
+  /* ---------- remote recurring exceptions preserve destination + master version ---------- */
+  {
+    const date = U.addDays(U.today(), 8);
+    A.state.events.set('cal1', [{
+      remoteEventId: 'master-ex',
+      remoteVersion: 'master-v1',
+      title: 'Exception series master',
+      recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=' + U.BYDAY[U.dowOf(date)]],
+      start: { dateTime: date + 'T09:00:00' },
+      end: { dateTime: date + 'T10:00:00' }
+    }]);
+    await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+
+    const masterMapBefore = Store.getSyncRow('map:fake:cal1:master-ex');
+    ok(masterMapBefore && masterMapBefore.localId, 'recurring master receives a sync mapping');
+    eq([masterMapBefore.remoteVersion, masterMapBefore.lastSyncedVersion],
+      ['master-v1', 'master-v1'], 'master mapping starts on the master provider version');
+
+    const movedDate = U.addDays(date, 1);
+    A.state.events.set('cal1', [{
+      remoteEventId: 'exception-ex-1',
+      remoteVersion: 'exception-v9',
+      recurringEventId: 'master-ex',
+      originalStart: { dateTime: date + 'T09:00:00' },
+      title: 'Exception moved',
+      start: { dateTime: movedDate + 'T11:00:00' },
+      end: { dateTime: movedDate + 'T12:00:00' }
+    }]);
+    const exRep = await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    eq(exRep.pulled, 1, 'remote recurring exception applied');
+
+    const master = Store.findEvent(masterMapBefore.localId);
+    ok(master.overrides && master.overrides[date], 'remote exception attaches under original recurrence slot');
+    eq([master.overrides[date].date, master.overrides[date].start, master.overrides[date].end],
+      [movedDate, 660, 720], 'cross-day remote exception preserves its moved destination');
+
+    const masterMapAfterException = Store.getSyncRow('map:fake:cal1:master-ex');
+    eq([masterMapAfterException.remoteVersion, masterMapAfterException.lastSyncedVersion],
+      ['master-v1', 'master-v1'],
+      'exception provider version never overwrites the master mapping version');
+
+    A.state.events.set('cal1', [{
+      remoteEventId: 'master-ex',
+      remoteVersion: 'master-v2',
+      title: 'Exception master refreshed',
+      recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=' + U.BYDAY[U.dowOf(date)]],
+      start: { dateTime: date + 'T09:00:00' },
+      end: { dateTime: date + 'T10:00:00' }
+    }]);
+    const masterRep = await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    eq(masterRep.conflicts, 0, 'later master version is not confused with exception version');
+    eq(Store.findEvent(masterMapBefore.localId).title, 'Exception master refreshed',
+      'later master update is adopted normally');
+    eq(Store.getSyncRow('map:fake:cal1:master-ex').remoteVersion, 'master-v2',
+      'master mapping advances only when the master itself advances');
+  }
+
   /* ---------- . local-only mode untouched ---------- */
   {
     const n = Store.events().length;
