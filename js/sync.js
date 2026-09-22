@@ -618,13 +618,28 @@ const Sync = (() => {
 
   /* ---------- conflict policy (§17) ---------- */
 
-  function recordConflict(p, c, r, localEv, remoteRow) {
+  function recordConflict(p, c, r, localEv, remoteRow, opts = {}) {
+    let remote = null;
+    if (remoteRow) {
+      const cls = classifyRemote(p, remoteRow);
+      remote = {
+        ...JSON.parse(JSON.stringify(remoteRow)),
+        remoteEventId: r,
+        remoteVersion: remoteRow.remoteVersion,
+        recur: cls.recur,
+        exdates: cls.exdates,
+        kind: cls.kind,
+        providerOwned: cls.providerOwned || false
+      };
+    }
     S().setSyncRow(cflKey(p, c, r), {
       provider: p, remoteCalendarId: c, remoteEventId: r,
       local: localEv ? { id: localEv.id, title: localEv.title, date: localEv.date,
-        start: localEv.start, end: localEv.end, updated: localEv.updated } : null,
-      remote: remoteRow ? { remoteEventId: r, title: remoteRow.title,
-        start: remoteRow.start, end: remoteRow.end, remoteVersion: remoteRow.remoteVersion } : null,
+        start: localEv.start, end: localEv.end, enddate: localEv.enddate,
+        calId: localEv.calId, updated: localEv.updated } : null,
+      remote,
+      remoteDeleted: !!opts.remoteDeleted,
+      remoteUnavailable: !remoteRow && !opts.remoteDeleted,
       detectedAt: Date.now()
     });
     const m = mapOf(p, c, r);
@@ -661,14 +676,31 @@ const Sync = (() => {
         m.lastSyncedAt = Date.now();
         setMap(provider, remoteCalendarId, remoteEventId, m);
       }
-    } else if (choice === 'remote' && cfl.remote) {
-      if (m && m.localId) {
-        const ev = S().findEvent(m.localId);
-        if (ev) mutateStore(() => S().removeEvent(m.localId));
+    } else if (choice === 'remote') {
+      if (cfl.remoteDeleted) {
+        if (m && m.localId) {
+          const ev = S().findEvent(m.localId);
+          if (ev) mutateStore(() => S().removeEvent(m.localId));
+          S().delSyncRow(localKey(provider, m.localId));
+        }
+        S().delSyncRow(mapKey(provider, remoteCalendarId, remoteEventId));
+      } else if (cfl.remote) {
+        let priorCalId = null;
+        if (m && m.localId) {
+          const ev = S().findEvent(m.localId);
+          priorCalId = ev && ev.calId;
+          if (ev) mutateStore(() => S().removeEvent(m.localId));
+        }
+        const adopted = createLocalFromRemote(provider, remoteCalendarId, cfl.remote);
+        if (adopted && priorCalId && S().calById(priorCalId)) {
+          mutateStore(() => S().updateEvent(adopted.id, { calId: priorCalId }));
+        }
+      } else {
+        // A stale push detected that the provider changed, but no current
+        // provider snapshot is available yet. Do not pretend that choosing
+        // "remote" resolved anything; the next pull must supply the value.
+        return false;
       }
-      const remoteRow = { remoteEventId, remoteVersion: cfl.remote.remoteVersion, title: cfl.remote.title,
-        start: cfl.remote.start, end: cfl.remote.end, status: 'confirmed' };
-      createLocalFromRemote(provider, remoteCalendarId, remoteRow);
     }
     S().delSyncRow(cflKey(provider, remoteCalendarId, remoteEventId));
     return true;
@@ -876,7 +908,10 @@ const Sync = (() => {
       if (!m) continue;
       const localEv = m.localId ? S().findEvent(m.localId) : null;
       const localChanged = localEv && localSignature(localEv) !== m.localSig;
-      if (localChanged) { recordConflict(provider, remoteCalendarId, r, localEv, null); report.conflicts++; }
+      if (localChanged) {
+        recordConflict(provider, remoteCalendarId, r, localEv, null, { remoteDeleted: true });
+        report.conflicts++;
+      }
       else {
         if (localEv) { mutateStore(() => S().removeEvent(localEv.id)); report.deleted++; }
         S().delSyncRow(mapKey(provider, remoteCalendarId, r));
@@ -1004,7 +1039,9 @@ const Sync = (() => {
     const lines = [];
     lines.push('Time');
     lines.push('  Local:  ' + (localTime || '(deleted here)'));
-    lines.push('  ' + (PROVIDER_LABELS[c.provider] || c.provider) + ': ' + (remoteTime || '(deleted remotely)'));
+    const remoteLabel = remoteTime || (c.remoteDeleted ? '(deleted remotely)'
+      : c.remoteUnavailable ? '(changed remotely — refresh required)' : '(unavailable)');
+    lines.push('  ' + (PROVIDER_LABELS[c.provider] || c.provider) + ': ' + remoteLabel);
     lines.push('Title' + (c.local && c.remote && c.local.title !== c.remote.title ? '' : ' (unchanged)'));
     lines.push('  Local:  ' + ((c.local && c.local.title) || '(none)'));
     lines.push('  ' + (PROVIDER_LABELS[c.provider] || c.provider) + ': ' + ((c.remote && c.remote.title) || '(none)'));
