@@ -246,7 +246,8 @@ const onlineTransport = () => fakeTransport(A);
       remoteEventId: rev.remoteEventId,
       remoteVersion: 'remote-after-recurring-resolution',
       title: 'Recurring remote follow-up',
-      date, start: 540, end: 600
+      start: { dateTime: date + 'T09:00:00' },
+      end: { dateTime: date + 'T10:00:00' }
     }]);
     const follow = await Sync.syncCalendar('fake', 'cal1', onlineTransport());
     eq(follow.conflicts, 0, 'resolved recurring edit does not immediately re-conflict');
