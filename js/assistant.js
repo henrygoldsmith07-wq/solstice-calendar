@@ -158,11 +158,17 @@ const Assistant = (() => {
         if (occ.isTask || occ.isHoliday || !matchesTitle(occ.title, needle)) continue;
         if (occ.start == null) { notes.push(`“${occ.title}” is all-day — nothing to move`); continue; }
         const start = cmd.timeMinutes != null ? cmd.timeMinutes : occ.start;
-        const dur = occ.end - occ.start;
+        // Event end is stored as a wall-clock minute on its end day. Raw
+        // subtraction breaks overnight events (23:00→01:00 becomes -1320m).
+        const spanDays = Math.max(0, U.diffDays(occ.date, occ.enddate || occ.date));
+        let endAbs = spanDays * 1440 + occ.end;
+        if (endAbs <= occ.start) endAbs += 1440;
+        const dur = Math.max(1, endAbs - occ.start);
+        const shiftedEnd = (start + dur) % 1440;
         changes.push({
           kind: 'event_move', eventId: occ.id, scope: 'this',
           from: { date: occ.baseDate },
-          to: { date: occ.baseDate, start, end: start + dur },
+          to: { date: occ.baseDate, start, end: shiftedEnd },
           label: `${occ.title} · ${U.fmtTimeShort(occ.start)} → ${U.fmtTimeShort(start)}`
         });
       }
