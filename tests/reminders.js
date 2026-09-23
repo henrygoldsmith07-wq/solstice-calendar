@@ -2,6 +2,7 @@
 /* Reminder engine tests: node tests/reminders.js — pure logic only. */
 
 require('../js/util.js');
+require('../js/tz.js');
 require('../js/nlp.js');
 require('../js/reminders.js');
 const U = globalThis.U, Reminders = globalThis.Reminders;
@@ -66,6 +67,27 @@ const base = [occ(TODAY, 540, 15)];
   const r = Reminders.computeDue(occs, new Date(TODAY + 'T10:00:00'), new Set());
   const want = new Date(TODAY + 'T11:30:00').getTime(); // 12:00 minus 30m
   ok(r.nextAt && r.nextAt.getTime() === want, 'nextAt picks earliest pending reminder');
+}
+
+/* IANA-zoned event: 09:00 New York in June = 13:00Z; 15m reminder = 12:45Z */
+{
+  const zoned = [{
+    key: 'ny-zone', title: 'NY event', date: '2026-06-15',
+    start: 9 * 60, reminder: 15, enddate: '2026-06-15',
+    ev: { tz: 'America/New_York' }
+  }];
+  const before = Reminders.computeDue(zoned, new Date('2026-06-15T12:44:00Z'), new Set());
+  eq(before.due.length, 0, 'zoned reminder is not due before the event-zone fire instant');
+  ok(before.nextAt && before.nextAt.toISOString() === '2026-06-15T12:45:00.000Z',
+    'zoned reminder nextAt is derived from the event timezone');
+
+  const due = Reminders.computeDue(zoned, new Date('2026-06-15T12:59:00Z'), new Set());
+  eq(due.due.map(x => x.key), ['ny-zone|15'],
+    'zoned reminder fires before the event-zone start, independent of device zone');
+
+  const missed = Reminders.computeDue(zoned, new Date('2026-06-15T13:20:00Z'), new Set());
+  eq(missed.missed.map(x => x.key), ['ny-zone|15'],
+    'zoned event enters missed-grace after its true absolute start');
 }
 
 /* adapter availability without a Tauri shell */
