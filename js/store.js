@@ -688,12 +688,15 @@ const Store = (() => {
     if (db.settings.tasks !== false) ids.add('tasks');
     return ids;
   };
-  const getData = () => JSON.parse(JSON.stringify({ events: db.events, tasks: db.tasks, cals: db.cals, settings: db.settings }));
+  const getData = () => JSON.parse(JSON.stringify({
+    events: db.events, tasks: db.tasks, cals: db.cals, settings: db.settings,
+    outcomes: db.outcomes || [], predictions: db.predictions || [], subs: db.subs || []
+  }));
 
   /* ---------------- undo / redo (snapshot per user action) ---------------- */
 
   const snap = () => JSON.stringify({
-    events: db.events, tasks: db.tasks, cals: db.cals,
+    events: db.events, tasks: db.tasks, cals: db.cals, settings: db.settings,
     outcomes: db.outcomes || [], predictions: db.predictions || [], subs: db.subs || []
   });
   let txDepth = 0;
@@ -727,6 +730,7 @@ const Store = (() => {
     db.events = restore.events;
     db.tasks = restore.tasks || [];
     db.cals = restore.cals;
+    db.settings = { ...DEFAULT_SETTINGS, ...(restore.settings || {}) };
     db.outcomes = restore.outcomes || [];
     db.predictions = restore.predictions || [];
     db.subs = restore.subs || [];
@@ -742,6 +746,7 @@ const Store = (() => {
     db.events = restore.events;
     db.tasks = restore.tasks || [];
     db.cals = restore.cals;
+    db.settings = { ...DEFAULT_SETTINGS, ...(restore.settings || {}) };
     db.outcomes = restore.outcomes || [];
     db.predictions = restore.predictions || [];
     db.subs = restore.subs || [];
@@ -942,7 +947,10 @@ const Store = (() => {
       db.events = Array.isArray(data.events) ? data.events : [];
       db.tasks = Array.isArray(data.tasks) ? data.tasks : [];
       db.cals = Array.isArray(data.cals) && data.cals.length ? data.cals : seed().cals;
-      db.settings = { ...DEFAULT_SETTINGS, ...(data.settings || db.settings) };
+      db.settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
+      db.outcomes = Array.isArray(data.outcomes) ? data.outcomes : [];
+      db.predictions = Array.isArray(data.predictions) ? data.predictions : [];
+      db.subs = Array.isArray(data.subs) ? data.subs : [];
     });
   }
 

@@ -26,7 +26,7 @@ const Routines = (() => {
 
   /* ---------- model ---------- */
 
-  function normalizeRoutine(r) {
+  function normalizeRoutine(r, bumpVersion = true) {
     return {
       id: r.id || 'rt-' + Math.random().toString(36).slice(2, 10),
       title: (r.title || 'Routine').trim(),
@@ -41,7 +41,9 @@ const Routines = (() => {
       skipAllowed: r.skipAllowed !== false,                       // user may skip without penalty
       notes: r.notes || '',
       createdAt: r.createdAt || Date.now(),
-      version: (r.version || 0) + 1                               // bumped on every settings change
+      version: bumpVersion
+        ? (r.version || 0) + 1                                    // bumped on every settings change
+        : Math.max(1, Math.round(+r.version || 1))                 // backup restore preserves identity
     };
   }
 
@@ -65,6 +67,22 @@ const Routines = (() => {
       if (!started) S().removeTask(t.id);
     }
     S().delSyncRow(rowKey(id));
+  }
+
+  function replaceRoutines(list) {
+    /* Backup restore is replacement, not merge. Clear both definitions and
+       materialization guards so routines absent from the backup cannot leak
+       into the restored plan and imported routines can materialize cleanly. */
+    for (const k of Object.keys(S().allSyncRows())) {
+      if (k.startsWith('routine:') || k.startsWith('rmat:')) S().delSyncRow(k);
+    }
+    const restored = [];
+    for (const r of (Array.isArray(list) ? list : [])) {
+      const norm = normalizeRoutine(r, false);
+      S().setSyncRow(rowKey(norm.id), norm);
+      restored.push(norm);
+    }
+    return restored;
   }
 
   /* ---------- periods ---------- */
@@ -250,7 +268,7 @@ const Routines = (() => {
   }
 
   return {
-    listRoutines, getRoutine, setRoutine, removeRoutine,
+    listRoutines, getRoutine, setRoutine, removeRoutine, replaceRoutines,
     normalizeRoutine, periodKeyOf, periodEndOf, occurrences, deficit,
     catchUpPlan, materialize, materializeAll, summary,
     _internal: { rowKey, isoWeekKey }

@@ -686,8 +686,7 @@ const UI = (() => {
     bIcs.addEventListener('click', () => ICS.exportAll());
     bJson.addEventListener('click', () => {
       ICS.download(`solstice-backup-${U.today()}.json`, JSON.stringify({
-        ...Store.getData(), subs: Store.getSubs(), outcomes: Store.outcomes(),
-        predictions: Store.predictions(), routines: Routines.listRoutines(),
+        ...Store.getData(), routines: Routines.listRoutines(),
         exportedAt: new Date().toISOString() }, null, 2), 'application/json');
       toast('Backup downloaded');
     });
@@ -705,12 +704,23 @@ const UI = (() => {
               body: `Replace current data with this backup (${data.events.length} events${data.routines ? ', ' + data.routines.length + ' routines' : ''})?`,
               confirmLabel: 'Restore', danger: true,
               onConfirm: () => {
+                const previous = {
+                  ...Store.getData(),
+                  routines: Routines.listRoutines()
+                };
                 Store.replaceData(data);
-                if (Array.isArray(data.routines)) {
-                  for (const r of data.routines) Routines.setRoutine(r);
-                  try { Routines.materializeAll(U.today()); } catch (e) { /* next boot retries */ }
-                }
-                globalThis.App.applyTheme(); toast('Backup restored', { label: 'Undo', onClick: () => Store.undo() });
+                Routines.replaceRoutines(Array.isArray(data.routines) ? data.routines : []);
+                try { Routines.materializeAll(U.today()); } catch (e) { /* next boot retries */ }
+                globalThis.App.applyTheme();
+                toast('Backup restored', {
+                  label: 'Undo',
+                  onClick: () => {
+                    Store.replaceData(previous);
+                    Routines.replaceRoutines(previous.routines);
+                    globalThis.App.applyTheme();
+                    toast('Restore undone');
+                  }
+                });
               }
             });
           } catch (e) { toast('That file is not a valid backup'); }
