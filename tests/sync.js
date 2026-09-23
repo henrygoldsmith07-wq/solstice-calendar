@@ -27,7 +27,7 @@ async function reload() { IDB._reset(); await Store.init(); }
    transport exactly like Google/Microsoft adapters (so a dead transport
    really is offline) ---- */
 function makeFakeAdapter() {
-  const state = { seq: 1, events: new Map(), deleted: [], calls: [], reset: false };
+  const state = { seq: 1, events: new Map(), deleted: [], calls: [], createCalendarIds: [], reset: false };
   return {
     provider: 'fake',
     remoteIdOf: r => r.remoteEventId,
@@ -45,6 +45,7 @@ function makeFakeAdapter() {
       return { events: r.events, deleted: dels, cursor: { token: 't' + (state.seq++) } };
     },
     async pushCreate(t, calId, remoteEvent) {
+      state.createCalendarIds.push(calId);
       const r = await t.fetch('fake://create', { body: remoteEvent });
       return r;
     },
@@ -88,6 +89,9 @@ const onlineTransport = () => fakeTransport(A);
   {
     const cals = await Sync.connect('fake', { transport: onlineTransport(), accountLabel: 'tester@x' });
     eq(cals.length, 1, 'listCalendars returns the fake calendar');
+    const connectedCal = Store.getSyncRow('conn:fake').calendars.cal1;
+    ok(connectedCal.localCalId && Store.calById(connectedCal.localCalId),
+      'connect creates a local counterpart for an empty selected remote calendar');
     A.state.events.set('cal1', [
       { remoteEventId: 'r1', remoteVersion: 'e1', title: 'Remote standup', start: { dateTime: U.addDays(U.today(), 1) + 'T09:00:00' }, end: { dateTime: U.addDays(U.today(), 1) + 'T09:30:00' } }
     ]);
@@ -160,7 +164,9 @@ const onlineTransport = () => fakeTransport(A);
 
   /* ---------- . offline local change → queued → survives reload → pushes ---------- */
   {
-    const ev = Store.addEvent({ title: 'Queued creation', date: U.addDays(U.today(), 2), start: 480, end: 540 });
+    const providerCalId = Store.getSyncRow('conn:fake').calendars.cal1.localCalId;
+    const ev = Store.addEvent({ title: 'Queued creation', calId: providerCalId,
+      date: U.addDays(U.today(), 2), start: 480, end: 540 });
     // offline push: queue grows, nothing lost
     await Sync.pushLocalChange(ev.id, 'update', offlineTransport).catch(() => {});
     ok(Sync.queueDepth() >= 1, 'offline change is queued, not dropped');
@@ -191,7 +197,9 @@ const onlineTransport = () => fakeTransport(A);
 
   /* ---------- . version verification: stale push becomes conflict ---------- */
   {
-    const ev = Store.addEvent({ title: 'Stale check', date: U.addDays(U.today(), 3), start: 480, end: 540 });
+    const providerCalId = Store.getSyncRow('conn:fake').calendars.cal1.localCalId;
+    const ev = Store.addEvent({ title: 'Stale check', calId: providerCalId,
+      date: U.addDays(U.today(), 3), start: 480, end: 540 });
     await Sync.pushLocalChange(ev.id, 'update', onlineTransport());
     const rev = Store.getSyncRow(`mapl:fake:${ev.id}`);
     const m = Store.getSyncRow(`map:fake:cal1:${rev.remoteEventId}`);
@@ -206,6 +214,30 @@ const onlineTransport = () => fakeTransport(A);
     await Sync.resolveConflict('fake', 'cal1', rev.remoteEventId, 'local', onlineTransport());
     eq(Sync.listConflicts().length, 0, 'conflict resolved explicitly');
     await Store.flush();
+  }
+
+  /* ---------- . connected provider does not upload local-only calendar events ---------- */
+  {
+    const localCal = Store.addCal('Local only routing fixture', '#123456');
+    const ev = Store.addEvent({
+      title: 'Stay local', calId: localCal.id,
+      date: U.addDays(U.today(), 4), start: 600, end: 660
+    });
+    const createsBefore = A.state.calls.filter(x => x === 'create').length;
+    const calIdsBefore = A.state.createCalendarIds.length;
+    await Sync.pushLocalChange(ev.id, 'update', onlineTransport());
+    eq(A.state.calls.filter(x => x === 'create').length, createsBefore,
+      'local-only event is not pushed merely because a provider is connected');
+    eq(A.state.createCalendarIds.length, calIdsBefore,
+      'local-only event never chooses a remote calendar');
+    eq(Store.getSyncRow(`mapl:fake:${ev.id}`), undefined,
+      'local-only event receives no remote mapping');
+
+    const providerCalId = Store.getSyncRow('conn:fake').calendars.cal1.localCalId;
+    Store.updateEvent(ev.id, { calId: providerCalId });
+    await Sync.pushLocalChange(ev.id, 'update', onlineTransport());
+    eq(A.state.createCalendarIds.at(-1), 'cal1',
+      'moving a new event onto the mapped provider calendar creates it in that exact remote calendar');
   }
 
   /* ---------- . local-only mode untouched ---------- */
