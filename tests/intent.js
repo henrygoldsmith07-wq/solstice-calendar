@@ -33,6 +33,27 @@ const LABELED = require('./fixtures/intent-labels.js').FIXTURES;
   AI.setMode('openrouter');
   AI.setKey('openrouter', 'sk-or-v1-test');
 
+  /* ---- Store event_create defaults are safe even for future producers ---- */
+  {
+    const before = Store.events().length;
+    const date = U.addDays(U.today(), 10);
+    Store.applyChanges([{
+      kind: 'event_create',
+      title: 'Proposal defaults fixture',
+      date, start: 600, end: 660,
+      reminder: 0
+      // calId intentionally omitted: mutation layer must still create a visible event
+    }]);
+    const ev = Store.events().find(e => e.title === 'Proposal defaults fixture');
+    ok(!!ev, 'event_create: proposal mutation creates an event');
+    eq(ev && ev.reminder, 0, 'event_create: reminder=0 survives as "at start"');
+    eq(ev && ev.calId, Store.cals()[0].id, 'event_create: missing calendar defaults to first local calendar');
+    ok(Store.expand(date, date).some(o => o.id === ev.id),
+      'event_create: default-calendar event is visible in normal expansion');
+    Store.removeEvent(ev.id);
+    eq(Store.events().length, before, 'event_create fixture cleaned up');
+  }
+
   /* ---- taxonomy versioning ---- */
   ok(Intent.TAXONOMY_VERSION === 'v1', 'taxonomy version is v1');
   ok(Array.isArray(Intent.TAXONOMY) && Intent.TAXONOMY.length === 11, 'taxonomy has 11 intents');
