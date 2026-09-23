@@ -50,8 +50,11 @@ const Monitor = (() => {
   const DOW_S = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
   function dayLabel(ymd) {
+    if (typeof ymd !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return 'This period';
     if (!globalThis.U) return ymd;
-    const d = U.fromYMD(ymd); const today = U.today();
+    const d = U.fromYMD(ymd);
+    if (!(d instanceof Date) || Number.isNaN(d.getTime())) return 'This period';
+    const today = U.today();
     if (ymd === today) return 'Today';
     if (ymd === U.addDays(today, 1)) return 'Tomorrow';
     return DOW_S[d.getDay()] + 'day';
