@@ -55,5 +55,17 @@ const tomorrow = '2026-09-23';
   ok(result.ok, 'unbounded cap remains unbounded');
 }
 
+// A non-finite load is corrupt input, not an infinitely overbooked day. It
+// must not create an infinite deficit that dominates sorting and UI output.
+{
+  const result = Monitor.analyze({
+    today,
+    days: [], usableByDay: {}, reliabilityByDay: {}, tasks: [],
+    overbook: [{ date: today, loadMin: Infinity, capMin: 480 }]
+  });
+  ok(result.ok, 'non-finite overbook load is ignored instead of creating a fake risk');
+  ok(result.top === null && result.headline === '', 'corrupt overbook load cannot poison top risk or headline');
+}
+
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
