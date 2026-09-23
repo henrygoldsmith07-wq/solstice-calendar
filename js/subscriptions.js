@@ -21,6 +21,20 @@ const Subs = (() => {
     new Error('Connector not implemented yet'));
 
   let _fetch = (typeof fetch === 'function') ? fetch.bind(globalThis) : null; // injectable (tests)
+  let _fetchTimeoutMs = 30000; // avoid one dead feed blocking refresh indefinitely
+
+  async function fetchWithTimeout(url, init) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), _fetchTimeoutMs);
+    try {
+      return await _fetch(url, { ...init, signal: controller.signal });
+    } catch (e) {
+      if (controller.signal.aborted) throw new Error('Subscription request timed out');
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   const PROVIDERS = {
     'ics-url': {
@@ -29,7 +43,7 @@ const Subs = (() => {
       fetchEvents: async sub => {
         const headers = {};
         if (sub.etag) headers['If-None-Match'] = sub.etag;
-        const res = await _fetch(sub.url, { headers });
+        const res = await fetchWithTimeout(sub.url, { headers });
         if (res.status === 304) return { status: 304, events: null, etag: sub.etag };
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const text = await res.text();
@@ -89,7 +103,9 @@ const Subs = (() => {
     return results;
   }
 
-  return { PROVIDERS, syncOne, syncDue, due, _setFetch: f => { _fetch = f; } };
+  return { PROVIDERS, syncOne, syncDue, due,
+    _setFetch: f => { _fetch = f; },
+    _setFetchTimeout: ms => { _fetchTimeoutMs = ms; } };
 })();
 
 if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Subs"] = Subs; }
