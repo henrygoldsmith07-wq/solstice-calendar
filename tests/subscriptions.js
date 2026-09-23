@@ -124,6 +124,41 @@ Subs._setFetch(async (url, init) => {
   ok(!Store.allCals().some(c => c.id === Store.subCalId(s.id)), 'remove: sub calendar gone');
 }
 
+/* ---------------- last writable calendar guard ---------------- */
+
+{
+  const writable = Store.cals().filter(c => !c.readOnly && !c.system);
+  for (const c of writable.slice(1)) Store.deleteCal(c.id);
+  const last = Store.cals().find(c => !c.readOnly && !c.system);
+  ok(!!last, 'at least one writable calendar remains before final-delete test');
+  const before = Store.cals().map(c => c.id);
+  Store.deleteCal(last.id);
+  eq(Store.cals().map(c => c.id), before,
+    'deleteCal refuses to remove the final writable local calendar');
+}
+
+/* ---------------- missing subscription calendar self-repairs ---------------- */
+
+{
+  responses.unshift({ text: FEED_V1 });
+  const s = Store.addSub({ name: 'Repair feed', url: 'https://repair.example/f.ics', refreshMinutes: 0 });
+  await Subs.syncOne(Store.getSub(s.id));
+  const calId = Store.subCalId(s.id);
+  const idx = Store.cals().findIndex(c => c.id === calId);
+  ok(idx >= 0, 'repair fixture starts with subscription calendar');
+  Store.cals().splice(idx, 1); // emulate legacy/broken state from an older build
+  eq(Store.calById(calId), undefined, 'legacy fixture calendar row removed');
+
+  responses.unshift({ text: FEED_V2 });
+  await Subs.syncOne(Store.getSub(s.id));
+  const repaired = Store.calById(calId);
+  ok(repaired && repaired.readOnly && repaired.system,
+    'subscription refresh recreates a missing read-only calendar');
+  ok(Store.events().filter(e => e.subId === s.id).every(e => e.calId === calId),
+    'repaired refresh attaches imported events to the recreated calendar');
+  Store.removeSub(s.id);
+}
+
 /* ---------------- read-only guards ---------------- */
 
 {
@@ -133,6 +168,14 @@ Subs._setFetch(async (url, init) => {
   const ev = Store.events().find(e => e.subId === s.id);
   ok(Store.isReadOnlyEvent(ev.id), 'read-only flag detected on subscribed event');
   ok(Store.isReadOnlyCal(ev.calId), 'read-only calendar detected');
+  const calBefore = JSON.parse(JSON.stringify(Store.calById(ev.calId)));
+  const eventIdsBefore = Store.events().filter(e => e.subId === s.id).map(e => e.id).sort();
+  Store.updateCal(ev.calId, { name: 'Should not rename', color: '#ffffff' });
+  eq(Store.calById(ev.calId), calBefore, 'generic calendar edit cannot mutate subscription calendar');
+  Store.deleteCal(ev.calId);
+  eq(Store.calById(ev.calId), calBefore, 'generic calendar delete cannot remove subscription calendar');
+  eq(Store.events().filter(e => e.subId === s.id).map(e => e.id).sort(), eventIdsBefore,
+    'blocked generic calendar delete preserves subscription events');
   // guard helper exists for views wiring
   ok(typeof Store.isReadOnlyEvent === 'function', 'guard API exported');
 }
