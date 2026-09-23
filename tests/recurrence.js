@@ -246,6 +246,30 @@ const APPLE_FIXTURE = [
   'END:VCALENDAR'
 ].join('\r\n');
 
+
+/* Same legal series, but the detached exception appears before its master.
+   RFC 5545 does not require VEVENT components to be ordered master-first. */
+const REVERSED_OVERRIDE_FIXTURE = [
+  'BEGIN:VCALENDAR',
+  'VERSION:2.0',
+  'PRODID:-//ordering-test//EN',
+  'BEGIN:VEVENT',
+  'UID:reverse-1@test',
+  'RECURRENCE-ID:20260414T090000',
+  'DTSTART:20260415T110000',
+  'DTEND:20260415T120000',
+  'SUMMARY:Ordered later (moved)',
+  'END:VEVENT',
+  'BEGIN:VEVENT',
+  'UID:reverse-1@test',
+  'DTSTART:20260407T090000',
+  'DTEND:20260407T100000',
+  'RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=4',
+  'SUMMARY:Ordered later',
+  'END:VEVENT',
+  'END:VCALENDAR'
+].join('\r\n');
+
 // Outlook export: custom-ish TZID naming + Microsoft props + RDATE
 const OUTLOOK_FIXTURE = [
   'BEGIN:VCALENDAR',
@@ -316,6 +340,14 @@ const OUTLOOK_FIXTURE = [
   eq([a.overrides['2026-01-20'].date, a.overrides['2026-01-20'].start],
     ['2026-01-22', 960], 'apple: moved occurrence lands Thursday 16:00');
 
+  // Detached exception before master must still attach to the series.
+  const reversed = ICS.parse(REVERSED_OVERRIDE_FIXTURE);
+  eq(reversed.events.length, 1, 'ics: exception-before-master imports as one series');
+  const rev = reversed.events[0];
+  eq(Object.keys(rev.overrides), ['2026-04-14'], 'ics: reversed exception attaches by RECURRENCE-ID');
+  eq([rev.overrides['2026-04-14'].date, rev.overrides['2026-04-14'].start],
+    ['2026-04-15', 660], 'ics: reversed moved exception keeps its new date/time');
+
   // Outlook fixture
   const ol = ICS.parse(OUTLOOK_FIXTURE);
   addToStore(ol);
@@ -366,6 +398,52 @@ const OUTLOOK_FIXTURE = [
   const back2 = ICS.parse(ICS.exportString()).events.find(e => e.title === 'RD/EX check');
   eq(back2.exdates, ['2026-02-09'], 'round-trip: exdate');
   eq(back2.rdates, ['2026-02-10'], 'round-trip: rdate');
+}
+
+{
+  // Exported detached instances must identify the ORIGINAL recurrence slot,
+  // not the moved occurrence's new wall time.
+  const cal = Store.addCal('ExceptionExport', '#123456');
+  const timed = {
+    id: 'rid-timed', uid: 'rid-timed', calId: cal.id, title: 'Moved recurring timed',
+    location: '', notes: '', date: '2026-04-07', enddate: null,
+    start: 9 * 60, end: 10 * 60,
+    recur: { freq: 'W', interval: 1, byday: ['TU'], count: 4 },
+    exdates: [], rdates: [], reminder: null,
+    overrides: {
+      '2026-04-14': { date: '2026-04-15', start: 11 * 60, end: 12 * 60 }
+    }
+  };
+  Store.events().push(Store.normalize(timed));
+
+  const allDay = {
+    id: 'rid-allday', uid: 'rid-allday', calId: cal.id, title: 'Moved recurring all-day',
+    location: '', notes: '', date: '2026-05-04', enddate: null,
+    start: null, end: null,
+    recur: { freq: 'W', interval: 1, byday: ['MO'], count: 3 },
+    exdates: [], rdates: [], reminder: null,
+    overrides: {
+      '2026-05-11': { date: '2026-05-11', start: 13 * 60, end: 14 * 60 }
+    }
+  };
+  Store.events().push(Store.normalize(allDay));
+
+  const out = ICS.exportString();
+  ok(out.includes('RECURRENCE-ID:20260414T090000'),
+    'export: moved timed exception keeps original recurrence time');
+  ok(!out.includes('RECURRENCE-ID:20260414T110000'),
+    'export: moved timed exception never uses override time as identity');
+  ok(out.includes('RECURRENCE-ID;VALUE=DATE:20260511'),
+    'export: timed override of all-day series keeps date-only recurrence identity');
+
+  const roundTrip = ICS.parse(out);
+  const timedBack = roundTrip.events.find(e => e.uid === 'rid-timed@solstice.local' || e.title === 'Moved recurring timed');
+  ok(timedBack && timedBack.overrides['2026-04-14'],
+    'round-trip: moved timed exception remains attached to its master');
+  if (timedBack && timedBack.overrides['2026-04-14']) {
+    eq([timedBack.overrides['2026-04-14'].date, timedBack.overrides['2026-04-14'].start],
+      ['2026-04-15', 660], 'round-trip: moved timed exception destination preserved');
+  }
 }
 
 /* ---------------- property tests vs brute-force reference ---------------- */
