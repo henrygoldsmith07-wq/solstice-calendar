@@ -55,5 +55,22 @@ const tomorrow = '2026-09-23';
   ok(result.ok, 'unbounded cap remains unbounded');
 }
 
+// Robustness is presentation data consumed as a normalized confidence score.
+// Corrupt persisted values must not leak NaN/Infinity or out-of-range values
+// into UI calculations such as percentages and progress indicators.
+{
+  const base = { today, days: [], usableByDay: {}, reliabilityByDay: {}, tasks: [] };
+  ok(Monitor.analyze({ ...base, robustness: NaN }).robustness === null,
+    'NaN robustness is discarded');
+  ok(Monitor.analyze({ ...base, robustness: Infinity }).robustness === null,
+    'infinite robustness is discarded');
+  ok(Monitor.analyze({ ...base, robustness: 1.4 }).robustness === 1,
+    'robustness above one is clamped');
+  ok(Monitor.analyze({ ...base, robustness: -0.2 }).robustness === 0,
+    'negative robustness is clamped');
+  ok(Monitor.analyze({ ...base, robustness: '0.75' }).robustness === 0.75,
+    'legacy numeric-string robustness remains compatible');
+}
+
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
