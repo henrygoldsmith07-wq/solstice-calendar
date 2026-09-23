@@ -43,20 +43,28 @@ const SyncDates = (() => {
      { date, minutes, offsetMin } — slice-based (no regex escapes to trip over) */
   function parseRfc3339(dt) {
     dt = String(dt || '');
-    if (dt.length < 16 || dt[4] !== '-' || dt[10] !== 'T' && dt[10] !== 't') return null;
+    if (dt.length < 16 || dt[4] !== '-' || dt[7] !== '-' || dt[10] !== 'T' && dt[10] !== 't' || dt[13] !== ':') return null;
     const digits = (a, b) => { const part = dt.slice(a, b); return /^\d+$/.test(part) ? +part : NaN; };
     const y = digits(0, 4), mo = digits(5, 7), d = digits(8, 10);
     const hh = digits(11, 13), mm = digits(14, 16);
-    if ([y, mo, d, hh, mm].some(Number.isNaN)) return null;
+    if ([y, mo, d, hh, mm].some(Number.isNaN) || mo < 1 || mo > 12 || d < 1 || hh > 23 || mm > 59) return null;
+    const probe = new Date(Date.UTC(y, mo - 1, d));
+    if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== mo - 1 || probe.getUTCDate() !== d) return null;
     let rest = dt.slice(16);
     if (rest[0] === ':') rest = rest.slice(1);            // optional seconds
-    if (/^\d{2}/.test(rest)) rest = rest.slice(2);        // skip seconds
+    if (/^\d{2}/.test(rest)) {
+      const seconds = +rest.slice(0, 2);
+      if (seconds > 59) return null;
+      rest = rest.slice(2);                               // skip seconds
+    }
     if (rest[0] === '.') rest = rest.slice(1).replace(/^\d+/, '');  // skip fractional seconds
     let offsetMin = 0;
     if (rest && rest !== 'Z' && rest !== 'z') {
       const om = /^([+-])(\d{2}):?(\d{2})?$/.exec(rest);
       if (!om) return null;
-      offsetMin = (om[1] === '-' ? -1 : 1) * ((+om[2]) * 60 + (+om[3] || 0));
+      const oh = +om[2], omin = +(om[3] || 0);
+      if (oh > 23 || omin > 59) return null;
+      offsetMin = (om[1] === '-' ? -1 : 1) * (oh * 60 + omin);
     }
     return { date: dt.slice(0, 10), minutes: hh * 60 + mm, offsetMin };
   }
