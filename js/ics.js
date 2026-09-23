@@ -42,7 +42,6 @@ const ICS = (() => {
     return Recur.serialize(ev.recur);
   }
 
-  /* DTSTART line for a timed event, honoring its IANA zone */
   const dtStartLine = (ev, ymd, min) =>
     (TZ.isValidZone(ev.tz)
       ? `DTSTART;TZID=${ev.tz}:` + dtLocal(ymd, min)
@@ -83,9 +82,8 @@ const ICS = (() => {
     if (ev.allDayExport || ev.start == null) {
       const last = ev.enddate || ev.date;
       L.push('DTSTART;VALUE=DATE:' + dCompact(ev.date));
-      L.push('DTEND;VALUE=DATE:' + dCompact(U.addDays(last, 1))); // exclusive
+      L.push('DTEND;VALUE=DATE:' + dCompact(U.addDays(last, 1)));
     } else {
-      // timed: effective end datetime (handles spill & multi-day)
       const dur = ev.end - ev.start;
       const lastDay = ev.enddate || (dur > 0 ? ev.date : U.addDays(ev.date, 1));
       L.push(dtStartLine(ev, ev.date, ev.start));
@@ -106,7 +104,6 @@ const ICS = (() => {
     return [...L, ...ovLines];
   }
 
-  /* VTIMEZONE blocks for every distinct event zone in the store */
   function vtimezoneBlocks() {
     const zones = [...new Set(Store.events()
       .filter(ev => TZ.isValidZone(ev.tz))
@@ -148,7 +145,6 @@ const ICS = (() => {
     return text.replace(/\r\n/g, '\n').replace(/\n[ \t]/g, '').split('\n').filter(Boolean);
   }
 
-  /* 'DTSTART;VALUE=DATE:20260821' → { name:'DTSTART', params:{VALUE:'DATE'}, value:'20260821' } */
   function parseProp(line) {
     const i = line.indexOf(':');
     if (i < 0) return null;
@@ -165,7 +161,6 @@ const ICS = (() => {
     return { name: name.toUpperCase(), params, value };
   }
 
-  /* '20260821', '20260821T140000', '...Z' → { ymd?, min?, dateOnly?, utc? } */
   function parseDt(value, params) {
     value = value.trim();
     if ((params.VALUE || '').toUpperCase() === 'DATE' || /^\d{8}$/.test(value)) {
@@ -179,15 +174,12 @@ const ICS = (() => {
     return { ymd: `${m[1]}-${m[2]}-${m[3]}`, min: (+m[4]) * 60 + (+m[5]), dateOnly: false };
   }
 
-  /* resolve parsed dt against an IANA zone: UTC instants become wall
-     time there; explicit wall values pass through untouched */
   function resolveDt(dt, zone) {
     if (!dt) return null;
     if (dt.utc != null) return { ...TZ.utcToWall(dt.utc, zone), dateOnly: false };
     return dt;
   }
 
-  /* ISO 8601 duration → minutes (days count as 1440) */
   function parseDuration(v) {
     const m = v.match(/^([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/);
     if (!m) return null;
@@ -197,7 +189,6 @@ const ICS = (() => {
 
   const parseRRule = v => Recur.parse(v);
 
-  /* → { events: [...solstice models], skipped: n } */
   function parse(text) {
     const lines = unfold(text);
     const raw = [];
@@ -224,7 +215,7 @@ const ICS = (() => {
         }
       } else if (p.name === 'RDATE') {
         for (const v of p.value.split(',')) {
-          const val = v.includes('/') ? v.slice(0, v.indexOf('/')) : v; // PERIOD → start
+          const val = v.includes('/') ? v.slice(0, v.indexOf('/')) : v;
           const dt = parseDt(val, p.params);
           if (dt) cur.rdates.push({ dt, params: p.params });
         }
@@ -240,8 +231,9 @@ const ICS = (() => {
     }
 
     const events = [];
-    const byUid = new Map(); // uid → master model (for override attach)
+    const byUid = new Map();
     const pendingOverrides = [];
+    const pendingCancellations = [];
     const attachOverride = (parent, model, ridSlot) => {
       const patch = { date: model.date, start: model.start, end: model.end, title: model.title,
                       location: model.location, notes: model.notes, reminder: model.reminder };
@@ -251,9 +243,13 @@ const ICS = (() => {
     let skipped = 0;
 
     for (const r of raw) {
-      if (r.STATUS === 'CANCELLED') { skipped++; continue; }
+      const uid = r.UID || U.uid();
+      if (r.STATUS === 'CANCELLED') {
+        if (r.rid && r.UID) pendingCancellations.push({ uid, rid: r.rid });
+        else skipped++;
+        continue;
+      }
       const startParams = r.dtstartParams || {};
-      // event zone: TZID on DTSTART, else floating/UTC → browser-local
       const evTz = TZ.isValidZone(startParams.TZID) ? startParams.TZID : null;
       const baseZone = evTz || TZ.localZone;
       const ds = r.DTSTART ? resolveDt(parseDt(r.DTSTART, startParams), baseZone) : null;
@@ -277,7 +273,6 @@ const ICS = (() => {
         if (dm != null) reminder = Math.min(7 * 24 * 60, Math.max(0, -dm));
       }
 
-      const uid = r.UID || U.uid();
       const model = {
         uid, id: U.uid(),
         title: unesc(r.SUMMARY || '(imported event)'),
@@ -295,7 +290,6 @@ const ICS = (() => {
       if (evTz) model.tz = evTz;
 
       if (ds.dateOnly) {
-        // DTEND is exclusive → inclusive last day = dtend - 1
         model.enddate = de && de.ymd > ds.ymd ? U.addDays(de.ymd, -1) : null;
       } else {
         model.start = ds.min;
@@ -311,13 +305,8 @@ const ICS = (() => {
       if (r.rid) {
         const ridSlot = slotOf(r.rid);
         const parent = byUid.get(uid);
-        if (parent) {
-          attachOverride(parent, model, ridSlot);
-        } else {
-          // RFC 5545 does not require exceptions to appear after the master.
-          // Hold them until all VEVENTs have been read, then attach by UID.
-          pendingOverrides.push({ uid, ridSlot, model });
-        }
+        if (parent) attachOverride(parent, model, ridSlot);
+        else pendingOverrides.push({ uid, ridSlot, model });
         continue;
       }
       byUid.set(uid, model);
@@ -326,18 +315,23 @@ const ICS = (() => {
 
     for (const pending of pendingOverrides) {
       const parent = byUid.get(pending.uid);
-      if (parent) {
-        attachOverride(parent, pending.model, pending.ridSlot);
-      } else {
-        // A detached exception with no master is still useful as a standalone
-        // event rather than being discarded.
-        events.push(pending.model);
-      }
+      if (parent) attachOverride(parent, pending.model, pending.ridSlot);
+      else events.push(pending.model);
+    }
+
+    for (const pending of pendingCancellations) {
+      const parent = byUid.get(pending.uid);
+      if (!parent) { skipped++; continue; }
+      const zone = TZ.isValidZone(pending.rid.params.TZID)
+        ? pending.rid.params.TZID
+        : (TZ.isValidZone(parent.tz) ? parent.tz : TZ.localZone);
+      const resolved = resolveDt(pending.rid.dt, zone);
+      if (!resolved || !resolved.ymd) { skipped++; continue; }
+      if (!parent.exdates.includes(resolved.ymd)) parent.exdates.push(resolved.ymd);
     }
     return { events, skipped };
   }
 
-  /* File → confirm modal → single undoable import */
   function importText(text, sourceName) {
     let res;
     try { res = parse(text); }
