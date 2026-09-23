@@ -66,11 +66,19 @@ const Subs = (() => {
     }
   }
 
-  /* subscriptions whose interval has elapsed (or never fetched) */
+  /* subscriptions whose interval has elapsed (or never fetched).
+     A persisted lastFetched in the future means the wall clock moved
+     backwards (or the value is corrupt); treat it as due rather than
+     freezing refreshes until the future timestamp is reached. */
   function due(subs, now) {
     now = now || Date.now();
-    return subs.filter(s2 => s2.enabled !== false && s2.refreshMinutes > 0 &&
-      (!s2.lastFetched || now - s2.lastFetched >= s2.refreshMinutes * 60000));
+    return subs.filter(s2 => {
+      if (s2.enabled === false || !(s2.refreshMinutes > 0)) return false;
+      if (!s2.lastFetched) return true;
+      const lastFetched = Number(s2.lastFetched);
+      if (!Number.isFinite(lastFetched) || lastFetched > now) return true;
+      return now - lastFetched >= s2.refreshMinutes * 60000;
+    });
   }
 
   /* sync everything due; returns [{id, ok, count|error}] */
