@@ -2324,19 +2324,29 @@ const Store = (() => {
     };
     const ov = ev.overrides && ev.overrides[date];
     if (ov) {
+      const has = key => Object.prototype.hasOwnProperty.call(ov, key);
       occ.isOverride = true;
       if (ov.date && ov.date !== date) occ.date = ov.date;
-      if (ov.start != null) occ.start = ov.start;
-      if (ov.end != null) occ.end = ov.end;
+      if (has('start')) occ.start = ov.start;
+      if (has('end')) occ.end = ov.end;
       if (ov.title != null) occ.title = ov.title;
       if (ov.location != null) occ.location = ov.location;
       if (ov.notes != null) occ.notes = ov.notes;
-      if (ov.reminder != null) occ.reminder = ov.reminder;
-      // recompute effective last day
-      if (ov.start == null) occ.start = null;
+      if (has('reminder')) occ.reminder = ov.reminder;
+
+      // Missing fields inherit from the series. Explicit null is meaningful:
+      // start:null converts this occurrence to all-day, while an omitted start
+      // must never do so for title/location-only edits.
       if (occ.start == null) {
+        occ.start = null;
         occ.end = null;
-        occ.enddate = ev.enddate ? U.addDays(occ.date, spanDays(ev)) : occ.date;
+        if (has('enddate')) {
+          occ.enddate = ov.enddate && ov.enddate >= occ.date ? ov.enddate : occ.date;
+        } else {
+          occ.enddate = ev.enddate ? U.addDays(occ.date, spanDays(ev)) : occ.date;
+        }
+      } else if (has('enddate')) {
+        occ.enddate = ov.enddate && ov.enddate >= occ.date ? ov.enddate : occ.date;
       } else {
         const spills = occ.end <= occ.start;
         const natural = U.diffDays(date, ev.enddate || date); // day offset of stored end
@@ -2417,22 +2427,47 @@ const Store = (() => {
     return [...set].sort(U.cmp);
   }
 
+  function effectiveOccEnd(occ) {
+    // makeOcc already folds an override's own overnight/spanning semantics
+    // into enddate. Base occurrences still need the legacy spill adjustment.
+    if (occ.isOverride) return occ.enddate;
+    if (occ.start != null && occ.end != null && occ.end <= occ.start) {
+      return U.addDays(occ.enddate, 1);
+    }
+    return occ.enddate;
+  }
+
+  function recurringScanMargins(ev) {
+    let back = spanDays(ev) + (ev.start != null && ev.end != null && ev.end <= ev.start ? 1 : 0);
+    let forward = 0;
+    for (const slot of Object.keys(ev.overrides || {})) {
+      const occ = makeOcc(ev, slot, true);
+      const occEnd = effectiveOccEnd(occ);
+      // Slot before the visible window but moved/extended into it.
+      back = Math.max(back, Math.max(0, U.diffDays(slot, occEnd)));
+      // Slot after the visible window but moved backwards into it.
+      forward = Math.max(forward, Math.max(0, U.diffDays(occ.date, slot)));
+    }
+    return { back, forward };
+  }
+
   function expandOne(ev, fromYmd, toYmd, horizon, out) {
     if (!ev.recur) {
       const occ = makeOcc(ev, ev.date, false);
-      let occEnd = occ.enddate;
-      if (ev.start != null && ev.end != null && ev.end <= ev.start) occEnd = U.addDays(occEnd, 1);
-      if (occEnd >= fromYmd && ev.date <= toYmd) out.push(occ);
+      const occEnd = effectiveOccEnd(occ);
+      if (occEnd >= fromYmd && occ.date <= toYmd) out.push(occ);
       return;
     }
-    // an occurrence starting earlier can still overlap the window via its span
-    const back = spanDays(ev) + (ev.start != null && ev.end != null && ev.end <= ev.start ? 1 : 0);
+    // The recurrence engine works on ORIGINAL slot dates. Detached overrides
+    // can move those slots across the requested window in either direction,
+    // so widen both scan edges enough to recover every overlapping override.
+    const { back, forward } = recurringScanMargins(ev);
     const scanFrom = U.addDays(fromYmd, -back);
-    for (const d of recurSlots(ev, scanFrom, toYmd)) {
+    const scanTo = U.addDays(toYmd, forward);
+    for (const d of recurSlots(ev, scanFrom, scanTo)) {
       const occ = makeOcc(ev, d, true);
-      let occEnd = occ.enddate;
-      if (ev.start != null && ev.end != null && ev.end <= ev.start) occEnd = U.addDays(occEnd, 1);
-      if (occEnd >= fromYmd) out.push(occ);
+      const occEnd = effectiveOccEnd(occ);
+      if (occEnd >= fromYmd && occ.date <= toYmd) out.push(occ);
     }
   }
 

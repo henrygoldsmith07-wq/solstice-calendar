@@ -164,6 +164,85 @@ eq(occDates('2026-08-19', '2026-09-30', 'cnt'),
   eq(occDates('2026-08-19', '2026-08-19', 'ov'), ['2026-08-19 700'], 'override replaces slot time');
 }
 
+// partial overrides inherit omitted timing fields instead of turning all-day
+{
+  const ev = addTestEv({
+    title: 'partial', date: '2026-08-05', start: 600, end: 660,
+    recur: { freq: 'W', interval: 1, byday: ['WE'] }, reminder: 15
+  });
+  ev.overrides['2026-08-19'] = { title: 'Renamed occurrence', reminder: null };
+  const occ = Store.expand('2026-08-19', '2026-08-19', { all: true })
+    .find(o => o.id === ev.id && o.baseDate === '2026-08-19');
+  eq([occ.title, occ.start, occ.end, occ.reminder],
+    ['Renamed occurrence', 600, 660, null],
+    'partial override preserves omitted time and can explicitly clear reminder');
+}
+
+// explicit start:null still converts only that occurrence to all-day
+{
+  const ev = addTestEv({
+    title: 'all-day override', date: '2026-08-06', start: 540, end: 600,
+    recur: { freq: 'W', interval: 1, byday: ['TH'] }
+  });
+  ev.overrides['2026-08-20'] = { start: null, end: null };
+  const occ = Store.expand('2026-08-20', '2026-08-20', { all: true })
+    .find(o => o.id === ev.id && o.baseDate === '2026-08-20');
+  eq([occ.start, occ.end, occ.enddate], [null, null, '2026-08-20'],
+    'explicit null start converts one timed occurrence to all-day');
+}
+
+// an override-specific all-day span must replace the base series span
+{
+  const ev = addTestEv({
+    title: 'override-long-span', date: '2026-08-03', start: null, end: null,
+    recur: { freq: 'W', interval: 1, byday: ['MO'] }
+  });
+  ev.overrides['2026-08-17'] = { enddate: '2026-08-19' };
+  const occ = Store.expand('2026-08-18', '2026-08-18', { all: true })
+    .find(o => o.id === ev.id && o.baseDate === '2026-08-17');
+  eq([occ.date, occ.enddate], ['2026-08-17', '2026-08-19'],
+    'override enddate controls the occurrence span');
+}
+
+// moved recurring overrides must be discoverable from their destination dates,
+ // even when the original slot lies outside the requested view.
+{
+  const ev = addTestEv({
+    title: 'move bounds', date: '2026-08-03', start: 600, end: 660,
+    recur: { freq: 'W', interval: 1, byday: ['MO'] }
+  });
+  ev.overrides['2026-08-17'] = { date: '2026-08-25', start: 720, end: 780 };
+  let occ = Store.expand('2026-08-25', '2026-08-25', { all: true })
+    .find(o => o.id === ev.id && o.baseDate === '2026-08-17');
+  eq([occ && occ.date, occ && occ.start], ['2026-08-25', 720],
+    'override moved later is found from its destination date');
+
+  ev.overrides['2026-08-31'] = { date: '2026-08-20', start: 480, end: 540 };
+  occ = Store.expand('2026-08-20', '2026-08-20', { all: true })
+    .find(o => o.id === ev.id && o.baseDate === '2026-08-31');
+  eq([occ && occ.date, occ && occ.start], ['2026-08-20', 480],
+    'override moved earlier is found even when its slot is after the view');
+
+  eq(Store.expand('2026-08-18', '2026-08-18', { all: true })
+    .filter(o => o.id === ev.id && o.baseDate === '2026-08-17').length, 0,
+    'override moved outside the view is not rendered at its original slot');
+}
+
+// an overridden overnight occurrence spans exactly one following day
+{
+  const ev = addTestEv({
+    title: 'override spill', date: '2026-08-04', start: 1380, end: 60,
+    recur: { freq: 'W', interval: 1, byday: ['TU'] }
+  });
+  ev.overrides['2026-08-18'] = { title: 'Overnight renamed' };
+  const onNextDay = Store.expand('2026-08-19', '2026-08-19', { all: true })
+    .filter(o => o.id === ev.id && o.baseDate === '2026-08-18');
+  eq(onNextDay.length, 1, 'partial override of overnight event reaches the next day once');
+  const twoDaysLater = Store.expand('2026-08-20', '2026-08-20', { all: true })
+    .filter(o => o.id === ev.id && o.baseDate === '2026-08-18');
+  eq(twoDaysLater.length, 0, 'override overnight spill is not double-counted as two days');
+}
+
 // multi-day event reaches into range from before (occ keeps its original start day)
 addTestEv({ title: 'span', date: '2026-08-01', enddate: '2026-08-05' });
 eq(occDates('2026-08-03', '2026-08-03', 'span'), ['2026-08-01'], 'multi-day span into range');
