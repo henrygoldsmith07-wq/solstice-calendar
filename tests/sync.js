@@ -200,6 +200,59 @@ const onlineTransport = () => fakeTransport(A);
     await Store.flush();
   }
 
+  /* ---------- . recurring occurrence edits are real local sync changes ---------- */
+  {
+    const slot = U.addDays(U.today(), 7);
+    const ev = Store.addEvent({
+      title: 'Recurring sync exception', date: slot, start: 540, end: 600,
+      recur: { freq: 'W', interval: 1, byday: [U.BYDAY[U.dowOf(slot)]] },
+      exdates: [], overrides: {}
+    });
+    await Sync.pushLocalChange(ev.id, 'update', onlineTransport());
+    const rev = Store.getSyncRow(`mapl:fake:${ev.id}`);
+    ok(rev && rev.remoteEventId, 'recurring event received a remote mapping');
+
+    const beforeOverride = Store.findEvent(ev.id).updated;
+    Store.addOverride(ev.id, slot, {
+      date: U.addDays(slot, 1), start: 660, end: 720, title: 'Recurring sync exception moved'
+    });
+    const afterOverride = Store.findEvent(ev.id).updated;
+    ok(afterOverride > beforeOverride, 'single-occurrence override advances event updated stamp');
+
+    const skipSlot = U.addDays(slot, 7);
+    Store.applyChanges([{ kind: 'event_exdate', eventId: ev.id, date: skipSlot }]);
+    const afterException = Store.findEvent(ev.id).updated;
+    ok(afterException > afterOverride, 'proposal-driven occurrence deletion advances event updated stamp');
+    ok(Store.findEvent(ev.id).exdates.includes(skipSlot), 'proposal-driven occurrence deletion stores the exdate');
+
+    // If the remote series disappears now, our local exception means the
+    // series changed locally and must be protected by a conflict.
+    A.state.deleted.push(rev.remoteEventId);
+    const rep = await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    eq(rep.conflicts, 1, 'remote delete + local recurrence override is detected as a conflict');
+    ok(Store.findEvent(ev.id), 'local recurring series with an override is not silently deleted');
+    ok(Store.findEvent(ev.id).overrides[slot], 'local recurring override survives remote deletion conflict');
+
+    await Sync.resolveConflict('fake', 'cal1', rev.remoteEventId, 'local', onlineTransport());
+    eq(Sync.listConflicts().length, 0, 'recurring override conflict resolves explicitly');
+
+    const rebased = Store.getSyncRow(`map:fake:cal1:${rev.remoteEventId}`);
+    eq(rebased.remoteVersion, rebased.lastSyncedVersion,
+      'keep-local resolution adopts the provider version as the new baseline');
+
+    A.state.events.set('cal1', [{
+      remoteEventId: rev.remoteEventId, remoteVersion: 'after-resolve',
+      title: 'Recurring sync exception remote follow-up',
+      start: { dateTime: slot + 'T13:00:00' },
+      end: { dateTime: slot + 'T14:00:00' }
+    }]);
+    const followUp = await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    eq(followUp.conflicts, 0,
+      'remote update after keep-local resolution does not repeat the old conflict');
+    eq(Store.findEvent(ev.id).title, 'Recurring sync exception remote follow-up',
+      'unchanged local series accepts later remote updates after rebaseline');
+  }
+
   /* ---------- . local-only mode untouched ---------- */
   {
     const n = Store.events().length;

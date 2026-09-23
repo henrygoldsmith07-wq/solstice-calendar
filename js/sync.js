@@ -353,9 +353,17 @@ const Sync = (() => {
   /* deterministic local-change detection: compare a signature of the
      user-editable fields against the one recorded at the last successful
      sync — immune to clock resolution and equal-millisecond ties */
+  function stableOverrides(overrides) {
+    return Object.keys(overrides || {}).sort().map(slot => {
+      const patch = overrides[slot] || {};
+      return [slot, Object.keys(patch).sort().map(key => [key, patch[key]])];
+    });
+  }
+
   function localSignature(ev) {
     return JSON.stringify([ev.title, ev.location, ev.notes, ev.date, ev.start,
-      ev.end, ev.enddate, ev.tz, ev.exdates, ev.rdates, ev.recur]);
+      ev.end, ev.enddate, ev.tz, ev.exdates, ev.rdates, ev.recur,
+      stableOverrides(ev.overrides)]);
   }
 
   const connKey  = p => `conn:${p}`;
@@ -619,8 +627,18 @@ const Sync = (() => {
     if (choice === 'local' && cfl.local) {
       const ev = S().findEvent(cfl.local.id);
       if (ev && m) {
-        await adapter.pushUpdate(t, remoteCalendarId, remoteEventId, adapter.toRemote(ev));
-        if (m) { m.syncStatus = 'synced'; m.lastSyncedVersion = m.remoteVersion; m.lastSyncedAt = Date.now(); setMap(provider, remoteCalendarId, remoteEventId, m); }
+        const remote = await adapter.pushUpdate(t, remoteCalendarId, remoteEventId, adapter.toRemote(ev));
+        const version = adapter.versionOf(remote);
+        if (version) {
+          m.remoteVersion = version;
+          m.lastSyncedVersion = version;
+        } else {
+          m.lastSyncedVersion = m.remoteVersion;
+        }
+        m.localSig = localSignature(ev);
+        m.syncStatus = 'synced';
+        m.lastSyncedAt = Date.now();
+        setMap(provider, remoteCalendarId, remoteEventId, m);
       }
     } else if (choice === 'remote' && cfl.remote) {
       if (m && m.localId) {

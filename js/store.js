@@ -878,7 +878,11 @@ const Store = (() => {
   function addException(id, date) {
     tx('Occurrence deleted', () => {
       const ev = db.events.find(e => e.id === id);
-      if (ev && !ev.exdates.includes(date)) ev.exdates.push(date);
+      if (ev && !ev.exdates.includes(date)) {
+        ev.exdates.push(date);
+        ev.exdates.sort();
+        ev.updated = stamp();
+      }
     });
   }
 
@@ -891,6 +895,7 @@ const Store = (() => {
       ev.overrides = ev.overrides || {};
       ev.overrides[slotDate] = { ...(ev.overrides[slotDate] || {}), ...patch };
       if (Object.keys(ev.overrides[slotDate]).length === 0) delete ev.overrides[slotDate];
+      ev.updated = stamp();
     });
   }
 
@@ -924,6 +929,8 @@ const Store = (() => {
       for (const k of ev.exdates || []) ((k >= date ? exTail : exBase).push(k));
       ev.exdates = exBase;
       tail.exdates = exTail;
+      ev.updated = stamp();
+      tail.updated = stamp();
       db.events.push(tail);
     });
     return tail;
@@ -1752,7 +1759,7 @@ const Store = (() => {
           }
         } else if (c.kind === 'event_exdate') {
           const ev = findEvent(c.eventId);
-          if (ev && ev.recur && !ev.exdates.includes(c.date)) ev.exdates.push(c.date);
+          if (ev && ev.recur) addException(ev.id, c.date);
         } else if (c.kind === 'event_delete') {
           db.events = db.events.filter(e => e.id !== c.eventId);
         } else if (c.kind === 'event_create') {
