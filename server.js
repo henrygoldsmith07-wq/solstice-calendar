@@ -19,7 +19,7 @@ const MIME = {
   '.ico': 'image/x-icon'
 };
 
-http.createServer((req, res) => {
+const server = http.createServer((req, res) => {
   // This is a static origin. Reject state-changing methods instead of
   // accidentally treating their bodies as irrelevant GET requests.
   if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -48,6 +48,10 @@ http.createServer((req, res) => {
     if (req.method === 'HEAD') return res.end();
     res.end(data);
   });
-}).listen(PORT, () => {
-  console.log(`Solstice Calendar → http://localhost:${PORT}`);
+});
+
+server.listen(PORT, () => {
+  const address = server.address();
+  const port = address && typeof address === 'object' ? address.port : PORT;
+  console.log(`Solstice Calendar → http://localhost:${port}`);
 });
