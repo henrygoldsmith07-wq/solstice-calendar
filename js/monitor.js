@@ -15,6 +15,14 @@ const Monitor = (() => {
   const finiteOr = (v, fallback) => Number.isFinite(Number(v)) ? Number(v) : fallback;
   const numberOr = (v, fallback) => Number.isNaN(Number(v)) ? fallback : Number(v);
 
+  function validYMD(v) {
+    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+    const [y, m, d] = v.split('-').map(Number);
+    if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+  }
+
   /* Deadline risks via the shared engine (single source of truth). */
   function deadlineRisks(model) {
     const days = model.days || [];
@@ -25,11 +33,13 @@ const Monitor = (() => {
       const usable = Math.max(0, finiteOr(model.usableByDay && model.usableByDay[d], 0));
       capacityByDay[d] = usable * rel;
     }
-    const tasks = (model.tasks || []).map(t => ({
-      id: t.id, title: t.title, deadline: t.deadline,
-      earliestStart: t.earliestStart || t.gate || model.today,
-      expectedMin: Math.max(0, finiteOr(t.owedMin, 0)), satisfiedMin: 0
-    }));
+    const tasks = (model.tasks || [])
+      .filter(t => validYMD(t.deadline))
+      .map(t => ({
+        id: t.id, title: t.title, deadline: t.deadline,
+        earliestStart: validYMD(t.earliestStart || t.gate) ? (t.earliestStart || t.gate) : model.today,
+        expectedMin: Math.max(0, finiteOr(t.owedMin, 0)), satisfiedMin: 0
+      }));
     const built = Planning.build({
       today: model.today, days, window: { start: 0, end: 1 },
       dailyCap: Infinity, tasks, capacityByDay
