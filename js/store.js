@@ -971,7 +971,10 @@ const Store = (() => {
     t.splittable = t.splittable !== false;
     if (!['protected', 'movable'].includes(t.flexibility)) t.flexibility = 'movable';
     t.minimumBlock = Math.max(5, parseInt(t.minimumBlock, 10) || 25);
-    t.maximumBlock = Math.max(t.minimumBlock, parseInt(t.maximumBlock, 10) || 0) || t.estimatedDuration;
+    const rawMaximumBlock = parseInt(t.maximumBlock, 10);
+    t.maximumBlock = Number.isFinite(rawMaximumBlock) && rawMaximumBlock > 0
+      ? Math.max(t.minimumBlock, rawMaximumBlock)
+      : Math.max(t.minimumBlock, t.estimatedDuration);
     t.schedulingMode = t.schedulingMode === 'manual' ? 'manual' : 'auto';
     t.dependencies = [...new Set((t.dependencies || []).filter(x => typeof x === 'string'))]
       .filter(x => x !== t.id && !!findTask(x)); // self + unknown ids dropped

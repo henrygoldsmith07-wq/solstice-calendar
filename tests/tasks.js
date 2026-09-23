@@ -218,6 +218,24 @@ sandbox();
 }
 
 {
+  const implicit = Store.addTask({ title: 'Implicit max', estimatedDuration: 80 });
+  eq([implicit.minimumBlock, implicit.maximumBlock], [25, 80],
+    'normalize: unspecified maximum block follows estimated duration');
+
+  const explicit = Store.addTask({
+    title: 'Explicit max', estimatedDuration: 120, minimumBlock: 30, maximumBlock: 45
+  });
+  eq([explicit.minimumBlock, explicit.maximumBlock], [30, 45],
+    'normalize: explicit maximum block is preserved');
+
+  const clamped = Store.addTask({
+    title: 'Clamped max', estimatedDuration: 90, minimumBlock: 40, maximumBlock: 20
+  });
+  eq(clamped.maximumBlock, 40,
+    'normalize: explicit maximum smaller than minimum is clamped to minimum');
+}
+
+{
   // end-to-end through the store: event conflict steers blocks around
   const calId = Store.cals()[0].id;
   Store.events().push(Store.normalize({
