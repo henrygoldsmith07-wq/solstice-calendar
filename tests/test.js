@@ -141,6 +141,39 @@ eq(occDates('2020-01-01', '2030-12-31', 'leap'),
   ['2020-02-29', '2024-02-29', '2028-02-29'],
   'yearly Feb 29 only in leap years');
 
+// splitting an unbounded series stops the base exactly before the split
+{
+  const ev = addTestEv({
+    title: 'split weekly', date: '2026-08-05', start: 600, end: 660,
+    recur: { freq: 'W', interval: 1, byday: ['WE'] }
+  });
+  const tail = Store.splitAt(ev.id, '2026-08-19');
+  ok(!!tail, 'series split creates a tail');
+  eq(ev.recur.until, { date: '2026-08-18' },
+    'series split stores a structured inclusive base boundary');
+  eq(occDates('2026-08-01', '2026-09-05', 'split weekly'),
+    ['2026-08-05 600', '2026-08-12 600', '2026-08-19 600', '2026-08-26 600', '2026-09-02 600'],
+    'series split has no duplicated future occurrences');
+  ok(Number.isFinite(ev.updated) && Number.isFinite(tail.updated) && tail.updated > ev.updated,
+    'series split stamps both halves as edits');
+}
+
+// COUNT is partitioned between the base and tail instead of copied wholesale
+{
+  const ev = addTestEv({
+    title: 'split count', date: '2026-09-01', start: 480, end: 540,
+    recur: { freq: 'D', interval: 1, count: 5 }
+  });
+  const tail = Store.splitAt(ev.id, '2026-09-03');
+  ok(!!tail, 'counted series split creates a tail');
+  eq(tail.recur.count, 3, 'tail count equals the original remaining occurrences');
+  eq(ev.recur.until, { date: '2026-09-02' }, 'counted base is bounded before split');
+  eq(ev.recur.count, undefined, 'base count removed after conversion to an until boundary');
+  eq(occDates('2026-09-01', '2026-09-10', 'split count'),
+    ['2026-09-01 480', '2026-09-02 480', '2026-09-03 480', '2026-09-04 480', '2026-09-05 480'],
+    'counted split preserves original total occurrence count');
+}
+
 // exdate removes one occurrence
 addTestEv({ title: 'ex', date: '2026-08-04', start: 600, end: 660, recur: { freq: 'W', interval: 1, byday: ['TU'] }, exdates: ['2026-08-18'] });
 eq(occDates('2026-08-01', '2026-08-31', 'ex'),

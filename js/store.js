@@ -910,6 +910,15 @@ const Store = (() => {
     const ev = db.events.find(e => e.id === id);
     if (!ev || !ev.recur) return null;
     const tail = JSON.parse(JSON.stringify(ev));
+    const originalCount = Number.isFinite(+tail.recur.count) ? +tail.recur.count : null;
+    const beforeDate = U.addDays(date, -1);
+    const generatedBefore = originalCount != null
+      ? Recur.expand(tail.recur, ev.date, ev.date, beforeDate, {
+          tz: TZ.zoneOf(ev), startMin: ev.start
+        }).length
+      : 0;
+    if (originalCount != null && generatedBefore >= originalCount) return null;
+
     tail.id = U.uid(); tail.uid = U.uid();
     tail.date = date;
     tail.created = Date.now();
@@ -919,10 +928,16 @@ const Store = (() => {
       const plain = tail.recur.byday.filter(b => !/[+-]?\d/.test(b.slice(0, -2)));
       if (!plain.includes(d)) tail.recur.byday = [...tail.recur.byday, d];
     }
+    if (originalCount != null) tail.recur.count = Math.max(1, originalCount - generatedBefore);
     tail.enddate = ev.enddate ? U.addDays(tail.date, U.diffDays(ev.date, ev.enddate)) : null;
     tx('Series split', () => {
-      ev.recur.until = U.addDays(date, -1);
-      if (ev.recur.count) ev.recur.count = null;
+      // The base uses a structured inclusive boundary. Raw strings are only
+      // tolerated during legacy normalization, not by the recurrence engine.
+      ev.recur.until = { date: beforeDate };
+      if (ev.recur.count != null) delete ev.recur.count;
+      ev.updated = stamp();
+      tail.updated = stamp();
+
       // overrides and exdates on/after the split point move to the tail
       const ovBase = {}, ovTail = {};
       for (const [k, v] of Object.entries(ev.overrides || {})) {
