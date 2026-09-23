@@ -79,9 +79,10 @@ const Monitor = (() => {
     }
     const merged = [...byDay.values()].sort((a, b) => b.deficitMin - a.deficitMin);
     const top = merged[0] || null;
+    const robustness = model.robustness == null ? null : finiteOr(model.robustness, null);
     return {
       ok: merged.length === 0,
-      robustness: model.robustness != null ? model.robustness : null,
+      robustness: robustness == null ? null : clamp(robustness, 0, 1),
       risks: merged,
       top,
       headline: headline(top)
