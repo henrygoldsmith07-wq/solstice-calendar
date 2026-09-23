@@ -160,22 +160,23 @@ const TaskUI = (() => {
   }
 
   function openProposalModal(titleIn, changes, extraNotes = []) {
-    /* §25 repair outcome instrumentation: record the proposal, then mark it
-       accepted on apply / rejected on close-without-apply */
-    let proposalId = null;
-    try {
-      if (globalThis.Calibration && Calibration.recordProposal) {
-        proposalId = Calibration.recordProposal({
-          trigger: titleIn, changes,
-          taskIds: [...new Set(changes.filter(c => c.taskId).map(c => c.taskId))]
-        });
-      }
-    } catch (e) { /* instrumentation must never break the modal */ }
     const actionable = changes.filter(c => c.kind !== 'note');
     const noteRows = [
       ...extraNotes.map(t2 => ({ icon: 'i', text: t2 })),
       ...changes.filter(c => c.kind === 'note').map(c => ({ icon: 'i', text: c.text }))
     ];
+
+    /* §25 repair outcome instrumentation applies only to actionable repair
+       proposals. Read-only answer dialogs must not alter calibration data. */
+    let proposalId = null;
+    try {
+      if (actionable.length && globalThis.Calibration && Calibration.recordProposal) {
+        proposalId = Calibration.recordProposal({
+          trigger: titleIn, changes: actionable,
+          taskIds: [...new Set(actionable.filter(c => c.taskId).map(c => c.taskId))]
+        });
+      }
+    } catch (e) { /* instrumentation must never break the modal */ }
     const state = actionable.map(c => ({ c, on: true }));
     const listEl = U.el('div', { class: 'prop-list' });
     const renderListBase = function() {
@@ -246,21 +247,28 @@ const TaskUI = (() => {
       applyBtn.disabled = !n;
     }
     renderList(); syncBtn();
-    const reviewBtn = U.el('button', { class: 'btn' }, 'Review');
-    reviewBtn.addEventListener('click', () => {
-      listEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      UI.toast('Toggle rows to choose which changes to apply');
-    });
+    const reviewBtn = state.length ? U.el('button', { class: 'btn' }, 'Review') : null;
+    if (reviewBtn) {
+      reviewBtn.addEventListener('click', () => {
+        listEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        UI.toast('Toggle rows to choose which changes to apply');
+      });
+    }
+    const closeBtn = U.el('button', {
+      class: state.length ? 'btn danger-text' : 'btn',
+      onclick: () => m.close()
+    }, state.length ? 'Cancel' : 'Close');
+    const leftActions = U.el('div', { class: 'left' });
+    if (reviewBtn) leftActions.append(reviewBtn);
+    leftActions.append(closeBtn);
+    const footer = U.el('div', { class: 'modal-foot' }, leftActions);
+    if (state.length) footer.append(applyBtn);
     const content = U.el('div', null,
       U.el('div', { class: 'modal-head' },
         U.el('h2', null, state.length ? `${state.length} proposed change${state.length > 1 ? 's' : ''}` : 'Answer'),
         U.el('div', { class: 'prop-sub' }, titleIn)),
       U.el('div', { class: 'modal-body' }, listEl),
-      U.el('div', { class: 'modal-foot' },
-        U.el('div', { class: 'left' },
-          reviewBtn,
-          U.el('button', { class: 'btn danger-text', onclick: () => m.close() }, 'Cancel')),
-        applyBtn));
+      footer);
     renderList();
     m = UI.openModal(content);
   }

@@ -306,7 +306,7 @@ const Intent = (() => {
   function specializeQueryCalendar(parse, ctx, rawText) {
     const kw = extractKeywords(rawText, ctx);
     const day = kw.date || U.addDays(ctx.today, 1);
-    const minStart = kw.time != null ? kw.time : 9 * 60;
+    const minStart = kw.time != null ? kw.time : 0;
     const occs = Store.expand(day, day, { all: true })
       .filter(o => o.start == null || o.start >= minStart)
       .sort((a, b) => (a.start ?? -1) - (b.start ?? -1));

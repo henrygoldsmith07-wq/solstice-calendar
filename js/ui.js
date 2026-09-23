@@ -982,6 +982,13 @@ const UI = (() => {
       return false;
     }
 
+    /* Date words alone can make NLP classify a question/command as a
+       confident all-day event. Keep command-shaped input on the intent path
+       so queries such as "What am I doing tomorrow?" never create data. */
+    function looksLikeIntentRequest(txt) {
+      return /^(?:what\b|when\b|where\b|am\s+i\b|can\s+i\b|show\b|find\b|move\b|change\b|reschedule\b|shift\b|cancel\b|delete\b|remove\b|plan\b|schedule\s+my\b)/i.test(txt.trim());
+    }
+
     /* When Enter is pressed: local-first. If local NLP is confident, use it.
        Otherwise, if cloud AI is enabled and not a task/routine prefix,
        classify intent and show proposals for review before committing. */
@@ -995,8 +1002,8 @@ const UI = (() => {
 
       const localParse = NLP.parse(txt, ctx());
 
-      /* Local-first: if confident, commit directly */
-      if (isConfident(localParse)) {
+      /* Local-first direct commit is only for event-shaped input. */
+      if (isConfident(localParse) && !looksLikeIntentRequest(txt)) {
         commitEvent(localParse);
         return;
       }
@@ -1052,8 +1059,10 @@ const UI = (() => {
         }
 
         const result = Intent.specialize(classification.intent, parse, ctx(), txt);
-        if (!result || !result.changes || !result.changes.length) {
-          /* Specialist produced nothing — fall back to local */
+        const hasChanges = !!(result && Array.isArray(result.changes) && result.changes.length);
+        const hasNotes = !!(result && Array.isArray(result.notes) && result.notes.length);
+        if (!result || (!hasChanges && !hasNotes)) {
+          /* No actionable proposal or answer — fall back to local editing. */
           prev.hidden = true;
           openEventModal({
             title: localParse.title, date: localParse.date, enddate: localParse.enddate,
@@ -1064,19 +1073,27 @@ const UI = (() => {
           return;
         }
 
-        /* Show proposal modal for review */
+        /* Show proposals and read-only answers through the same safe modal. */
         prev.hidden = true;
         input.value = '';
         aiGen++; clearTimeout(aiTimer);
 
-        const title = classification.intent === 'create-task'
-          ? 'Task proposal'
-          : (classification.intent === 'update-event' ? 'Edit proposal' : 'Event proposal');
+        const titles = {
+          'create-task': 'Task proposal',
+          'update-event': 'Edit proposal',
+          'delete-event': 'Delete proposal',
+          'find-time': 'Find time',
+          'reschedule': 'Reschedule proposal',
+          'query-calendar': 'Calendar answer',
+          'availability': 'Availability',
+          'plan-work': 'Planning'
+        };
+        const title = titles[classification.intent] || 'Event proposal';
 
         TaskUI.openProposalModal(
           title + ' (via ' + AI.viaLabel() + ')',
-          result.changes,
-          result.notes
+          result.changes || [],
+          result.notes || []
         );
 
         /* Record ground truth telemetry — if user applies, it was correct */
