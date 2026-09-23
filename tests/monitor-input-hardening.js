@@ -55,5 +55,20 @@ const tomorrow = '2026-09-23';
   ok(result.ok, 'unbounded cap remains unbounded');
 }
 
+// Corrupt persisted dates must not crash headline rendering. The monitor is a
+// live header signal, so one malformed overbook row must degrade to a neutral
+// label rather than taking down every analysis refresh.
+{
+  const result = Monitor.analyze({
+    today,
+    days: [], usableByDay: {}, reliabilityByDay: {}, tasks: [],
+    overbook: [{ date: null, loadMin: 120, capMin: 60, titles: ['Legacy block'] }]
+  });
+  ok(result.top && result.top.deficitMin === 60, 'malformed-date risk remains visible');
+  ok(result.headline.startsWith('This period is becoming infeasible.'),
+    'malformed risk date uses a safe fallback label');
+  ok(Monitor.dayLabel('not-a-date') === 'This period', 'invalid date string cannot crash day label');
+}
+
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
