@@ -73,7 +73,6 @@ const IDB = (() => {
 
   /* Structural migration steps — executed inside onupgradeneeded. */
   function migrateStructure(db, tx, oldVersion) {
-    // v1 → v2 : core stores (+ legacy data import below, same transaction)
     ensureCore(db, tx);
     if (oldVersion < 2) {
       const imported = importLegacyRows();
@@ -88,7 +87,6 @@ const IDB = (() => {
       if (tx.addEventListener) tx.addEventListener('complete', finishLegacyRemoval);
       else tx.oncomplete = finishLegacyRemoval;
     }
-    // v2 → v3 : date index on blocks + planner default backfill
     if (oldVersion < 3) {
       const sb = tx.objectStore('scheduleBlocks');
       if (!sb.indexNames.contains('byDate')) sb.createIndex('byDate', 'date');
@@ -99,19 +97,16 @@ const IDB = (() => {
           g.onsuccess = () => { if (g.result === undefined) st.put({ key: k, value: v }); };
         });
     }
-    // v3 → v4 : syncState + durable history + version stamp
     if (oldVersion < 4) {
       if (!db.objectStoreNames.contains('syncState')) db.createObjectStore('syncState', { keyPath: 'key' });
       if (!db.objectStoreNames.contains('history'))
         db.createObjectStore('history', { keyPath: 'seq', autoIncrement: true });
       compactHistory(tx);
     }
-    // v4 → v5 : subscriptions store (read-only ICS URL feeds)
     if (!db.objectStoreNames.contains('subscriptions'))
       db.createObjectStore('subscriptions', { keyPath: 'id' });
     if (!db.objectStoreNames.contains('analytics'))
       db.createObjectStore('analytics', { keyPath: 'id' });
-    // v6 → v7 : predictions store — the backtest ledger (predicted vs actual)
     if (!db.objectStoreNames.contains('predictions'))
       db.createObjectStore('predictions', { keyPath: 'id' });
     tx.objectStore('settings').put({ key: 'meta', value: { schemaVersion: VERSION } });
@@ -126,8 +121,6 @@ const IDB = (() => {
       for (const r of rows.slice(0, rows.length - 200)) h.delete(r.seq);
     };
   }
-
-  /* ---------------- legacy v1 data extraction (shared by drivers) ------- */
 
   function readLS(k) {
     try { return typeof localStorage !== 'undefined' ? localStorage.getItem(k) : null; }
@@ -155,13 +148,11 @@ const IDB = (() => {
         date: b.date, start: b.start, end: b.end, done: !!b.done
       }));
     });
-    // UI prefs are pulled OUT of the IDB-bound settings
     const idbSettings = {};
     for (const [k, v] of Object.entries(settingsIn)) {
       if (!UI_PREF_KEYS.includes(k)) idbSettings[k] = v;
     }
 
-    // UI prefs go back to localStorage under their own tiny key
     const prefs = {};
     UI_PREF_KEYS.forEach(k => { if (settingsIn[k] !== undefined) prefs[k] = settingsIn[k]; });
     try { if (Object.keys(prefs).length && typeof localStorage !== 'undefined') localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (e) { /* noop */ }
@@ -182,8 +173,6 @@ const IDB = (() => {
     } catch (e) { /* noop */ }
   }
 
-  /* ---------------- localStorage fallback driver ---------------- */
-
   function lsDriver() {
     const loadBlob = () => {
       try { return JSON.parse(readLS(LS_FALLBACK) || 'null') || null; } catch (e) { return null; }
@@ -191,7 +180,6 @@ const IDB = (() => {
     const saveBlob = b => {
       localStorage.setItem(LS_FALLBACK, JSON.stringify(b));
     };
-    /** @type {{meta:any, stores:any}} */
     /** @type {{meta:any, stores:any}} */ let blob = loadBlob() || { meta: {}, stores: {} };
 
     function ensure(name, target = blob) {
@@ -203,7 +191,6 @@ const IDB = (() => {
         : name === 'history' ? row.seq
         : row[(name === 'settings' || name === 'syncState') ? 'key' : 'id'];
 
-    // one-shot legacy v1 import (same shared extractor as the IDB path)
     if (!blob.meta.legacyImported && readLS(LEGACY_BLOB)) {
       const imp = importLegacyRows();
       const byStore = {
@@ -225,22 +212,24 @@ const IDB = (() => {
       async getAll(name) {
         return Object.values(ensure(name)).map(r => JSON.parse(JSON.stringify(r)));
       },
-      /* §6 multi-tab: optimistic revision check. `expectRev` must match the
-         stored rev or the write is rejected (code 'stale-rev') instead of
-         silently last-write-winning. On success the rev is bumped atomically
-         with the data and the new rev is returned. */
+      /* localStorage is shared across tabs, but `blob` is only this tab's
+         snapshot. Re-read durable state before every optimistic write so a
+         newer commit from another tab cannot be overwritten silently. */
       async write(ops, expectRev) {
-        if ((blob.meta.rev || 0) !== (expectRev != null ? expectRev : (blob.meta.rev || 0))) {
+        const stored = loadBlob() || { meta: {}, stores: {} };
+        const storedRev = (stored.meta && stored.meta.rev) || 0;
+        const expected = expectRev != null ? expectRev : ((blob.meta && blob.meta.rev) || 0);
+        if (storedRev !== expected) {
           const e = /** @type {any} */ (new Error('stale revision: another tab committed newer state'));
           e.code = 'stale-rev'; throw e;
         }
-        const next = JSON.parse(JSON.stringify(blob));
+        const next = JSON.parse(JSON.stringify(stored));
         for (const op of ops) {
           const st = ensure(op.store, next);
           for (const k of op.dels || []) delete st[k];
           for (const row of op.puts || []) st[keyOf(op.store, row)] = JSON.parse(JSON.stringify(row));
         }
-        next.meta = { ...next.meta, rev: (next.meta.rev || 0) + 1 };
+        next.meta = { ...next.meta, rev: storedRev + 1 };
         saveBlob(next);
         blob = next;
         return blob.meta.rev;
@@ -254,13 +243,7 @@ const IDB = (() => {
     });
   }
 
-  /* ---------------- IndexedDB driver ---------------- */
-
   function idbDriver(db) {
-    /* scheduleBlocks uses an array keyPath ([taskId, i]) while the Store's
-       diff layer addresses rows with 'taskId|i' strings — translate back so
-       deletions of shrunk block lists actually land (otherwise stale rows
-       survive and resurrect as ghost blocks on the next reload). */
     function keyFor(name, k) {
       if (name === 'scheduleBlocks' && typeof k === 'string') {
         const p = k.lastIndexOf('|');
@@ -275,10 +258,6 @@ const IDB = (() => {
       });
       return rows.map(r => JSON.parse(JSON.stringify(r)));
     }
-    /* §6 multi-tab: data + revision bump happen in ONE transaction, and the
-       write only proceeds if the on-disk rev still matches the writer's
-       `expectRev`. A tab that drifted behind is rejected ('stale-rev') before
-       touching a single row — no silent last-write-win. */
     async function write(ops, expectRev) {
       if (!ops.length) return;
       const names = [...new Set(ops.map(o => o.store))];
@@ -326,8 +305,6 @@ const IDB = (() => {
     };
   }
 
-  /* ---------------- public init ---------------- */
-
   /** @type {Promise<any>|null} */
   let driverPromise = null;
 
@@ -350,7 +327,7 @@ const IDB = (() => {
     init, NAME, VERSION, UI_PREF_KEYS, PREFS_KEY,
     _importLegacyRows: importLegacyRows,
     _hasIDB: hasIDB,
-    _reset: () => { driverPromise = null; } // test hook: forget cached driver
+    _reset: () => { driverPromise = null; }
   };
 })();
 
