@@ -29,6 +29,7 @@ const Reminders = (() => {
      → { due:[{occ,key}], missed:[{occ,key}], nextAt:Date|null } */
   function computeDue(occs, now, fired) {
     const due = [], missed = [], stale = [];
+    const seen = new Set(fired);
     let nextAt = null;
     for (const o of occs) {
       if (o.reminder == null || o.start == null) continue;
@@ -44,7 +45,8 @@ const Reminders = (() => {
       const startDT = new Date(startMs);
       const fireAt = new Date(startMs - o.reminder * 60000);
       const key = `${o.key}|${o.reminder}`;
-      if (fired.has(key)) continue;
+      if (seen.has(key)) continue;
+      seen.add(key);
       if (now < fireAt) {
         if (!nextAt || fireAt < nextAt) nextAt = fireAt;
         continue;
