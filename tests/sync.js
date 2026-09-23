@@ -112,6 +112,52 @@ const onlineTransport = () => fakeTransport(A);
       'synced event stays visible after persistence reload');
   }
 
+  /* ---------- provider pulls never echo through app-style local wrappers ---------- */
+  {
+    const original = {
+      addEvent: Store.addEvent,
+      updateEvent: Store.updateEvent,
+      removeEvent: Store.removeEvent
+    };
+    let autoQueueAttempts = 0;
+    const queue = (id, kind) => {
+      if (!Sync.shouldQueueLocalMutation()) return;
+      autoQueueAttempts++;
+      void Sync.pushLocalChange(id, kind, onlineTransport());
+    };
+    Store.addEvent = ev => { const out = original.addEvent(ev); queue(out.id, 'update'); return out; };
+    Store.updateEvent = (id, patch) => { const out = original.updateEvent(id, patch); queue(id, 'update'); return out; };
+    Store.removeEvent = id => { queue(id, 'delete'); return original.removeEvent(id); };
+
+    const echoDate = U.addDays(U.today(), 6);
+    const createCalls0 = A.state.calls.filter(x => x === 'create').length;
+    A.state.events.set('cal1', [{
+      remoteEventId: 'echo-remote', remoteVersion: 'echo-v1', title: 'Remote echo guard',
+      start: { dateTime: echoDate + 'T13:00:00' },
+      end: { dateTime: echoDate + 'T14:00:00' }
+    }]);
+    await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    await new Promise(res => setTimeout(res, 0));
+    eq(autoQueueAttempts, 0, 'remote create is not mistaken for a local mutation');
+    eq(A.state.calls.filter(x => x === 'create').length, createCalls0,
+      'remote create does not echo back as provider pushCreate');
+
+    A.state.events.set('cal1', [{
+      remoteEventId: 'echo-remote', remoteVersion: 'echo-v2', title: 'Remote echo guard moved',
+      start: { dateTime: echoDate + 'T14:00:00' },
+      end: { dateTime: echoDate + 'T15:00:00' }
+    }]);
+    await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    A.state.deleted.push('echo-remote');
+    await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    await new Promise(res => setTimeout(res, 0));
+    eq(autoQueueAttempts, 0, 'remote update/delete also bypass local mutation queue');
+
+    Store.addEvent = original.addEvent;
+    Store.updateEvent = original.updateEvent;
+    Store.removeEvent = original.removeEvent;
+  }
+
   /* ---------- . external remote edit adopted when local unchanged ---------- */
   {
     const ev = Store.events().find(e => e.title === 'Remote standup');
