@@ -57,8 +57,7 @@ const Assistant = (() => {
 
   /* ---------------- shared helpers ---------------- */
 
-  const DAY_WORDS = {
-    today: 0, tomorrow: 1,
+  const WEEKDAYS = {
     sunday: 0, monday: 1, tuesday: 2, wednesday: 3, thursday: 4,
     friday: 5, saturday: 6
   };
@@ -66,27 +65,26 @@ const Assistant = (() => {
   function dayToYmd(day, today) {
     if (!day || day === 'omit') return null;
     if (/^\d{4}-\d{2}-\d{2}$/.test(day)) return day;
-    const d = String(day).toLowerCase();
+    const d = String(day).trim().toLowerCase();
+    if (d === 'today') return today;
+    if (d === 'tomorrow') return U.addDays(today, 1);
+
+    const todayDow = new Date(today + 'T00:00').getDay();
     if (d === 'weekend') {
-      const dow = new Date(today + 'T00:00').getDay();
-      const toSat = (6 - dow + 7) % 7;
-      return U.addDays(today, toSat === 0 ? 0 : toSat);
+      const toSat = (WEEKDAYS.saturday - todayDow + 7) % 7;
+      return U.addDays(today, toSat);
     }
-    if (d in DAY_WORDS && !(d === 'sunday' || d === 'saturday')) {
-      const off = DAY_WORDS[d];
-      return off === 0 ? today : U.addDays(today, off);
+
+    const next = d.match(/^next\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/);
+    if (next) {
+      let off = (WEEKDAYS[next[1]] - todayDow + 7) % 7;
+      if (off === 0) off = 7;
+      return U.addDays(today, off);
     }
-    if (d.startsWith('next ')) {
-      const w = d.slice(5);
-      if (w in DAY_WORDS) {
-        let off = (DAY_WORDS[w] - new Date(today + 'T00:00').getDay() + 7) % 7;
-        if (off === 0) off = 7;
-        return U.addDays(today, off);
-      }
-    }
-    if (d in DAY_WORDS) {
-      let off = (DAY_WORDS[d] - new Date(today + 'T00:00').getDay() + 7) % 7;
-      if (off === 0) off = 7; // weekday name alone means the NEXT one
+
+    if (d in WEEKDAYS) {
+      let off = (WEEKDAYS[d] - todayDow + 7) % 7;
+      if (off === 0) off = 7; // bare weekday means the next occurrence
       return U.addDays(today, off);
     }
     return null;
@@ -412,7 +410,7 @@ const Assistant = (() => {
 
   function resolveQuery(cmd, ctx) {
     const day = dayToYmd(cmd.day, ctx.today) || U.addDays(ctx.today, 1);
-    const minStart = cmd.timeAfterMinutes != null ? cmd.timeAfterMinutes : 15 * 60;
+    const minStart = cmd.timeAfterMinutes != null ? cmd.timeAfterMinutes : 0;
     const occs = Store.expand(day, day, { all: true })
       .filter(o => o.start == null || o.start >= minStart)
       .sort((a, b) => (a.start ?? -1) - (b.start ?? -1));

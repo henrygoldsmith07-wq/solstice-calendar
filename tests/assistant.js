@@ -33,6 +33,22 @@ const CTX = { today: U.today() };
 const TODAY = CTX.today;
 const D = n => U.addDays(CTX.today, n);
 
+/* ---------------- deterministic day resolution ---------------- */
+{
+  const base = '2026-09-22'; // Tuesday
+  eq(Assistant.dayToYmd('today', base), '2026-09-22', 'day resolver: today');
+  eq(Assistant.dayToYmd('tomorrow', base), '2026-09-23', 'day resolver: tomorrow');
+  eq(Assistant.dayToYmd('weekend', base), '2026-09-26', 'day resolver: weekend -> Saturday');
+  eq(Assistant.dayToYmd('wednesday', base), '2026-09-23', 'day resolver: next Wednesday');
+  eq(Assistant.dayToYmd('friday', base), '2026-09-25', 'day resolver: next Friday');
+  eq(Assistant.dayToYmd('monday', base), '2026-09-28', 'day resolver: wraps to next Monday');
+  eq(Assistant.dayToYmd('tuesday', base), '2026-09-29', 'day resolver: same weekday means next week');
+  eq(Assistant.dayToYmd('next tuesday', base), '2026-09-29', 'day resolver: explicit next same weekday');
+  eq(Assistant.dayToYmd(' Next Friday ', base), '2026-09-25', 'day resolver: trims and ignores case');
+  eq(Assistant.dayToYmd('2026-10-03', base), '2026-10-03', 'day resolver: explicit ISO date');
+  eq(Assistant.dayToYmd('someday', base), null, 'day resolver: unknown word rejected');
+}
+
 /* seed: fixed maths event (overruns scenario), recurring French, gym task */
 const calId = Store.cals()[0].id;
 Store.events().push(Store.normalize({
@@ -138,6 +154,33 @@ Store.scheduleTasks([gym.id], { scope: 'week' });
     'What am I doing tomorrow afternoon?');
   eq(r.changes.length, 0, 'query: read-only, zero changes');
   ok(r.notes.length >= 1, 'query: answer lines present');
+}
+
+/* weekday command resolves against the calendar, not a fixed day offset */
+{
+  const friday = Assistant.dayToYmd('friday', TODAY);
+  Store.events().push(Store.normalize({
+    id: 'ev-friday-morning', uid: 'ev-friday-morning', calId, title: 'Friday morning fixture',
+    date: friday, start: 9 * 60, end: 10 * 60, recur: null, exdates: [], overrides: {}
+  }));
+  Store.events().push(Store.normalize({
+    id: 'ev-friday-afternoon', uid: 'ev-friday-afternoon', calId, title: 'Friday afternoon fixture',
+    date: friday, start: 16 * 60, end: 17 * 60, recur: null, exdates: [], overrides: {}
+  }));
+
+  const wholeDay = await ask({ operation: 'query', day: 'friday' },
+    'What am I doing Friday?');
+  ok(wholeDay.notes.some(n2 => /Friday morning fixture/.test(n2)),
+    'query: no time filter includes morning events');
+  ok(wholeDay.notes.some(n2 => /Friday afternoon fixture/.test(n2)),
+    'query: no time filter includes afternoon events');
+
+  const afterThree = await ask({ operation: 'query', day: 'friday', timeAfterMinutes: 15 * 60 },
+    'What am I doing Friday after 3pm?');
+  ok(!afterThree.notes.some(n2 => /Friday morning fixture/.test(n2)),
+    'query: explicit time filter excludes earlier events');
+  ok(afterThree.notes.some(n2 => /Friday afternoon fixture/.test(n2)),
+    'query: explicit time filter keeps later events');
 }
 
 /* ---------------- sanitization ---------------- */
