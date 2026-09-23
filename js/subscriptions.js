@@ -21,6 +21,7 @@ const Subs = (() => {
     new Error('Connector not implemented yet'));
 
   let _fetch = (typeof fetch === 'function') ? fetch.bind(globalThis) : null; // injectable (tests)
+  const inFlight = new Map(); // subscription id → current refresh promise
 
   const PROVIDERS = {
     'ics-url': {
@@ -45,25 +46,37 @@ const Subs = (() => {
 
 
   /* Sync one subscription through its provider. Never throws for
-     network/parse failures — returns a status record instead. */
+     network/parse failures — returns a status record instead. Concurrent
+     refresh requests for the same subscription share one operation so a
+     slower stale response cannot overwrite a newer refresh. */
   async function syncOne(sub, deps) {
-    deps = deps || { replaceSubscriptionEvents: Store.replaceSubscriptionEvents,
-                     setSubStatus: Store.setSubStatus };
-    const prov = PROVIDERS[sub.provider || 'ics-url'] || PROVIDERS['ics-url'];
-    try {
-      const r = await prov.fetchEvents(sub);
-      if (r.status === 304) {
-        deps.setSubStatus(sub.id, { lastStatus: 'unchanged' });
-        return { ok: true, unchanged: true, count: 0 };
+    const key = sub && sub.id;
+    if (key && inFlight.has(key)) return inFlight.get(key);
+
+    const work = (async () => {
+      deps = deps || { replaceSubscriptionEvents: Store.replaceSubscriptionEvents,
+                       setSubStatus: Store.setSubStatus };
+      const prov = PROVIDERS[sub.provider || 'ics-url'] || PROVIDERS['ics-url'];
+      try {
+        const r = await prov.fetchEvents(sub);
+        if (r.status === 304) {
+          deps.setSubStatus(sub.id, { lastStatus: 'unchanged' });
+          return { ok: true, unchanged: true, count: 0 };
+        }
+        const count = deps.replaceSubscriptionEvents(sub.id, r.events, {
+          lastStatus: 'ok', etag: r.etag || null
+        });
+        return { ok: true, count };
+      } catch (e) {
+        deps.setSubStatus(sub.id, { lastStatus: 'error: ' + (e.message || e) });
+        return { ok: false, error: String(e.message || e) };
       }
-      const count = deps.replaceSubscriptionEvents(sub.id, r.events, {
-        lastStatus: 'ok', etag: r.etag || null
-      });
-      return { ok: true, count };
-    } catch (e) {
-      deps.setSubStatus(sub.id, { lastStatus: 'error: ' + (e.message || e) });
-      return { ok: false, error: String(e.message || e) };
-    }
+    })();
+
+    if (!key) return work;
+    inFlight.set(key, work);
+    try { return await work; }
+    finally { if (inFlight.get(key) === work) inFlight.delete(key); }
   }
 
   /* subscriptions whose interval has elapsed (or never fetched) */
