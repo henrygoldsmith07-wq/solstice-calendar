@@ -14,6 +14,7 @@ const Monitor = (() => {
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const finiteOr = (v, fallback) => Number.isFinite(Number(v)) ? Number(v) : fallback;
   const numberOr = (v, fallback) => Number.isNaN(Number(v)) ? fallback : Number(v);
+  const stringList = v => Array.isArray(v) ? v.filter(x => typeof x === 'string') : [];
 
   /* Deadline risks via the shared engine (single source of truth). */
   function deadlineRisks(model) {
@@ -42,7 +43,8 @@ const Monitor = (() => {
     return (model.overbook || [])
       .map(o => ({ ...o, loadMin: numberOr(o.loadMin, 0), capMin: numberOr(o.capMin, 0) }))
       .filter(o => o.loadMin > o.capMin + 5)
-      .map(o => ({ kind: 'overbooked', date: o.date, deadline: o.date, taskIds: o.taskIds || [], titles: o.titles || [],
+      .map(o => ({ kind: 'overbooked', date: o.date, deadline: o.date,
+        taskIds: stringList(o.taskIds), titles: stringList(o.titles),
         needMin: Math.round(o.loadMin), reliableMin: Math.round(o.capMin),
         deficitMin: Math.round(o.loadMin - o.capMin), severity: 'high' }));
   }
@@ -62,7 +64,8 @@ const Monitor = (() => {
       Only 105 reliable minutes remain before their deadlines." */
   function headline(risk) {
     if (!risk) return '';
-    const who = risk.titles && risk.titles.length ? risk.titles.slice(0, 3).join(' + ') : 'the remaining work';
+    const titles = stringList(risk.titles);
+    const who = titles.length ? titles.slice(0, 3).join(' + ') : 'the remaining work';
     return `${dayLabel(risk.deadline)} is becoming infeasible.\n\n` +
       `${who} need ~${risk.needMin} min.\n` +
       `Only ${risk.reliableMin} reliable minutes remain before their deadlines.`;
