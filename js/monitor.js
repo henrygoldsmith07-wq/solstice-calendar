@@ -40,7 +40,11 @@ const Monitor = (() => {
   /* Physically over-booked days (fixed + protected + placed exceed the cap). */
   function overbookRisks(model) {
     return (model.overbook || [])
-      .map(o => ({ ...o, loadMin: numberOr(o.loadMin, 0), capMin: numberOr(o.capMin, 0) }))
+      // A non-finite load cannot represent real scheduled minutes. Treat it as
+      // corrupt input instead of letting Infinity poison deficit sorting/UI.
+      // Infinity remains valid for capMin to represent an intentionally
+      // unbounded cap.
+      .map(o => ({ ...o, loadMin: finiteOr(o.loadMin, 0), capMin: numberOr(o.capMin, 0) }))
       .filter(o => o.loadMin > o.capMin + 5)
       .map(o => ({ kind: 'overbooked', date: o.date, deadline: o.date, taskIds: o.taskIds || [], titles: o.titles || [],
         needMin: Math.round(o.loadMin), reliableMin: Math.round(o.capMin),
