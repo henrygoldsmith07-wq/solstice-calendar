@@ -60,6 +60,7 @@ const Store = (() => {
   const redoStack = [];
   const listeners = [];
   const persistenceListeners = [];
+  const eventMutationListeners = [];
 
   /* ---- first-class persistence state (durability contract) ----
      saved    : every change is durably committed; baseline is current
@@ -79,7 +80,33 @@ const Store = (() => {
 
   function onChange(fn) { listeners.push(fn); }
   function onPersistenceChange(fn) { persistenceListeners.push(fn); }
+  function onEventMutations(fn) {
+    eventMutationListeners.push(fn);
+    return () => {
+      const i = eventMutationListeners.indexOf(fn);
+      if (i >= 0) eventMutationListeners.splice(i, 1);
+    };
+  }
   function notify() { for (const fn of listeners) { try { fn(); } catch (e) { console.error(e); } } }
+  function eventMutations(beforeJson, afterJson) {
+    if (beforeJson === afterJson) return [];
+    const before = new Map(JSON.parse(beforeJson).map(e => [e.id, e]));
+    const after = new Map(JSON.parse(afterJson).map(e => [e.id, e]));
+    const out = [];
+    for (const [id, ev] of after) {
+      const prev = before.get(id);
+      if (!prev || JSON.stringify(prev) !== JSON.stringify(ev)) out.push({ id, kind: 'update' });
+    }
+    for (const id of before.keys()) if (!after.has(id)) out.push({ id, kind: 'delete' });
+    return out;
+  }
+  function emitEventMutations(beforeJson, afterJson) {
+    const mutations = eventMutations(beforeJson, afterJson);
+    if (!mutations.length) return;
+    for (const fn of eventMutationListeners) {
+      try { fn(mutations); } catch (e) { console.error(e); }
+    }
+  }
   function notifyPersistence() {
     for (const fn of persistenceListeners) { try { fn(persistenceStatus()); } catch (e) { console.error(e); } }
   }
@@ -704,18 +731,21 @@ const Store = (() => {
     if (txDepth > 0) return fn();
     txDepth++;
     const undoState = snap();
+    const eventBefore = JSON.stringify(db.events);
     let result;
     try {
       result = fn();
     } finally {
       txDepth--;
       const redoState = snap();
+      const eventAfter = JSON.stringify(db.events);
       if (undoState !== redoState) {
         undoStack.push({ label, undoState, redoState });
         if (undoStack.length > 80) undoStack.shift();
         redoStack.length = 0;
       }
       save(label);
+      emitEventMutations(eventBefore, eventAfter);
       notify();
     }
     return result;
@@ -723,6 +753,7 @@ const Store = (() => {
   function undo() {
     const entry = undoStack.pop();
     if (!entry) return null;
+    const eventBefore = JSON.stringify(db.events);
     const restore = JSON.parse(entry.undoState);
     db.events = restore.events;
     db.tasks = restore.tasks || [];
@@ -732,12 +763,14 @@ const Store = (() => {
     db.subs = restore.subs || [];
     redoStack.push(entry);
     save();
+    emitEventMutations(eventBefore, JSON.stringify(db.events));
     notify();
     return entry.label;
   }
   function redo() {
     const entry = redoStack.pop();
     if (!entry) return null;
+    const eventBefore = JSON.stringify(db.events);
     const restore = JSON.parse(entry.redoState);
     db.events = restore.events;
     db.tasks = restore.tasks || [];
@@ -747,6 +780,7 @@ const Store = (() => {
     db.subs = restore.subs || [];
     undoStack.push(entry);
     save();
+    emitEventMutations(eventBefore, JSON.stringify(db.events));
     notify();
     return entry.label;
   }
@@ -2856,7 +2890,7 @@ const Store = (() => {
   return {
     COLORS, HOLIDAY_CAL,
     events, cals, settings, setSetting, findEvent, calById, allCals, visibleCalIds, getData,
-    onChange,
+    onChange, onEventMutations,
     persistenceStatus, retryPersistence, onPersistenceChange, rebase, onSessionEvent, hasActiveSession: hasActiveLocalRun,
     latestPlanProvenance: () => { const keys = Object.keys(db.syncState || {}).filter(k => k.startsWith('planprov:')).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })); return keys.length ? db.syncState[keys[keys.length - 1]] : null; },
     getSyncRow, allSyncRows, setSyncRow, delSyncRow, integrityReport,

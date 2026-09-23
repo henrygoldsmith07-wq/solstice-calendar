@@ -150,6 +150,48 @@ const onlineTransport = () => fakeTransport(A);
     Store.removeEvent = original.removeEvent;
   }
 
+  /* ---------- transaction-level event feed reaches sync exactly once ---------- */
+  {
+    const seen = [];
+    const off = Store.onEventMutations(ms => {
+      if (!Sync.shouldQueueLocalMutation()) return;
+      seen.push(...ms);
+    });
+    const date = U.addDays(U.today(), 8);
+    const ev = Store.addEvent({
+      title: 'Mutation feed recurring', date, start: 600, end: 660,
+      recur: { freq: 'W', interval: 1, byday: [U.BYDAY[U.dowOf(date)]] },
+      exdates: [], overrides: {}
+    });
+    eq(seen.filter(x => x.id === ev.id), [{ id: ev.id, kind: 'update' }],
+      'event feed: create emits one update/create-intent mutation');
+
+    seen.length = 0;
+    Store.addOverride(ev.id, date, { start: 720, end: 780 });
+    eq(seen, [{ id: ev.id, kind: 'update' }],
+      'event feed: recurring override emits one syncable update');
+
+    seen.length = 0;
+    Store.applyChanges([{ kind: 'event_exdate', eventId: ev.id, date: U.addDays(date, 7) }]);
+    eq(seen, [{ id: ev.id, kind: 'update' }],
+      'event feed: proposal-applied occurrence deletion emits one update');
+
+    seen.length = 0;
+    Store.removeEvent(ev.id);
+    eq(seen, [{ id: ev.id, kind: 'delete' }],
+      'event feed: delete emits one delete mutation after transaction');
+
+    seen.length = 0;
+    Store.undo();
+    eq(seen, [{ id: ev.id, kind: 'update' }],
+      'event feed: undoing a delete emits a restorative update');
+    seen.length = 0;
+    Store.redo();
+    eq(seen, [{ id: ev.id, kind: 'delete' }],
+      'event feed: redoing the delete emits a delete again');
+    off();
+  }
+
   /* ---------- . external remote edit adopted when local unchanged ---------- */
   {
     const ev = Store.events().find(e => e.title === 'Remote standup');
