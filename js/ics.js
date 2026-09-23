@@ -256,8 +256,9 @@ const ICS = (() => {
     }
 
     const events = [];
-    const byUid = new Map(); // uid → master model (for override attach)
+    const byUid = new Map();
     const pendingOverrides = [];
+    const pendingCancellations = [];
     const attachOverride = (parent, model, ridSlot) => {
       const patch = { date: model.date, start: model.start, end: model.end, title: model.title,
                       location: model.location, notes: model.notes, reminder: model.reminder };
@@ -267,7 +268,12 @@ const ICS = (() => {
     let skipped = 0;
 
     for (const r of raw) {
-      if (r.STATUS === 'CANCELLED') { skipped++; continue; }
+      const uid = r.UID || U.uid();
+      if (r.STATUS === 'CANCELLED') {
+        if (r.rid && r.UID) pendingCancellations.push({ uid, rid: r.rid });
+        else skipped++;
+        continue;
+      }
       const startParams = r.dtstartParams || {};
       const evTz = TZ.isValidZone(startParams.TZID) ? startParams.TZID : null;
       const baseZone = evTz || TZ.localZone;
@@ -292,7 +298,6 @@ const ICS = (() => {
         if (dm != null) reminder = Math.min(7 * 24 * 60, Math.max(0, -dm));
       }
 
-      const uid = r.UID || U.uid();
       const model = {
         uid, id: U.uid(),
         title: unesc(r.SUMMARY || '(imported event)'),
@@ -325,28 +330,29 @@ const ICS = (() => {
       if (r.rid) {
         const ridSlot = slotOf(r.rid);
         const parent = byUid.get(uid);
-        if (parent) {
-          attachOverride(parent, model, ridSlot);
-        } else {
-          // RFC 5545 does not require exceptions to appear after the master.
-          // Hold them until all VEVENTs have been read, then attach by UID.
-          pendingOverrides.push({ uid, ridSlot, model });
-        }
-          continue;
-        }
+        if (parent) attachOverride(parent, model, ridSlot);
+        else pendingOverrides.push({ uid, ridSlot, model });
+        continue;
+      }
       byUid.set(uid, model);
       events.push(model);
     }
 
     for (const pending of pendingOverrides) {
       const parent = byUid.get(pending.uid);
-      if (parent) {
-        attachOverride(parent, pending.model, pending.ridSlot);
-      } else {
-        // A detached exception with no master is still useful as a standalone
-        // event rather than being discarded.
-        events.push(pending.model);
-      }
+      if (parent) attachOverride(parent, pending.model, pending.ridSlot);
+      else events.push(pending.model);
+    }
+
+    for (const pending of pendingCancellations) {
+      const parent = byUid.get(pending.uid);
+      if (!parent) { skipped++; continue; }
+      const zone = TZ.isValidZone(pending.rid.params.TZID)
+        ? pending.rid.params.TZID
+        : (TZ.isValidZone(parent.tz) ? parent.tz : TZ.localZone);
+      const resolved = resolveDt(pending.rid.dt, zone);
+      if (!resolved || !resolved.ymd) { skipped++; continue; }
+      if (!parent.exdates.includes(resolved.ymd)) parent.exdates.push(resolved.ymd);
     }
     return { events, skipped };
   }
