@@ -253,6 +253,10 @@ const Intent = (() => {
       notes.push('No event found matching "' + targetTitle + '"' + (targetDate ? ' on ' + U.fmtDayShort(targetDate) : ''));
       return { changes, notes };
     }
+    if (matches.length > 1) {
+      notes.push('Found ' + matches.length + ' events matching "' + targetTitle + '". Add a date or a more specific title before changing one.');
+      return { changes, notes };
+    }
 
     for (const ev of matches) {
       if (Store.isReadOnlyEvent(ev.id)) {
@@ -301,6 +305,10 @@ const Intent = (() => {
 
     if (!matches.length) {
       notes.push('No event found matching "' + (kw.title || 'that') + '"');
+      return { changes, notes };
+    }
+    if (matches.length > 1) {
+      notes.push('Found ' + matches.length + ' events matching "' + (kw.title || 'that') + '". Add a date or a more specific title before deleting one.');
       return { changes, notes };
     }
 
