@@ -37,6 +37,20 @@ eq(D.exclusiveEndToInclusive(D.inclusiveEndToExclusive('2026-09-12')), '2026-09-
   eq([mid.date, mid.minutes], ['2026-09-13', 45], 'cross-midnight event: next-day 00:45 → 00:45 on the 13th');
 }
 
+/* ---------- malformed provider timestamps are rejected safely ---------- */
+{
+  for (const bad of [
+    '2026-13-01T10:00:00Z', '2026-02-30T10:00:00Z', '2026-00-10T10:00:00Z',
+    '2026-09-12T24:00:00Z', '2026-09-12T12:60:00Z', '2026-09-12T12:30:60Z',
+    '2026-09-12T12:30:00+24:00', '2026-09-12T12:30:00+01:60',
+    '2026/09/12T12:30:00Z', '2026-09-12 12:30:00Z'
+  ]) {
+    eq(D.parseRfc3339(bad), null, `reject malformed provider timestamp: ${bad}`);
+    eq(D.fromRfc3339(bad, 'Europe/London'), null, `malformed timestamp cannot reach timezone conversion: ${bad}`);
+  }
+  eq(D.parseRfc3339('2024-02-29T23:59:59Z').date, '2024-02-29', 'valid leap-day timestamp remains accepted');
+}
+
 /* ---------- timed: Solstice wall → RFC3339 (DST-correct offset) ---------- */
 {
   eq(D.toRfc3339('2026-07-12', 930, 'Europe/London'), '2026-07-12T15:30:00+01:00', 'summer offset +01:00');
@@ -48,7 +62,6 @@ eq(D.exclusiveEndToInclusive(D.inclusiveEndToExclusive('2026-09-12')), '2026-09-
 
 /* ---------- no hour drift across repeated sync (§6 invariant) ---------- */
 {
-  // export → import → export must be byte-stable in every zone/season
   for (const [tz, date] of [['Europe/London', '2026-07-12'], ['Europe/London', '2026-01-12'],
     ['America/New_York', '2026-03-07'], ['America/New_York', '2026-03-09'],
     ['UTC', '2026-09-12'], ['Australia/Lord_Howe', '2026-04-05']]) {
@@ -61,18 +74,13 @@ eq(D.exclusiveEndToInclusive(D.inclusiveEndToExclusive('2026-09-12')), '2026-09-
 
 /* ---------- DST transition weekend (US spring forward 2026-03-08) ---------- */
 {
-  // 02:30 does not exist on 2026-03-08 in New York; wallToUtc must pick a sane instant
   const instant = D.wallToInstant('2026-03-08', 150, 'America/New_York');
   ok(Number.isFinite(instant), 'nonexistent wall time resolves to a finite instant');
   const back = D.fromRfc3339(D.toRfc3339('2026-03-08', 150, 'America/New_York'), 'America/New_York');
-  // 02:30 does not exist that day. The frozen TZ core normalizes gap times
-  // deterministically; the invariant that matters is: same date, within the
-  // transition hour, and STABLE under a second round trip.
   eq(back.date, '2026-03-08', 'gap time stays on the transition date');
   ok(back.minutes >= 90 && back.minutes <= 210, 'gap time normalizes within the transition hour');
   eq(D.fromRfc3339(D.toRfc3339(back.date, back.minutes, 'America/New_York'), 'America/New_York').minutes, back.minutes,
     'normalized gap time is stable under repeated sync');
-  // a 3:00 AM event on the transition day is +1h offset
   eq(D.toRfc3339('2026-03-08', 180, 'America/New_York').slice(-6), '-04:00', 'post-transition offset is -04:00');
   eq(D.toRfc3339('2026-03-08', 60, 'America/New_York').slice(-6), '-05:00', 'pre-transition offset is -05:00');
 }
