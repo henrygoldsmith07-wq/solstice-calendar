@@ -41,6 +41,28 @@ const tomorrow = '2026-09-23';
   ok(result.ok, 'invalid task debt cannot create a NaN feasibility result');
 }
 
+// A partially corrupted persisted task collection can contain null/primitives.
+// Those rows must be ignored without hiding valid sibling task risks.
+{
+  let result;
+  let threw = false;
+  try {
+    result = Monitor.analyze({
+      today,
+      days: [today],
+      usableByDay: { [today]: 30 },
+      reliabilityByDay: {},
+      tasks: [null, 'corrupt-row', 42,
+        { id: 'valid', title: 'Valid task', deadline: today, owedMin: 90 }]
+    });
+  } catch (e) {
+    threw = true;
+  }
+  ok(!threw, 'malformed task rows cannot crash monitor analysis');
+  ok(result && result.top && result.top.deficitMin === 60,
+    'valid sibling task still produces its feasibility deficit');
+}
+
 // Infinity is a legitimate representation of an unbounded cap and must not be
 // converted to zero by the hardening path.
 {
