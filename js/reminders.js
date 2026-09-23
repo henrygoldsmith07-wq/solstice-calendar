@@ -18,51 +18,56 @@
  * ------------------------------------------------------------------ */
 const Reminders = (() => {
 
-  const GRACE_MS = 60 * 60 * 1000;   // report "missed" up to 1h after start
-  const MAX_TICK_MS = 60000;         // re-evaluate at least every minute
+  const GRACE_MS = 60 * 60 * 1000;
+  const MAX_TICK_MS = 60000;
   const MIN_TICK_MS = 250;
 
-  /* Pure classifier.
-     occs : Store.expand(...) results (needs date/start/reminder/key/title)
-     now  : Date
-     fired: Set<string> of already-fired keys
-     → { due:[{occ,key}], missed:[{occ,key}], nextAt:Date|null } */
   function computeDue(occs, now, fired) {
     const due = [], missed = [], stale = [];
     const seen = new Set(fired);
     let nextAt = null;
     for (const o of occs) {
-      if (o.reminder == null || o.start == null) continue;
+      if (!o || o.reminder == null || o.start == null) continue;
+      // Persisted/imported data can predate current validation. Never let a
+      // malformed reminder poison date arithmetic or get marked as fired.
+      const reminder = Number(o.reminder);
+      const start = Number(o.start);
+      if (!Number.isFinite(reminder) || reminder < 0 ||
+          !Number.isFinite(start) || start < 0 || start >= 24 * 60) continue;
+
       let startMs;
       const zone = o.ev && o.ev.tz;
-      if (globalThis.TZ && TZ.isValidZone(zone)) {
-        startMs = TZ.wallToUtc(o.date, o.start, zone);
-      } else {
-        const local = new Date(o.date + 'T00:00:00');
-        local.setMinutes(local.getMinutes() + o.start);
-        startMs = local.getTime();
+      try {
+        if (globalThis.TZ && TZ.isValidZone(zone)) {
+          startMs = TZ.wallToUtc(o.date, start, zone);
+        } else {
+          const local = new Date(String(o.date || '') + 'T00:00:00');
+          if (!Number.isFinite(local.getTime())) continue;
+          local.setMinutes(local.getMinutes() + start);
+          startMs = local.getTime();
+        }
+      } catch (e) {
+        continue;
       }
+      if (!Number.isFinite(startMs)) continue;
       const startDT = new Date(startMs);
-      const fireAt = new Date(startMs - o.reminder * 60000);
-      const key = `${o.key}|${o.reminder}`;
+      const fireAt = new Date(startMs - reminder * 60000);
+      if (!Number.isFinite(fireAt.getTime())) continue;
+      const key = `${o.key}|${reminder}`;
       if (seen.has(key)) continue;
       seen.add(key);
       if (now < fireAt) {
         if (!nextAt || fireAt < nextAt) nextAt = fireAt;
         continue;
       }
-      if (now < startDT) { due.push({ occ: o, key }); continue; }       // late but still useful
+      if (now < startDT) { due.push({ occ: o, key }); continue; }
       if (now.getTime() - startDT.getTime() <= GRACE_MS) {
-        missed.push({ occ: o, key }); continue;                          // fired while closed
+        missed.push({ occ: o, key }); continue;
       }
-      // far in the past → too stale to be useful; reported so the
-      // caller can persist them as fired and they never resurface
       stale.push(key);
     }
     return { due, missed, stale, nextAt };
   }
-
-  /* ---------------- notification channels ---------------- */
 
   function tauriAvailable() {
     return typeof window !== 'undefined' &&
@@ -85,8 +90,6 @@ const Reminders = (() => {
     }
     return null;
   }
-
-  /* ---------------- runtime loop ---------------- */
 
   let timer = null;
   let stopped = false;
@@ -121,7 +124,6 @@ const Reminders = (() => {
 
   function stop() { stopped = true; clearTimeout(timer); }
 
-  /* Fire everything due + report what was missed while closed. */
   function runOnce(occs) {
     const firedSet = (_deps || _deps || { fired: () => new Set() }).fired();
     const { due, missed, stale } = computeDue(occs, new Date(), firedSet);
