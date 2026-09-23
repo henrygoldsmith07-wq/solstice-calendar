@@ -20,6 +20,12 @@ const MIME = {
 };
 
 http.createServer((req, res) => {
+  // This is a static origin. Reject state-changing methods instead of
+  // accidentally treating their bodies as irrelevant GET requests.
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { Allow: 'GET, HEAD', 'Cache-Control': 'no-store' });
+    return res.end();
+  }
   let p;
   try {
     p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
@@ -45,7 +51,12 @@ http.createServer((req, res) => {
     if (p === '/sw.js' && m) {
       data = String(data).replace(/const CACHE = 'solstice-v\d+';/, `const CACHE = 'solstice-v${m[1]}';`);
     }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+    res.writeHead(200, {
+      'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
+      'Cache-Control': 'no-store',
+      'Content-Length': Buffer.byteLength(data)
+    });
+    if (req.method === 'HEAD') return res.end();
     res.end(data);
   });
 }).listen(PORT, () => {
