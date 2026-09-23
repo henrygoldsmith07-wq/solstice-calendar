@@ -40,6 +40,12 @@ const base = [occ(TODAY, 540, 15)];
   eq(due.length, 0, 'fired set suppresses duplicates');
 }
 {
+  const duplicate = { ...base[0] };
+  const r = Reminders.computeDue([base[0], duplicate], new Date(TODAY + 'T08:59:00'), new Set());
+  eq(r.due.map(d => d.key), [`${base[0].key}|15`],
+    'duplicate occurrence rows produce only one due reminder per tick');
+}
+{
   // missed: fire moment passed AND start passed within grace
   const now = new Date(TODAY + 'T09:40:00'); // 40 min past start
   const { due, missed } = Reminders.computeDue(base, now, new Set());
