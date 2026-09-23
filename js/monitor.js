@@ -17,7 +17,7 @@ const Monitor = (() => {
 
   /* Deadline risks via the shared engine (single source of truth). */
   function deadlineRisks(model) {
-    const days = model.days || [];
+    const days = Array.isArray(model.days) ? model.days : [];
     const capacityByDay = {};
     for (const d of days) {
       const rawRel = model.reliabilityByDay && model.reliabilityByDay[d];
@@ -25,7 +25,8 @@ const Monitor = (() => {
       const usable = Math.max(0, finiteOr(model.usableByDay && model.usableByDay[d], 0));
       capacityByDay[d] = usable * rel;
     }
-    const tasks = (model.tasks || []).map(t => ({
+    const taskRows = Array.isArray(model.tasks) ? model.tasks : [];
+    const tasks = taskRows.map(t => ({
       id: t.id, title: t.title, deadline: t.deadline,
       earliestStart: t.earliestStart || t.gate || model.today,
       expectedMin: Math.max(0, finiteOr(t.owedMin, 0)), satisfiedMin: 0
@@ -39,7 +40,8 @@ const Monitor = (() => {
 
   /* Physically over-booked days (fixed + protected + placed exceed the cap). */
   function overbookRisks(model) {
-    return (model.overbook || [])
+    const rows = Array.isArray(model.overbook) ? model.overbook : [];
+    return rows
       .map(o => ({ ...o, loadMin: numberOr(o.loadMin, 0), capMin: numberOr(o.capMin, 0) }))
       .filter(o => o.loadMin > o.capMin + 5)
       .map(o => ({ kind: 'overbooked', date: o.date, deadline: o.date, taskIds: o.taskIds || [], titles: o.titles || [],
