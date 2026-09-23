@@ -19,7 +19,6 @@ function occ(date, startMin, reminderMin, keySuffix = '') {
     start: startMin, reminder: reminderMin, enddate: date };
 }
 
-/* 09:00 event, 15 min reminder → fires 08:45 */
 const base = [occ(TODAY, 540, 15)];
 
 {
@@ -30,7 +29,7 @@ const base = [occ(TODAY, 540, 15)];
     'nextAt is exact fire instant');
 }
 {
-  const now = new Date(TODAY + 'T08:59:00'); // after fire, before start
+  const now = new Date(TODAY + 'T08:59:00');
   const { due } = Reminders.computeDue(base, now, new Set());
   eq(due.map(d => d.key), [`${base[0].key}|15`], 'late-but-before-start → due now');
 }
@@ -40,35 +39,50 @@ const base = [occ(TODAY, 540, 15)];
   eq(due.length, 0, 'fired set suppresses duplicates');
 }
 {
-  // missed: fire moment passed AND start passed within grace
-  const now = new Date(TODAY + 'T09:40:00'); // 40 min past start
+  const now = new Date(TODAY + 'T09:40:00');
   const { due, missed } = Reminders.computeDue(base, now, new Set());
   eq(due.length, 0, 'after start → not in due');
   eq(missed.map(m => m.key), [`${base[0].key}|15`], 'within grace → reported missed');
 }
 {
-  // stale: hours past start → neither due nor missed
   const now = new Date(TODAY + 'T20:00:00');
   const r = Reminders.computeDue(base, now, new Set());
   eq([r.due.length, r.missed.length], [0, 0], 'stale ignored');
   eq(r.stale.length, 1, 'stale key returned for persistence');
 }
 {
-  // all-day / no-reminder occurrences are skipped
   const occs = [{ key: 'x1', title: 'allday', date: TODAY, start: null, reminder: 10 },
                 { key: 'x2', title: 'none', date: TODAY, start: 600, reminder: null }];
   const r = Reminders.computeDue(occs, new Date(TODAY + 'T08:00'), new Set());
   eq([r.due.length, r.missed.length], [0, 0], 'all-day & reminder-less skipped');
 }
 {
-  // earliest future fire wins
   const occs = [occ(TODAY, 18 * 60, 60), occ(TODAY, 12 * 60, 30)];
   const r = Reminders.computeDue(occs, new Date(TODAY + 'T10:00:00'), new Set());
-  const want = new Date(TODAY + 'T11:30:00').getTime(); // 12:00 minus 30m
+  const want = new Date(TODAY + 'T11:30:00').getTime();
   ok(r.nextAt && r.nextAt.getTime() === want, 'nextAt picks earliest pending reminder');
 }
+{
+  // Legacy/imported corruption must not produce Invalid Date arithmetic or
+  // stale markers that permanently suppress a repaired reminder later.
+  const bad = [
+    occ(TODAY, 540, 'not-a-number', 'bad-reminder'),
+    occ(TODAY, 540, -15, 'negative-reminder'),
+    occ(TODAY, 'bad-start', 15, 'bad-start'),
+    occ('not-a-date', 540, 15, 'bad-date')
+  ];
+  const r = Reminders.computeDue(bad, new Date(TODAY + 'T20:00:00'), new Set());
+  eq([r.due.length, r.missed.length, r.stale.length], [0, 0, 0],
+    'invalid persisted reminder data is ignored without being marked fired');
+  eq(r.nextAt, null, 'invalid persisted reminder data cannot poison next wake-up');
+}
+{
+  // Numeric strings from old/imported records remain compatible.
+  const legacy = [occ(TODAY, '540', '15', 'legacy')];
+  const r = Reminders.computeDue(legacy, new Date(TODAY + 'T08:59:00'), new Set());
+  eq(r.due.length, 1, 'finite numeric-string reminder data remains supported');
+}
 
-/* adapter availability without a Tauri shell */
 ok(Reminders._tauriAvailable() === false, 'no Tauri → web notification channel');
 
 console.log(`\n${pass} passed, ${fail} failed`);
