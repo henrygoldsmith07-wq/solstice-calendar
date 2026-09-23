@@ -84,5 +84,39 @@ for (const f of workflows) {
   ok(!/(client_secret|clientSecret)s*[:=]/.test(out), '§14: no client-secret fields in generated output (public ids only)');
 }
 
+/* ---------- §15 offline shell integrity ---------- */
+{
+  const index = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+  const shellMatch = sw.match(/const SHELL = \[([\s\S]*?)\];/);
+  ok(!!shellMatch, '§15: service worker exposes a static SHELL precache list');
+
+  const shell = new Set(shellMatch
+    ? Array.from(shellMatch[1].matchAll(/['"](\.\/[^'"]*)['"]/g), m => m[1].slice(2))
+    : []);
+
+  const referenced = new Set([
+    ...Array.from(index.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/gi), m => m[1]),
+    ...Array.from(index.matchAll(/<link\b[^>]*\bhref=["']([^"']+)["']/gi), m => m[1])
+  ].filter(ref => !/^(?:https?:|data:|#)/i.test(ref)));
+
+  for (const ref of referenced) {
+    const clean = ref.replace(/^\.\//, '').replace(/^\//, '');
+    ok(shell.has(clean), `§15: offline shell precaches index asset ${clean}`);
+  }
+
+  for (const item of shell) {
+    if (!item) continue; // './' is the app-root navigation entry
+    ok(fs.existsSync(path.join(ROOT, item)), `§15: precached asset exists: ${item}`);
+  }
+
+  ok(/req\.mode\s*===\s*['"]navigate['"]/.test(sw) || /req\.destination\s*===\s*['"]document['"]/.test(sw),
+    '§15: index.html fallback is restricted to document navigation');
+  ok(!/\br\s*\|\|\s*caches\.match\(\s*['"]\.\/index\.html['"]/.test(sw),
+    '§15: missing scripts/styles are never replaced with index.html');
+  ok(/if\s*\(\s*res\.ok\s*\)/.test(sw),
+    '§15: failed network responses are not persisted into the offline cache');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exitCode = fail ? 1 : 0;
