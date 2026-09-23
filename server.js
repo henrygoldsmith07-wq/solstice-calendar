@@ -29,8 +29,12 @@ http.createServer((req, res) => {
     return res.end('bad request');
   }
   if (p === '/') p = '/index.html';
-  const file = path.normalize(path.join(ROOT, p));
-  if (!file.startsWith(ROOT)) { res.writeHead(403); return res.end(); }
+  const file = path.resolve(ROOT, '.' + p);
+  const rel = path.relative(ROOT, file);
+  if (rel.startsWith('..' + path.sep) || rel === '..' || path.isAbsolute(rel)) {
+    res.writeHead(403);
+    return res.end();
+  }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404); return res.end('not found'); }
     /* test hook: a `solstice_sw_variant=<n>` cookie makes sw.js be served
