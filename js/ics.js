@@ -20,13 +20,30 @@ const ICS = (() => {
   const unesc = s => String(s ?? '').replace(/\\n/gi, '\n').replace(/\\,/g, ',')
     .replace(/\\;/g, ';').replace(/\\\\/g, '\\');
 
+  const utf8Length = s => new TextEncoder().encode(s).length;
+  function takeUtf8Prefix(s, maxBytes) {
+    let bytes = 0, end = 0;
+    for (const ch of s) {
+      const size = utf8Length(ch);
+      if (bytes + size > maxBytes) break;
+      bytes += size;
+      end += ch.length;
+    }
+    return [s.slice(0, end), s.slice(end)];
+  }
+
   function fold(line) {
-    if (line.length <= 74) return [line];
+    if (utf8Length(line) <= 75) return [line];
     const out = [];
-    let rest = line;
-    out.push(rest.slice(0, 74));
-    rest = rest.slice(74);
-    while (rest.length) { out.push(' ' + rest.slice(0, 73)); rest = rest.slice(73); }
+    let rest = line, first = true;
+    while (rest.length) {
+      const [chunk, tail] = takeUtf8Prefix(rest, first ? 75 : 74);
+      // A continuation line begins with one SPACE octet, so only 74
+      // content octets remain under RFC 5545's 75-octet line limit.
+      out.push((first ? '' : ' ') + chunk);
+      rest = tail;
+      first = false;
+    }
     return out;
   }
 
@@ -42,7 +59,6 @@ const ICS = (() => {
     return Recur.serialize(ev.recur);
   }
 
-  /* DTSTART line for a timed event, honoring its IANA zone */
   const dtStartLine = (ev, ymd, min) =>
     (TZ.isValidZone(ev.tz)
       ? `DTSTART;TZID=${ev.tz}:` + dtLocal(ymd, min)
@@ -83,9 +99,8 @@ const ICS = (() => {
     if (ev.allDayExport || ev.start == null) {
       const last = ev.enddate || ev.date;
       L.push('DTSTART;VALUE=DATE:' + dCompact(ev.date));
-      L.push('DTEND;VALUE=DATE:' + dCompact(U.addDays(last, 1))); // exclusive
+      L.push('DTEND;VALUE=DATE:' + dCompact(U.addDays(last, 1)));
     } else {
-      // timed: effective end datetime (handles spill & multi-day)
       const dur = ev.end - ev.start;
       const lastDay = ev.enddate || (dur > 0 ? ev.date : U.addDays(ev.date, 1));
       L.push(dtStartLine(ev, ev.date, ev.start));
@@ -106,7 +121,6 @@ const ICS = (() => {
     return [...L, ...ovLines];
   }
 
-  /* VTIMEZONE blocks for every distinct event zone in the store */
   function vtimezoneBlocks() {
     const zones = [...new Set(Store.events()
       .filter(ev => TZ.isValidZone(ev.tz))
@@ -142,13 +156,10 @@ const ICS = (() => {
     UI.toast(`Exported ${Store.events().length} event${Store.events().length === 1 ? '' : 's'} to .ics`);
   }
 
-  /* ---------------- import ---------------- */
-
   function unfold(text) {
     return text.replace(/\r\n/g, '\n').replace(/\n[ \t]/g, '').split('\n').filter(Boolean);
   }
 
-  /* 'DTSTART;VALUE=DATE:20260821' → { name:'DTSTART', params:{VALUE:'DATE'}, value:'20260821' } */
   function parseProp(line) {
     const i = line.indexOf(':');
     if (i < 0) return null;
@@ -165,7 +176,6 @@ const ICS = (() => {
     return { name: name.toUpperCase(), params, value };
   }
 
-  /* '20260821', '20260821T140000', '...Z' → { ymd?, min?, dateOnly?, utc? } */
   function parseDt(value, params) {
     value = value.trim();
     if ((params.VALUE || '').toUpperCase() === 'DATE' || /^\d{8}$/.test(value)) {
@@ -187,15 +197,12 @@ const ICS = (() => {
     return { ymd: `${m[1]}-${m[2]}-${m[3]}`, min: h * 60 + min, dateOnly: false };
   }
 
-  /* resolve parsed dt against an IANA zone: UTC instants become wall
-     time there; explicit wall values pass through untouched */
   function resolveDt(dt, zone) {
     if (!dt) return null;
     if (dt.utc != null) return { ...TZ.utcToWall(dt.utc, zone), dateOnly: false };
     return dt;
   }
 
-  /* ISO 8601 duration → minutes (days count as 1440) */
   function parseDuration(v) {
     const m = v.match(/^([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/);
     if (!m) return null;
@@ -205,7 +212,6 @@ const ICS = (() => {
 
   const parseRRule = v => Recur.parse(v);
 
-  /* → { events: [...solstice models], skipped: n } */
   function parse(text) {
     const lines = unfold(text);
     const raw = [];
@@ -232,7 +238,7 @@ const ICS = (() => {
         }
       } else if (p.name === 'RDATE') {
         for (const v of p.value.split(',')) {
-          const val = v.includes('/') ? v.slice(0, v.indexOf('/')) : v; // PERIOD → start
+          const val = v.includes('/') ? v.slice(0, v.indexOf('/')) : v;
           const dt = parseDt(val, p.params);
           if (dt) cur.rdates.push({ dt, params: p.params });
         }
@@ -261,7 +267,6 @@ const ICS = (() => {
     for (const r of raw) {
       if (r.STATUS === 'CANCELLED') { skipped++; continue; }
       const startParams = r.dtstartParams || {};
-      // event zone: TZID on DTSTART, else floating/UTC → browser-local
       const evTz = TZ.isValidZone(startParams.TZID) ? startParams.TZID : null;
       const baseZone = evTz || TZ.localZone;
       const ds = r.DTSTART ? resolveDt(parseDt(r.DTSTART, startParams), baseZone) : null;
@@ -303,7 +308,6 @@ const ICS = (() => {
       if (evTz) model.tz = evTz;
 
       if (ds.dateOnly) {
-        // DTEND is exclusive → inclusive last day = dtend - 1
         model.enddate = de && de.ymd > ds.ymd ? U.addDays(de.ymd, -1) : null;
       } else {
         model.start = ds.min;
@@ -326,7 +330,10 @@ const ICS = (() => {
           // Hold them until all VEVENTs have been read, then attach by UID.
           pendingOverrides.push({ uid, ridSlot, model });
         }
+<<<<<<< HEAD
         continue;
+=======
+>>>>>>> bbee540 (Fix ICS folding for UTF-8 content)
       }
       byUid.set(uid, model);
       events.push(model);
@@ -345,7 +352,6 @@ const ICS = (() => {
     return { events, skipped };
   }
 
-  /* File → confirm modal → single undoable import */
   function importText(text, sourceName) {
     let res;
     try { res = parse(text); }
