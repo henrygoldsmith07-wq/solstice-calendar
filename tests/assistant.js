@@ -80,6 +80,30 @@ Store.scheduleTasks([gym.id], { scope: 'week' });
   eq(JSON.stringify(Store.findEvent('ev-maths')), JSON.stringify(before), 'move undo restores');
 }
 
+/* overnight move keeps a positive wall-clock duration across midnight */
+{
+  const nightDate = D(1);
+  Store.events().push(Store.normalize({
+    id: 'ev-night', uid: 'ev-night', calId, title: 'Night shift',
+    date: nightDate, start: 23 * 60, end: 60, recur: null, exdates: [], overrides: {}
+  }));
+  const before = JSON.parse(JSON.stringify(Store.findEvent('ev-night')));
+  const r = await ask({ operation: 'move', target: { title: 'night shift', type: 'event' },
+    day: nightDate, timeMinutes: 21 * 60 }, 'Move night shift to 9pm');
+  const c = r.changes.find(c2 => c2.kind === 'event_move' && c2.eventId === 'ev-night');
+  ok(c, 'move overnight: event matched');
+  eq([c.to.start, c.to.end], [21 * 60, 23 * 60],
+    'move overnight: two-hour duration stays positive across midnight');
+  Store.applyChanges(r.changes);
+  const moved = Store.findEvent('ev-night');
+  eq([moved.start, moved.end, moved.enddate],
+    [21 * 60, 23 * 60, null],
+    'move overnight: stored result is a valid same-day two-hour event');
+  Store.undo();
+  eq(JSON.stringify(Store.findEvent('ev-night')), JSON.stringify(before),
+    'move overnight: undo restores original overnight event');
+}
+
 /* ---------------- find_slot (task block add) ---------------- */
 {
   const phys = Store.addTask({ title: 'Physics homework', estimatedDuration: 90,
