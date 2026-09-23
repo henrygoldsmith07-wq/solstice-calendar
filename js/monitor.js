@@ -25,11 +25,13 @@ const Monitor = (() => {
       const usable = Math.max(0, finiteOr(model.usableByDay && model.usableByDay[d], 0));
       capacityByDay[d] = usable * rel;
     }
-    const tasks = (model.tasks || []).map(t => ({
-      id: t.id, title: t.title, deadline: t.deadline,
-      earliestStart: t.earliestStart || t.gate || model.today,
-      expectedMin: Math.max(0, finiteOr(t.owedMin, 0)), satisfiedMin: 0
-    }));
+    const tasks = (model.tasks || [])
+      .filter(t => t && typeof t === 'object' && !Array.isArray(t))
+      .map(t => ({
+        id: t.id, title: t.title, deadline: t.deadline,
+        earliestStart: t.earliestStart || t.gate || model.today,
+        expectedMin: Math.max(0, finiteOr(t.owedMin, 0)), satisfiedMin: 0
+      }));
     const built = Planning.build({
       today: model.today, days, window: { start: 0, end: 1 },
       dailyCap: Infinity, tasks, capacityByDay
