@@ -49,6 +49,9 @@ const Subs = (() => {
   async function syncOne(sub, deps) {
     deps = deps || { replaceSubscriptionEvents: Store.replaceSubscriptionEvents,
                      setSubStatus: Store.setSubStatus };
+    if (!sub || typeof sub !== 'object' || Array.isArray(sub)) {
+      return { ok: false, error: 'Invalid subscription' };
+    }
     const prov = PROVIDERS[sub.provider || 'ics-url'] || PROVIDERS['ics-url'];
     try {
       const r = await prov.fetchEvents(sub);
@@ -69,7 +72,9 @@ const Subs = (() => {
   /* subscriptions whose interval has elapsed (or never fetched) */
   function due(subs, now) {
     now = now || Date.now();
-    return subs.filter(s2 => s2.enabled !== false && s2.refreshMinutes > 0 &&
+    if (!Array.isArray(subs)) return [];
+    return subs.filter(s2 => s2 && typeof s2 === 'object' && !Array.isArray(s2) &&
+      s2.enabled !== false && s2.refreshMinutes > 0 &&
       (!s2.lastFetched || now - s2.lastFetched >= s2.refreshMinutes * 60000));
   }
 
