@@ -46,6 +46,19 @@ const Subs = (() => {
     return globalThis["ICS"].parse(normalized).events;
   }
 
+  function validatedHttpUrl(value) {
+    let url;
+    try { url = new URL(String(value || '')); }
+    catch (e) { throw new Error('Invalid subscription URL'); }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+      throw new Error('Subscription URL must use HTTP or HTTPS');
+    }
+    if (url.username || url.password) {
+      throw new Error('Subscription URL must not contain credentials');
+    }
+    return url.href;
+  }
+
   const PROVIDERS = {
     'ics-url': {
       id: 'ics-url', label: 'ICS URL (read-only)',
@@ -54,7 +67,8 @@ const Subs = (() => {
         const headers = {};
         if (sub.etag) headers['If-None-Match'] = sub.etag;
         if (sub.lastModified) headers['If-Modified-Since'] = sub.lastModified;
-        const res = await fetchWithTimeout(sub.url, { headers });
+        const url = validatedHttpUrl(sub.url);
+        const res = await fetchWithTimeout(url, { headers });
         const etag = res.headers && typeof res.headers.get === 'function'
           ? res.headers.get('ETag') : null;
         const lastModified = res.headers && typeof res.headers.get === 'function'
