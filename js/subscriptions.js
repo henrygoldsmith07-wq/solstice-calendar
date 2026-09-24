@@ -64,6 +64,9 @@ const Subs = (() => {
      refresh requests for the same subscription share one operation so a
      slower stale response cannot overwrite a newer refresh. */
   async function syncOne(sub, deps) {
+    if (!sub || typeof sub !== 'object' || Array.isArray(sub)) {
+      return { ok: false, error: 'Invalid subscription' };
+    }
     const key = sub && sub.id;
     if (key && inFlight.has(key)) return inFlight.get(key);
 
@@ -99,7 +102,9 @@ const Subs = (() => {
      freezing refreshes until the future timestamp is reached. */
   function due(subs, now) {
     now = now || Date.now();
+    if (!Array.isArray(subs)) return [];
     return subs.filter(s2 => {
+      if (!s2 || typeof s2 !== 'object' || Array.isArray(s2)) return false;
       if (s2.enabled === false || !(s2.refreshMinutes > 0)) return false;
       if (!s2.lastFetched) return true;
       const lastFetched = Number(s2.lastFetched);
