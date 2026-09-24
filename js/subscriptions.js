@@ -76,13 +76,23 @@ const Subs = (() => {
     if (!sub || typeof sub !== 'object' || Array.isArray(sub)) {
       return { ok: false, error: 'Invalid subscription' };
     }
+    deps = deps || { replaceSubscriptionEvents: Store.replaceSubscriptionEvents,
+                     setSubStatus: Store.setSubStatus };
+    // Missing provider is the legacy ICS shape. An explicit unknown provider,
+    // however, must not silently fall back to ICS: doing so can fetch the wrong
+    // endpoint and replace a subscription with data interpreted by the wrong
+    // connector after an import, downgrade, or provider typo.
+    const providerId = sub.provider || 'ics-url';
+    const prov = PROVIDERS[providerId];
+    if (!prov) {
+      const message = 'Unknown subscription provider: ' + providerId;
+      deps.setSubStatus(sub.id, { lastStatus: 'error: ' + message });
+      return { ok: false, error: message };
+    }
     const key = sub && sub.id;
     if (key && inFlight.has(key)) return inFlight.get(key);
 
     const work = (async () => {
-      deps = deps || { replaceSubscriptionEvents: Store.replaceSubscriptionEvents,
-                       setSubStatus: Store.setSubStatus };
-      const prov = PROVIDERS[sub.provider || 'ics-url'] || PROVIDERS['ics-url'];
       try {
         const r = await prov.fetchEvents(sub);
         if (r.status === 304) {
