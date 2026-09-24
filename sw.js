@@ -3,6 +3,7 @@
    it on localhost so the offline path stays verifiable (never file://). */
 'use strict';
 const CACHE = 'solstice-v17';
+const NAVIGATION_TIMEOUT_MS = 8000;
 const SHELL = [
   './', './index.html', './css/styles.css', './css/simulator.css', './manifest.webmanifest', './icon.svg',
   './js/util.js', './js/tz.js', './js/recurrence.js', './js/scheduler.js', './js/analytics.js', './js/learning.js', './js/idb.js', './js/store.js', './js/planning.js', './js/ledger.js', './js/recovery.js', './js/monitor.js', './js/nlp.js', './js/ai.js', './js/intent.js', './js/subscriptions.js', './js/ics.js',
@@ -28,6 +29,15 @@ self.addEventListener('activate', e => {
   );
 });
 
+function fetchNetwork(req) {
+  const isDocument = req.mode === 'navigate' || req.destination === 'document';
+  if (!isDocument || typeof AbortController === 'undefined') return fetch(req);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), NAVIGATION_TIMEOUT_MS);
+  return fetch(req, { signal: controller.signal }).finally(() => clearTimeout(timer));
+}
+
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
@@ -35,7 +45,7 @@ self.addEventListener('fetch', e => {
   if (url.origin !== self.location.origin) return;
 
   e.respondWith(
-    fetch(req).then(res => {
+    fetchNetwork(req).then(res => {
       if (res.ok) {
         const copy = res.clone();
         caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {});
