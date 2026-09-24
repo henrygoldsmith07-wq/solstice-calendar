@@ -30,11 +30,11 @@ const Subs = (() => {
         const headers = {};
         if (sub.etag) headers['If-None-Match'] = sub.etag;
         const res = await _fetch(sub.url, { headers });
-        if (res.status === 304) return { status: 304, events: null, etag: sub.etag };
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const text = await res.text();
         const etag = res.headers && typeof res.headers.get === 'function'
           ? res.headers.get('ETag') : null;
+        if (res.status === 304) return { status: 304, events: null, etag: etag || sub.etag };
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const text = await res.text();
         return { status: res.status, events: globalThis["ICS"].parse(text).events, etag };
       }
     },
@@ -53,7 +53,7 @@ const Subs = (() => {
     try {
       const r = await prov.fetchEvents(sub);
       if (r.status === 304) {
-        deps.setSubStatus(sub.id, { lastStatus: 'unchanged' });
+        deps.setSubStatus(sub.id, { lastStatus: 'unchanged', etag: r.etag || sub.etag || null });
         return { ok: true, unchanged: true, count: 0 };
       }
       const count = deps.replaceSubscriptionEvents(sub.id, r.events, {
