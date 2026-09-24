@@ -22,6 +22,19 @@ const Subs = (() => {
 
   let _fetch = (typeof fetch === 'function') ? fetch.bind(globalThis) : null; // injectable (tests)
 
+  function validatedHttpUrl(value) {
+    let url;
+    try { url = new URL(String(value || '')); }
+    catch (e) { throw new Error('Invalid subscription URL'); }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+      throw new Error('Subscription URL must use HTTP or HTTPS');
+    }
+    if (url.username || url.password) {
+      throw new Error('Subscription URL must not contain credentials');
+    }
+    return url.href;
+  }
+
   const PROVIDERS = {
     'ics-url': {
       id: 'ics-url', label: 'ICS URL (read-only)',
@@ -29,7 +42,8 @@ const Subs = (() => {
       fetchEvents: async sub => {
         const headers = {};
         if (sub.etag) headers['If-None-Match'] = sub.etag;
-        const res = await _fetch(sub.url, { headers });
+        const url = validatedHttpUrl(sub.url);
+        const res = await _fetch(url, { headers });
         if (res.status === 304) return { status: 304, events: null, etag: sub.etag };
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const text = await res.text();
