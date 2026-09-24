@@ -3,6 +3,7 @@
    it on localhost so the offline path stays verifiable (never file://). */
 'use strict';
 const CACHE = 'solstice-v18';
+const CACHE_PREFIX = 'solstice-v';
 const NAVIGATION_TIMEOUT_MS = 8000;
 const SHELL = [
   './', './index.html', './css/styles.css', './css/simulator.css', './manifest.webmanifest', './icon.svg',
@@ -25,7 +26,7 @@ self.addEventListener('message', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys()
-      .then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(ks => Promise.all(ks.filter(k => k.startsWith(CACHE_PREFIX) && k !== CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
