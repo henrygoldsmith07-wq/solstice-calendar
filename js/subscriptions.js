@@ -37,6 +37,15 @@ const Subs = (() => {
     }
   }
 
+  function parseIcsFeed(text) {
+    const normalized = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+    const lines = normalized.split('\n').map(line => line.trim().toUpperCase());
+    if (!lines.includes('BEGIN:VCALENDAR') || !lines.includes('END:VCALENDAR')) {
+      throw new Error('Invalid iCalendar feed');
+    }
+    return globalThis["ICS"].parse(normalized).events;
+  }
+
   const PROVIDERS = {
     'ics-url': {
       id: 'ics-url', label: 'ICS URL (read-only)',
@@ -50,7 +59,7 @@ const Subs = (() => {
         const text = await res.text();
         const etag = res.headers && typeof res.headers.get === 'function'
           ? res.headers.get('ETag') : null;
-        return { status: res.status, events: globalThis["ICS"].parse(text).events, etag };
+        return { status: res.status, events: parseIcsFeed(text), etag };
       }
     },
     caldav: { id: 'caldav', label: 'CalDAV', implemented: false, fetchEvents: NOT_IMPLEMENTED },
