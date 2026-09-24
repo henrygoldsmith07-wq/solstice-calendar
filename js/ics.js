@@ -169,14 +169,22 @@ const ICS = (() => {
   function parseDt(value, params) {
     value = value.trim();
     if ((params.VALUE || '').toUpperCase() === 'DATE' || /^\d{8}$/.test(value)) {
+      if (!/^\d{8}$/.test(value)) return null;
+      const y = +value.slice(0, 4), mo = +value.slice(4, 6), d = +value.slice(6, 8);
+      const probe = new Date(Date.UTC(y, mo - 1, d));
+      if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== mo - 1 || probe.getUTCDate() !== d) return null;
       return { ymd: `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}`, min: null, dateOnly: true };
     }
     const m = value.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/);
     if (!m) return null;
+    const y = +m[1], mo = +m[2], d = +m[3], h = +m[4], min = +m[5], sec = +m[6];
+    const probe = new Date(Date.UTC(y, mo - 1, d));
+    if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== mo - 1 || probe.getUTCDate() !== d ||
+        h > 23 || min > 59 || sec > 59) return null;
     if (m[7] === 'Z') {
-      return { utc: Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]), dateOnly: false };
+      return { utc: Date.UTC(y, mo - 1, d, h, min, sec), dateOnly: false };
     }
-    return { ymd: `${m[1]}-${m[2]}-${m[3]}`, min: (+m[4]) * 60 + (+m[5]), dateOnly: false };
+    return { ymd: `${m[1]}-${m[2]}-${m[3]}`, min: h * 60 + min, dateOnly: false };
   }
 
   /* resolve parsed dt against an IANA zone: UTC instants become wall
