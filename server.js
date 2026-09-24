@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = __dirname;
+const ROOT_REAL = fs.realpathSync(ROOT);
 const PORT = +(process.argv[2] || process.env.PORT || 8123);
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -18,6 +19,11 @@ const MIME = {
   '.png': 'image/png',
   '.ico': 'image/x-icon'
 };
+
+function isWithinRoot(file) {
+  const rel = path.relative(ROOT_REAL, file);
+  return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+}
 
 const server = http.createServer((req, res) => {
   // This is a static origin. Reject state-changing methods instead of
@@ -41,23 +47,27 @@ const server = http.createServer((req, res) => {
     res.writeHead(403);
     return res.end();
   }
-  fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404); return res.end('not found'); }
-    /* test hook: a `solstice_sw_variant=<n>` cookie makes sw.js be served
-       with a different cache version, so e2e tests can stage a "new version
-       available" update on demand (SW script fetches bypass page route
-       interception but do send cookies) */
-    const m = /(?:^|;\s*)solstice_sw_variant=(\d+)/.exec(req.headers.cookie || '');
-    if (p === '/sw.js' && m) {
-      data = String(data).replace(/const CACHE = 'solstice-v\d+';/, `const CACHE = 'solstice-v${m[1]}';`);
-    }
-    res.writeHead(200, {
-      'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
-      'Cache-Control': 'no-store',
-      'Content-Length': Buffer.byteLength(data)
+  fs.realpath(file, (realErr, realFile) => {
+    if (realErr) { res.writeHead(404); return res.end('not found'); }
+    if (!isWithinRoot(realFile)) { res.writeHead(403); return res.end(); }
+    fs.readFile(realFile, (err, data) => {
+      if (err) { res.writeHead(404); return res.end('not found'); }
+      /* test hook: a `solstice_sw_variant=<n>` cookie makes sw.js be served
+         with a different cache version, so e2e tests can stage a "new version
+         available" update on demand (SW script fetches bypass page route
+         interception but do send cookies) */
+      const m = /(?:^|;\s*)solstice_sw_variant=(\d+)/.exec(req.headers.cookie || '');
+      if (p === '/sw.js' && m) {
+        data = String(data).replace(/const CACHE = 'solstice-v\d+';/, `const CACHE = 'solstice-v${m[1]}';`);
+      }
+      res.writeHead(200, {
+        'Content-Type': MIME[path.extname(realFile)] || 'application/octet-stream',
+        'Cache-Control': 'no-store',
+        'Content-Length': Buffer.byteLength(data)
+      });
+      if (req.method === 'HEAD') return res.end();
+      res.end(data);
     });
-    if (req.method === 'HEAD') return res.end();
-    res.end(data);
   });
 });
 
