@@ -19,6 +19,7 @@ const Subs = (() => {
 
   const NOT_IMPLEMENTED = Promise.reject.bind(Promise,
     new Error('Connector not implemented yet'));
+  const MAX_ICS_BYTES = 5 * 1024 * 1024;
 
   let _fetch = (typeof fetch === 'function') ? fetch.bind(globalThis) : null; // injectable (tests)
 
@@ -32,7 +33,18 @@ const Subs = (() => {
         const res = await _fetch(sub.url, { headers });
         if (res.status === 304) return { status: 304, events: null, etag: sub.etag };
         if (!res.ok) throw new Error('HTTP ' + res.status);
+        const contentLength = res.headers && typeof res.headers.get === 'function'
+          ? Number(res.headers.get('Content-Length')) : NaN;
+        if (Number.isFinite(contentLength) && contentLength > MAX_ICS_BYTES) {
+          throw new Error('Calendar feed is too large');
+        }
         const text = await res.text();
+        // Content-Length can be absent, compressed, or incorrect. Bound the
+        // decoded payload too so an unexpectedly huge feed never reaches the
+        // synchronous ICS parser and freezes the calendar UI.
+        if (new TextEncoder().encode(text).length > MAX_ICS_BYTES) {
+          throw new Error('Calendar feed is too large');
+        }
         const etag = res.headers && typeof res.headers.get === 'function'
           ? res.headers.get('ETag') : null;
         return { status: res.status, events: globalThis["ICS"].parse(text).events, etag };
