@@ -73,12 +73,12 @@ const Subs = (() => {
       (!s2.lastFetched || now - s2.lastFetched >= s2.refreshMinutes * 60000));
   }
 
-  /* sync everything due; returns [{id, ok, count|error}] */
+  /* Start every due refresh before waiting so one slow endpoint cannot
+     delay unrelated calendars. Promise.all preserves the target order;
+     syncOne isolates ordinary provider/network failures per feed. */
   async function syncDue(subs, now) {
     const targets = due(subs, now);
-    const results = [];
-    for (const s2 of targets) results.push({ id: s2.id, ...(await syncOne(s2)) });
-    return results;
+    return Promise.all(targets.map(async s2 => ({ id: s2.id, ...(await syncOne(s2)) })));
   }
 
   return { PROVIDERS, syncOne, syncDue, due, _setFetch: f => { _fetch = f; } };
