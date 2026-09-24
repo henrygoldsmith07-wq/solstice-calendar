@@ -5,7 +5,7 @@
  *
  * Phase 1 (implemented): ICS URL feeds.
  *   - fetch → parse via ICS.parse → Store.replaceSubscriptionEvents
- *   - ETag / If-None-Match support (304 = unchanged, zero work)
+ *   - ETag / If-None-Match and Last-Modified / If-Modified-Since support
  *   - configurable refresh interval per subscription; manual mode
  *
  * Phase 2 (seam only, not implemented): CalDAV, Google, Outlook.
@@ -53,13 +53,19 @@ const Subs = (() => {
       fetchEvents: async sub => {
         const headers = {};
         if (sub.etag) headers['If-None-Match'] = sub.etag;
+        if (sub.lastModified) headers['If-Modified-Since'] = sub.lastModified;
         const res = await fetchWithTimeout(sub.url, { headers });
         const etag = res.headers && typeof res.headers.get === 'function'
           ? res.headers.get('ETag') : null;
-        if (res.status === 304) return { status: 304, events: null, etag: etag || sub.etag };
+        const lastModified = res.headers && typeof res.headers.get === 'function'
+          ? res.headers.get('Last-Modified') : null;
+        if (res.status === 304) return {
+          status: 304, events: null, etag: etag || sub.etag || null,
+          lastModified: lastModified || sub.lastModified || null
+        };
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const text = await res.text();
-        return { status: res.status, events: parseIcsFeed(text), etag };
+        return { status: res.status, events: parseIcsFeed(text), etag, lastModified };
       }
     },
     caldav: { id: 'caldav', label: 'CalDAV', implemented: false, fetchEvents: NOT_IMPLEMENTED },
@@ -96,11 +102,17 @@ const Subs = (() => {
       try {
         const r = await prov.fetchEvents(sub);
         if (r.status === 304) {
-          deps.setSubStatus(sub.id, { lastStatus: 'unchanged', etag: r.etag || sub.etag || null });
+          deps.setSubStatus(sub.id, {
+            lastStatus: 'unchanged',
+            etag: r.etag || sub.etag || null,
+            lastModified: r.lastModified || sub.lastModified || null
+          });
           return { ok: true, unchanged: true, count: 0 };
         }
         const count = deps.replaceSubscriptionEvents(sub.id, r.events, {
-          lastStatus: 'ok', etag: r.etag || null
+          lastStatus: 'ok',
+          etag: r.etag || null,
+          lastModified: r.lastModified || null
         });
         return { ok: true, count };
       } catch (e) {
