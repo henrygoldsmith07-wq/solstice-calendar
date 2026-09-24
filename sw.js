@@ -38,7 +38,11 @@ self.addEventListener('fetch', e => {
     fetch(req).then(res => {
       if (res.ok) {
         const copy = res.clone();
-        caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {});
+        // Cache writes outlive the response promise. Without waitUntil(), the
+        // browser may terminate an idle worker before CacheStorage commits,
+        // making a successful online request unavailable on the next offline
+        // visit even though it appeared to have been cached.
+        e.waitUntil(caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {}));
       }
       return res;
     }).catch(async () => {
