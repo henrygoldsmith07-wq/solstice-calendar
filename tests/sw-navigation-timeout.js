@@ -56,7 +56,11 @@ vm.runInContext(source, context, { filename: 'sw.js' });
 
 async function dispatch(request) {
   let responsePromise;
-  listeners.fetch({ request, respondWith(p) { responsePromise = Promise.resolve(p); } });
+  listeners.fetch({
+    request,
+    respondWith(p) { responsePromise = Promise.resolve(p); },
+    waitUntil(p) { void Promise.resolve(p); }
+  });
   return responsePromise;
 }
 

@@ -29,8 +29,8 @@ const vm = require('vm');
   handlers.activate({ waitUntil(promise) { activation = promise; } });
   await activation;
 
-  if (deleted.length !== 1 || deleted[0] !== 'solstice-v15') {
-    throw new Error(`expected only stale Solstice cache to be deleted, got ${JSON.stringify(deleted)}`);
+  if (JSON.stringify(deleted.sort()) !== JSON.stringify(['solstice-v15', 'solstice-v17'])) {
+    throw new Error(`expected only stale Solstice caches to be deleted, got ${JSON.stringify(deleted)}`);
   }
   if (!claimed) throw new Error('service worker did not claim clients after cache cleanup');
 
