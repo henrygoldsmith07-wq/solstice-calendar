@@ -117,7 +117,7 @@ const fire = (el, type, opts = {}) => {
   await sleep(50);
   ok(!!Store.events().find(e => e.title === 'Board review'), 'quick-add created event');
   ok(qa.value === '', 'quick-add input cleared');
-  ok($('.toast').length > 0, 'toast shown after quick add');
+  ok($$('.toast').length > 0, 'toast shown after quick add');
 
   const taskCount0 = Store.tasks().length;
   qa.value = 'task Deep work 120m min 30m max 60m';
@@ -283,6 +283,8 @@ const fire = (el, type, opts = {}) => {
 
   /* ---------- J. Today execution surface + Start ---------- */
   const U2 = window.U, Store2 = window.Store;
+  // Isolate Today execution from tasks created by the quick-add tests above.
+  for (const task of Store2.tasks().slice()) Store2.removeTask(task.id);
   ok($('#btn-simulator .sim-launch-label') && $('#btn-simulator .sim-launch-label').textContent.trim() === 'Robustness',
     'simulator launch button relabelled to Robustness');
   const tmrw = U2.addDays(U2.today(), 1);
