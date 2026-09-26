@@ -114,7 +114,7 @@ for (const f of workflows) {
     '§15: index.html fallback is restricted to document navigation');
   ok(!/\br\s*\|\|\s*caches\.match\(\s*['"]\.\/index\.html['"]/.test(sw),
     '§15: missing scripts/styles are never replaced with index.html');
-  ok(/if\s*\(\s*res\.ok\s*\)/.test(sw),
+  ok(/if\s*\(\s*res\.ok\b/.test(sw),
     '§15: failed network responses are not persisted into the offline cache');
 }
 

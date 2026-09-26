@@ -30,7 +30,7 @@ function buildStub(excludeGlobal) {
   }
   for (const v of ['document', 'window', 'navigator', 'location',
     'localStorage', 'fetch', 'indexedDB', 'matchMedia', 'Notification',
-    'requestAnimationFrame', 'AbortSignal', 'console', 'setTimeout',
+    'requestAnimationFrame', 'AbortController', 'AbortSignal', 'console', 'setTimeout',
     'clearTimeout', 'setInterval', 'clearInterval', 'Blob', 'URL',
     'FileReader', 'innerWidth', 'innerHeight', 'CSS', 'BroadcastChannel', 'URLSearchParams', 'crypto', 'TextEncoder', 'sessionStorage', 'btoa']) {
     if (!declared.has(v)) { lines.push(`declare var ${v}: any;`); declared.add(v); }

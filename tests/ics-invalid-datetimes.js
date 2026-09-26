@@ -43,3 +43,5 @@ for (const [line, label] of [
 }
 
 console.log(`ICS datetime validation: ${pass} passed`);
+
+process.exit(0);

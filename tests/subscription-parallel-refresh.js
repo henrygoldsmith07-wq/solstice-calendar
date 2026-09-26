@@ -15,6 +15,7 @@ const context = {
   Promise,
   URL,
   AbortController,
+  TextEncoder,
   setTimeout,
   clearTimeout,
   Store: {
