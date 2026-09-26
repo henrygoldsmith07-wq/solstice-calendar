@@ -28,7 +28,11 @@ function eq(actual, expected, label) {
 (async () => {
   const requests = [];
   const responses = [
-    { status: 200, lastModified: 'Wed, 23 Sep 2026 10:00:00 GMT', text: 'feed-v2' },
+    {
+      status: 200,
+      lastModified: 'Wed, 23 Sep 2026 10:00:00 GMT',
+      text: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n'
+    },
     { status: 304, lastModified: 'Thu, 24 Sep 2026 10:00:00 GMT' },
     { status: 304, lastModified: null }
   ];

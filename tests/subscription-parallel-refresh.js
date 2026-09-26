@@ -13,6 +13,10 @@ const statuses = [];
 const context = {
   console,
   Promise,
+  URL,
+  AbortController,
+  setTimeout,
+  clearTimeout,
   Store: {
     replaceSubscriptionEvents(id, events) { replaced.push(id); return events.length; },
     setSubStatus(id, status) { statuses.push({ id, status }); }
@@ -32,7 +36,7 @@ vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/subscriptions.js'), 
       ok: true,
       status: 200,
       headers: { get: () => null },
-      text: async () => 'fixture'
+      text: async () => 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n'
     })));
   });
 
@@ -47,8 +51,9 @@ vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/subscriptions.js'), 
     'syncDue starts every due feed without waiting for the first');
 
   releases.get('https://fast.example/feed.ics')();
-  await Promise.resolve();
-  await Promise.resolve();
+  // Let the resolved fetch continue through response validation + parsing.
+  // The assertion is about independence from the slow feed, not microtask count.
+  await new Promise(resolve => setImmediate(resolve));
   ok(replaced.includes('fast'), 'later fast feed can complete while earlier feed is still pending');
   ok(!replaced.includes('slow'), 'slow feed remains independently pending');
 

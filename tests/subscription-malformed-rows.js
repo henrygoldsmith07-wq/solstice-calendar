@@ -27,7 +27,10 @@ const Subs = globalThis.Subs;
   eq(fetches, 0, 'malformed rows never reach the network');
 
   const now = Date.now();
-  const valid = { id: 'valid', enabled: true, refreshMinutes: 15, lastFetched: now - 20 * 60000 };
+  const valid = {
+    id: 'valid', url: 'https://calendar.example/valid.ics',
+    enabled: true, refreshMinutes: 15, lastFetched: now - 20 * 60000
+  };
   const rows = [null, 'broken', 42, [], valid];
   eq(Subs.due(rows, now).map(s => s.id), ['valid'],
     'due ignores malformed rows while retaining a valid sibling');
