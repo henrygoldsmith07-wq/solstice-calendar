@@ -271,8 +271,10 @@ const onlineTransport = () => fakeTransport(A);
   /* ---------- . recurring occurrence edits are real local sync changes ---------- */
   {
     const slot = U.addDays(U.today(), 7);
+    const providerCalId = Store.getSyncRow('conn:fake').calendars.cal1.localCalId;
     const ev = Store.addEvent({
       title: 'Recurring sync exception', date: slot, start: 540, end: 600,
+      calId: providerCalId,
       recur: { freq: 'W', interval: 1, byday: [U.BYDAY[U.dowOf(slot)]] },
       exdates: [], overrides: {}
     });
