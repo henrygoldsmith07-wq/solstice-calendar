@@ -85,7 +85,9 @@ const ICS = (() => {
         overrides: null
       }));
     L.push('BEGIN:VEVENT');
-    L.push('UID:' + (ev.uid || ev.id) + '@solstice.local');
+    // Preserve an imported/existing UID verbatim. Only synthesize the
+    // Solstice domain suffix when no UID exists and we must fall back to id.
+    L.push('UID:' + (ev.uid || (ev.id + '@solstice.local')));
     L.push('DTSTAMP:' + nowUtcCompact());
     if (ev._ridSlot) {
       if (ev._ridAllDay) {
@@ -330,11 +332,8 @@ const ICS = (() => {
           // Hold them until all VEVENTs have been read, then attach by UID.
           pendingOverrides.push({ uid, ridSlot, model });
         }
-<<<<<<< HEAD
-        continue;
-=======
->>>>>>> bbee540 (Fix ICS folding for UTF-8 content)
-      }
+          continue;
+        }
       byUid.set(uid, model);
       events.push(model);
     }

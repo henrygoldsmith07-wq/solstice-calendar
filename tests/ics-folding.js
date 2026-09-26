@@ -37,7 +37,8 @@ const { U, Store, ICS } = globalThis;
   }
 
   console.log('✓ ICS UTF-8 folding stays within 75 octets and round-trips Unicode');
+  process.exit(0);
 })().catch(err => {
   console.error(err);
-  process.exitCode = 1;
+  process.exit(1);
 });
