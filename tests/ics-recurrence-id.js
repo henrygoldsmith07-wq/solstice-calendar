@@ -35,7 +35,7 @@ const { U, Store, ICS } = globalThis;
     process.exit(1);
   }
 
-  const roundTrip = ICS.parse(text).events.find(item => item.uid === 'ics-rid-regression@solstice.local');
+  const roundTrip = ICS.parse(text).events.find(item => item.uid === 'ics-rid-regression');
   if (!roundTrip || roundTrip.overrides['2026-09-08']?.start !== 660) {
     console.error('Expected moved occurrence to remain attached to its original recurrence slot after round-trip');
     process.exit(1);
