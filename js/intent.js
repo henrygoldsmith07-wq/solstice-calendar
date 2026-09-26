@@ -245,7 +245,10 @@ const Intent = (() => {
     const changes = [];
     const notes = [];
     const kw = extractKeywords(rawText, ctx);
-    const targetDate = kw.date || parse.date;
+    // NLP supplies today's date when the text only contains a time. Treat a
+    // date as a target only when the user actually stated one in the command;
+    // otherwise a unique title match should stay on its existing date.
+    const targetDate = kw.date;
     const targetTitle = kw.title || '';
 
     const matches = findMatchingEvents(targetTitle, targetDate);
@@ -267,7 +270,7 @@ const Intent = (() => {
       if (!occ) continue;
       const newStart = parse.start != null ? parse.start : occ.start;
       const newEnd = parse.end != null ? parse.end : occ.end;
-      const newDate = parse.date || targetDate || ev.date;
+      const newDate = targetDate || ev.date;
 
       if (ev.recur && targetDate) {
         changes.push({
