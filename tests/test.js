@@ -10,6 +10,7 @@ require('../js/util.js');
 require('../js/tz.js');
 require('../js/recurrence.js');
 require('../js/idb.js');
+require('../js/holidays.js');
 require('../js/store.js');
 require('../js/nlp.js');
 require('../js/ics.js');

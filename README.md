@@ -81,15 +81,25 @@ on secure origins: desktop **notifications** for reminders and PWA install.
 - **Search** (`/`) across titles, locations and notes with result jumping
 - **US holidays** built in (computed for any year, incl. Easter)
 - **Reminders** — precise local scheduling, desktop notifications (opt-in)
-  plus in-app toasts, and missed-reminder catch-up. Works while Solstice is
-  open in a tab or installed as a PWA; for OS-level delivery see the
-  reminder ADR (Tauri wrapper is the planned path).
-- **Calendar subscriptions** *(Phase 1)* — subscribe to read-only `.ics`
+  plus in-app toasts, and missed-reminder catch-up. They run in-page (a timer
+  plus a `visibilitychange` catch-up), so they fire while Solstice is open in a
+  tab or installed as a PWA — a fully closed app will **not** deliver a reminder
+  at the right moment. OS-level delivery is a planned native (Tauri) path, not
+  something the web build does today.
+- **Calendar subscriptions** *(shipped)* — subscribe to read-only `.ics`
   URLs (school timetables, sports fixtures, holiday calendars) with a
-  configurable refresh interval, ETag-based delta fetches and a manual
-  mode. Imported events are read-only and clearly badged. CalDAV / Google /
-  Outlook connectors are planned as optional client-side integrations —
-  still no server, no account.
+  configurable refresh interval, `ETag` / `Last-Modified` delta fetches and a
+  manual mode. Imported events are read-only and clearly badged. Subscription
+  fetches are validated and hardened: HTTP(S)-only URLs, no embedded
+  credentials, unknown providers rejected, a fetch timeout, a response size cap,
+  and non-iCalendar payloads refused before they can replace good data.
+- **Google Calendar & Outlook (Microsoft Graph) sync** *(implemented; needs
+  your own OAuth client IDs)* — real two-way sync over OAuth 2.0 + PKCE with
+  incremental (delta/sync-token) pulls, a push queue, conflict detection and
+  reviewable resolution. Nothing is connected by default: until you enter a
+  client ID and authorise, no network call is made and no data leaves the
+  device. Recurring-series exceptions and read-only (subscribed) events are
+  protected from proposal mutations. CalDAV is **not** implemented.
 - **Overlap layout** engine (side-by-side lanes with spanning) for busy days
 - **Current-time indicator**, 12/24-hour clock, week starts Sun/Mon/Sat
 - **Dark mode** (auto via system preference) and a proper light theme
@@ -222,13 +232,38 @@ API keys are stored only in your browser's `localStorage` and are sent only
 to the provider you picked. To go back to 100% offline, switch the mode back
 to *Local* — no key is needed and no code path can reach the network.
 
+## The gate
+
+One authoritative path, in increasing cost. Each layer includes the ones above it.
+
+| Command | Runs | When |
+|---|---|---|
+| `npm run lint` | ESLint over `js/` | every edit |
+| `npm run typecheck` | `tsc --checkJs` over `js/` + `server.js` | every edit |
+| `npm test` | every Node suite (66 files) | every edit |
+| `npm run verify` | lint + typecheck + `npm test` | before pushing |
+| `npm run verify:browser` | Playwright: functional + `@a11y` + `@perf`, desktop & mobile | before pushing |
+| `npm run verify:ci` | `verify` + `verify:browser` | CI (`.github/workflows/verify.yml`) |
+| `npm run release:verify` | `verify:ci` + release readiness | cutting a release |
+
+Focused runs: `test:e2e`, `test:accessibility` and `test:performance` remain
+available for iterating on a single Playwright concern; `test:core` runs just the
+scheduling-truth suites. `npm test` and the CI workflow are the authority — a
+targeted run is for development, never for the gate.
+
+`tests/test-manifest.js` fails the build if a new file lands in `tests/` without
+being wired into `npm test`, so regression suites cannot silently go unrun.
+
+Continuous integration runs `verify` and `verify:browser` on every push/PR.
+
 ## Development
 
 ```
 npm install          # jsdom, for the integration tests
-npm test             # 608 assertions across 17 suites
-npm run verify       # the local gate: lint + typecheck + every node suite
-npm run verify:ci    # verify + browser E2E + accessibility (needs Playwright)
+npm test             # every Node suite (see "The gate" below for counts)
+npm run verify       # the fast gate: lint + typecheck + every node suite
+npm run verify:ci    # verify + browser E2E + accessibility + performance
+npm run release:verify   # the release gate: verify:ci + release readiness
 ```
 
 Continuous integration runs the same gate on every push/PR via
@@ -283,7 +318,26 @@ tagged specs).
   search, settings; task panel + proposal review modal
 - `js/app.js` — bootstrap, shortcuts, reminders, drag-drop import
 
+## Status: what is actually built
+
+So the claims above stay honest, the current state of each headline capability:
+
+| Capability | Status |
+|---|---|
+| Day / Week / Month / Year / Agenda views, drag & drop, recurring events | **Shipped** |
+| Timezone-aware events (IANA `tz` + VTIMEZONE) | **Shipped** |
+| `.ics` import / export (RFC 5545) | **Shipped** |
+| `.ics` subscription URLs (`webcal:`) with ETag / Last-Modified | **Shipped** |
+| Natural-language quick add (offline parser, optional cloud) | **Shipped** |
+| Natural-language *editing* via the assistant ("move gym to 6pm") | **Shipped** (reviewable proposals, never applied silently) |
+| Google Calendar sync (OAuth 2.0 + PKCE, delta sync) | **Implemented**; needs your own OAuth client ID, off by default |
+| Outlook / Microsoft Graph sync | **Implemented**; needs your own client ID, off by default |
+| CalDAV | **Not implemented** |
+| Shared calendars via a sync file | **Not implemented** |
+| PWA install + offline shell (service worker) | **Shipped** (secure origins only) |
+| Reminders with OS-level delivery while the app is closed | **Not implemented** — in-page scheduling only |
+
 ## Roadmap ideas
 
-Timezone-aware events, .ics subscription URLs (webcal), shared calendars via
-sync file, natural-language *editing* ("move gym to 6pm"), travel-time blocks.
+Travel-time blocks, CalDAV, shared calendars via a sync file, and OS-level
+(background) reminder delivery through a native wrapper.

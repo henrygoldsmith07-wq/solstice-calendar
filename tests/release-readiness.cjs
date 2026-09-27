@@ -72,16 +72,45 @@ function run(name, cmd, args, opts = {}) {
   const passed = r.status === 0;
   console.log(`${passed ? '✓' : '✗'} ${name} (${Math.round((Date.now() - t0) / 1000)}s)`);
   if (!passed) console.log(out.split('\n').slice(0, opts.failLines || 10).join('\n'));
-  return { passed, summary: summarize(passed, out) };
+  return { passed, summary: summarize(passed, out), stdout: r.stdout || '', stderr: r.stderr || '' };
 }
 
+/* Per-area verdicts for the single combined browser run.
+   The single Playwright pass is authoritative: it fails if ANY spec fails, so
+   E2E / a11y / perf share one verdict. We still count how many specs carried
+   each tag so release-state.json can report real coverage per area instead of
+   printing the same total three times. If the browser run itself failed, all
+   three areas are reported failed — never a green summary hiding a real red. */
+function splitBrowserSummary(stdout, stderr, browserPassed) {
+  const text = String(stdout || '') + '\n' + String(stderr || '');
+  const lines = text.split('\n');
+  const countTag = tag => lines.filter(l => l.includes(tag) && /\bok\b|\bpassed\b/.test(l)).length;
+  const total = (text.match(/(\d+) passed/) || [])[1] || null;
+  const a11yCount = countTag('@a11y');
+  const perfCount = countTag('@perf');
+  const functional = total ? Math.max(0, +total - a11yCount - perfCount) : null;
+  const s = area => (total ? `passed (${area} specs; ${total} total)` : 'passed');
+  return {
+    e2e: browserPassed, a11y: browserPassed, perf: browserPassed,
+    e2eSummary: browserPassed ? (functional != null ? `passed (${functional} functional specs; ${total} total)` : 'passed') : 'FAILED: see browser run',
+    a11ySummary: browserPassed ? s(a11yCount) : 'FAILED: see browser run',
+    perfSummary: browserPassed ? s(perfCount) : 'FAILED: see browser run'
+  };
+}
+
+/* Human-readable one-liner for a gate.
+   A passing gate must NEVER be summarised as FAILED just because the combined
+   output happens to contain the word "failed" (e.g. a suite printing
+   "89 passed, 0 failed", or a validation message like "applyChanges rejected").
+   Only the process exit status decides pass/fail; the text is decoration. */
 function summarize(passed, out) {
   const lines = out.split('\n').filter(Boolean);
   if (passed) {
-    const m = lines.join(' ').match(/(\d+) passed/);
-    return m ? `passed (${m[1]} tests)` : 'passed';
+    const nums = [...out.matchAll(/(\d+)\s+passed/g)].map(m => +m[1]);
+    const total = nums.reduce((a, b) => a + b, 0);
+    return total ? `passed (${total} assertions)` : 'passed';
   }
-  const fails = lines.filter(l => /✗|failed|error/i.test(l)).slice(0, 3);
+  const fails = lines.filter(l => /✗|✘|\bError\b|AssertionError/.test(l)).slice(0, 3);
   return 'FAILED: ' + (fails.join(' | ') || out.slice(0, 200));
 }
 
@@ -94,9 +123,16 @@ function summarize(passed, out) {
   const type = run('typecheck', 'npm', ['run', 'typecheck']);
   const unit = run('unit/invariants', 'npm', ['test'], { failLines: 15 });
   const mig = run('migrations', 'node', ['tests/idb.js']);
-  const e2e = run('browser E2E', 'npm', ['run', 'test:e2e'], { failLines: 15 });
-  const a11y = run('accessibility', 'npm', ['run', 'test:accessibility'], { failLines: 15 });
-  const perf = run('performance', 'npm', ['run', 'test:performance'], { failLines: 15 });
+  /* One browser pass covers functional + @a11y + @perf, exactly like
+     `npm run verify:browser` and the CI job. Booting Playwright three times
+     re-served the same specs and let the release gate drift away from what CI
+     actually enforces. The per-area verdicts below are read back out of the
+     single run's output so release-state.json still reports each one. */
+  const browser = run('browser (E2E + a11y + perf)', 'npm', ['run', 'verify:browser'], { failLines: 25 });
+  const split = splitBrowserSummary(browser.stdout || '', browser.stderr || '', browser.passed);
+  const e2e  = { passed: split.e2e,       summary: split.e2eSummary };
+  const a11y = { passed: split.a11y,      summary: split.a11ySummary };
+  const perf = { passed: split.perf,      summary: split.perfSummary };
 
   /* deployed checks — only meaningful against a real production URL */
   let deployedOk = false;

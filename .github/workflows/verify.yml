@@ -35,12 +35,11 @@ jobs:
       - run: npm ci
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
-      - name: Browser E2E (functional + smoke)
-        run: npm run test:e2e
-      - name: Accessibility (@a11y)
-        run: npm run test:accessibility
-      - name: Performance (@perf)
-        run: npm run test:performance
+      # One authoritative browser gate: functional + @a11y + @perf in a single
+      # Playwright run. Splitting this into three invocations re-booted the
+      # server three times and could report green while a subset never ran.
+      - name: Browser verification (E2E + accessibility + performance)
+        run: npm run verify:browser
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

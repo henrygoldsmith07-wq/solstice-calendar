@@ -10,7 +10,7 @@ globalThis.localStorage = {
 };
 const path = require('path');
 const ROOT = __dirname + '/..';
-for (const f of ['util.js','tz.js','recurrence.js','scheduler.js','idb.js','store.js','ics.js','subscriptions.js']) require(ROOT + '/js/' + f);
+for (const f of ['util.js','tz.js','recurrence.js','scheduler.js','idb.js','holidays.js', 'store.js','ics.js','subscriptions.js']) require(ROOT + '/js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Subs = globalThis.Subs, ICS = globalThis.ICS,
       Recur = globalThis.Recur;
 

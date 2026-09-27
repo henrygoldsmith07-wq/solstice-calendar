@@ -22,6 +22,12 @@ async function seedWorkload(page, n = 20) {
 }
 
 test.describe('performance @perf', () => {
+  // Browser/context startup is outside the measured application budgets below
+  // and can exceed the repository-wide 15s test timeout on loaded CI runners.
+  // Keep a wider harness timeout while preserving the explicit 10s/8s/5s
+  // product budgets inside each test.
+  test.describe.configure({ timeout: 45000 });
+
   test('app shell is interactive within budget @perf', async ({ page }) => {
     const t0 = Date.now();
     await page.goto('/');

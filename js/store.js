@@ -252,6 +252,37 @@ const Store = (() => {
   const remoteRunSeen = new Map(); // blockKey -> last heartbeat ts (claim liveness)
   const CLAIM_HEARTBEAT_MS = 10000;
   const CLAIM_TTL_MS = 30000;   // a claim older than this = owner crashed → reclaimable
+  /* Test-only override for the liveness sweep. Production keeps the 30s TTL /
+     10s heartbeat above; a crashed tab is genuinely only detectable after the
+     real lease elapses. Tests that need to observe expiry inject a short
+     interval instead of sleeping through half a minute of wall clock. */
+  let claimTtlOverride = null;
+  let claimSweepOverride = null;
+  /** @type {any} */
+  let hbIntervalHandle = null;   // live claim-liveness sweep, re-armed by test hooks
+
+  /* Drop claims whose owner stopped heartbeating. Extracted from initCrossTab
+     so the test hook can re-arm it at an injected cadence; production keeps the
+     30s TTL / 10s sweep constants above. */
+  function startClaimSweep() {
+    const hbIv = setInterval(() => {
+      const now = Date.now();
+      const ttl = claimTtlOverride || CLAIM_TTL_MS;
+      for (const [k, seen] of [...remoteRunSeen.entries()]) {
+        if (now - seen > ttl) {
+          remoteRuns.delete(k);
+          remoteRunSeen.delete(k);
+          for (const fn of sessionListeners) { try { fn({ kind: 'claim-expired', key: k }); } catch (err2) { console.error(err2); } }
+        }
+      }
+      // heartbeat our own active runs so other tabs keep trusting our claims
+      for (const t2 of db.tasks) (t2.blocks || []).forEach((b2, i2) => {
+        if (b2.active && b2.runStart != null) bcPost({ type: 'session', kind: 'heartbeat', key: t2.id + '|' + i2, owner: tabId });
+      });
+    }, claimSweepOverride || CLAIM_HEARTBEAT_MS);
+    if (hbIv.unref) hbIv.unref();
+    hbIntervalHandle = hbIv;
+  }
 
   function bcPost(msg) { try { if (bc) bc.postMessage(msg); } catch (e) { /* channel closed */ } }
 
@@ -357,22 +388,8 @@ const Store = (() => {
       }
     };
     /* owner liveness: a crashed tab stops heartbeating, so its claim expires
-       and the block can be reclaimed instead of being locked forever */
-    const hbIv = setInterval(() => {
-      const now = Date.now();
-      for (const [k, seen] of [...remoteRunSeen.entries()]) {
-        if (now - seen > CLAIM_TTL_MS) {
-          remoteRuns.delete(k);
-          remoteRunSeen.delete(k);
-          for (const fn of sessionListeners) { try { fn({ kind: 'claim-expired', key: k }); } catch (err2) { console.error(err2); } }
-        }
-      }
-      // heartbeat our own active runs so other tabs keep trusting our claims
-      for (const t2 of db.tasks) (t2.blocks || []).forEach((b2, i2) => {
-        if (b2.active && b2.runStart != null) bcPost({ type: 'session', kind: 'heartbeat', key: t2.id + '|' + i2, owner: tabId });
-      });
-    }, CLAIM_HEARTBEAT_MS);
-    if (hbIv.unref) hbIv.unref();
+       and the block can be reclaimed instead of being locked forever. */
+    startClaimSweep();
 
     /* §7: releasing on close — other tabs reclaim a closed tab's running
        block INSTANTLY instead of waiting out the claim TTL. (The elapsed
@@ -2514,57 +2531,17 @@ const Store = (() => {
     return makeOcc(ev, date, true);
   }
 
-  /* ---------------- US federal holidays (computed, any year) ---------------- */
-
-  const nthDow = (y, m, dow, n) => { // n-th weekday of month
-    const d = new Date(y, m, 1);
-    let count = 0;
-    while (true) {
-      if (d.getDay() === dow && ++count === n) return U.ymdOf(d);
-      d.setDate(d.getDate() + 1);
-    }
+  /* ---------------- US federal holidays (computed, any year) ----------------
+     The date maths lives in js/holidays.js (a self-contained, pure domain);
+     Store composes and re-exports it so the public Store API is unchanged.
+     The global is read lazily (never captured at load) so the module keeps
+     working whether the page or a Node suite loaded holidays.js first. */
+  const holidaysFor = year => {
+    const H = globalThis["Holidays"];
+    if (!H || typeof H.holidaysFor !== 'function')
+      throw new Error('Store: holidays module not loaded before Store');
+    return H.holidaysFor(year);
   };
-  const lastDow = (y, m, dow) => {
-    const d = new Date(y, m + 1, 0);
-    while (d.getDay() !== dow) d.setDate(d.getDate() - 1);
-    return U.ymdOf(d);
-  };
-  const easter = y => { // Anonymous Gregorian algorithm
-    const a = y % 19, b = Math.floor(y / 100), c = y % 100;
-    const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
-    const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
-    const i = Math.floor(c / 4), k = c % 4;
-    const l = (32 + 2 * e + 2 * i - h - k) % 7;
-    const m = Math.floor((a + 11 * h + 22 * l) / 451);
-    const mo = Math.floor((h + l - 7 * m + 114) / 31);
-    const da = ((h + l - 7 * m + 114) % 31) + 1;
-    return U.ymdOf(new Date(y, mo - 1, da));
-  };
-
-  const holidayCache = {};
-  function holidaysFor(year) {
-    if (holidayCache[year]) return holidayCache[year];
-    const y = year;
-    const list = [
-      { date: `${y}-01-01`, name: "New Year's Day" },
-      { date: nthDow(y, 0, 1, 3), name: 'MLK Jr. Day' },
-      { date: nthDow(y, 1, 1, 3), name: "Presidents' Day" },
-      { date: lastDow(y, 4, 1), name: 'Memorial Day' },
-      { date: `${y}-06-19`, name: 'Juneteenth' },
-      { date: `${y}-07-04`, name: 'Independence Day' },
-      { date: nthDow(y, 8, 1, 1), name: 'Labor Day' },
-      { date: nthDow(y, 9, 1, 2), name: 'Columbus Day' },
-      { date: `${y}-11-11`, name: 'Veterans Day' },
-      { date: nthDow(y, 10, 4, 4), name: 'Thanksgiving' },
-      { date: U.addDays(nthDow(y, 10, 4, 4), 1), name: 'Day after Thanksgiving' },
-      { date: `${y}-12-24`, name: 'Christmas Eve' },
-      { date: `${y}-12-25`, name: 'Christmas Day' },
-      { date: `${y}-12-31`, name: "New Year's Eve" },
-      { date: U.addDays(easter(y), -2), name: 'Good Friday' }
-    ];
-    holidayCache[year] = list;
-    return list;
-  }
 
   /* ---------------- prediction ledger (backtest) -------------------- */
 
@@ -2971,6 +2948,19 @@ const Store = (() => {
       setFault(fn) { _fault = fn; },
       setRetryDelay(ms) { retryDelayOverride = ms; },
       reset() { _fault = null; retryDelayOverride = null; persistAttempt = 0; persistenceError = null; staleDetected = false; }
+    },
+    /* test-only hook: shrink the cross-tab session lease so a crashed-owner
+       reclaim can be proven deterministically and in milliseconds. Passing null
+       for both restores the production 30s TTL / 10s sweep. */
+    _claims: {
+      setTiming({ ttlMs = null, sweepMs = null } = {}) {
+        claimTtlOverride = ttlMs;
+        claimSweepOverride = sweepMs;
+        if (hbIntervalHandle) { clearInterval(hbIntervalHandle); hbIntervalHandle = null; }
+        if (claimTtlOverride != null || claimSweepOverride != null) startClaimSweep();
+      },
+      reset() { this.setTiming({ ttlMs: null, sweepMs: null }); },
+      get ttlMs() { return claimTtlOverride || CLAIM_TTL_MS; }
     }
   };
 })();

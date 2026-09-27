@@ -61,9 +61,13 @@ test('update waits, defers around active work, applies after Finish + persist', 
   /* Do NOT await the activate evaluate: it triggers location.reload() and the
      promise may never settle — fire it, tolerate context destruction, and
      wait for the new page instead. */
+  const reload = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 60000 });
   page.evaluate(() => { try { window.App._swUpdate.activate(); } catch (e) { /* reload race */ } })
     .catch(() => { /* context destroyed by the adoption reload */ });
-  await page.waitForSelector('html[data-app-ready="true"]', { timeout: 60000 });
+  await reload;
+  await page.waitForFunction(() =>
+    document.documentElement.dataset.appReady === 'true' && !!window.Store,
+  null, { timeout: 60000 });
   await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 60000 });
 
   // outcome retained after the update + reload
