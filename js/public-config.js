@@ -6,5 +6,5 @@
 window.SOLSTICE_PUBLIC_CONFIG = {
   googleClientId: "",
   microsoftClientId: "",
-  commitSha: "394e3119844b37163f6ef02e2bc45e18859929f5"
+  commitSha: "c8c86e8856d5bdc9f0f00a6ad4792477b6fb7fcc"
 };
