@@ -166,6 +166,7 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   `Chemistry 18:00 → 18:25 · Robustness 72 → 89`. Suggestions are review-only
   until you apply them (one undoable transaction).
 - **Recovery mode** — test a missed block, a meeting overrun, or half a lost day and get the smallest suggested move that protects the deadline. Suggestions are review-only until you choose to re-plan.
+- **Live plan health** — a header pulse watches missed blocks, conflicts, unscheduled work, and deadline pressure as the day unfolds, so the calendar can tell you when a plan is drifting before it fails.
 - **✦ Calendar assistant** — type a request (Shift+Enter in quick-add, or
   prefix `ai`): *"Move my gym session tomorrow to 6"*, *"Find me 90 minutes
   for physics before Thursday"*, *"Cancel every French revision after my
