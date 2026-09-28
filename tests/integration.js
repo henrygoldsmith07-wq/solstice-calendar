@@ -37,7 +37,7 @@ const dom = new JSDOM(html, {
 
 const window = dom.window, document = window.document;
 for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
-                 'idb.js', 'store.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'ai.js', 'intent.js', 'subscriptions.js',
+                 'idb.js', 'holidays.js', 'store.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'ai.js', 'intent.js', 'subscriptions.js',
                  'ics.js', 'views.js', 'ui.js', 'ui-tasks.js', 'reminders.js',
                  'assistant.js', 'today.js', 'app.js']) {
   window.eval(fs.readFileSync(path.join(ROOT, 'js', f), 'utf8'));
@@ -63,23 +63,25 @@ const fire = (el, type, opts = {}) => {
   const U = window.U, Store = window.Store;
   const Views = window.Views, UI = window.UI, ICS = window.ICS;
 
-  /* seed events so views have content */
+  /* seed events so views have content. Stable ids let later assertions target a
+     specific event by identity instead of relying on DOM order. */
   const cal0 = Store.cals()[0].id;
   function mk(o) {    const ev = Object.assign({
       id: U.uid(), uid: U.uid(), calId: cal0, title: '', location: '', notes: '',
       enddate: null, start: null, end: null, recur: null, exdates: [], overrides: {},
       reminder: null
     }, o);
+    ev.uid = ev.uid || ev.id;
     ev.created = ev.updated = Date.now();
     Store.events().push(Store.normalize(ev));
     return ev;
   }
 
   const ws0 = U.startOfWeek(U.today(), 0);
-  mk({ title: 'Team standup', date: U.addDays(ws0, 1), start: 555, end: 570,
+  mk({ id: 'ev-standup', title: 'Team standup', date: U.addDays(ws0, 1), start: 555, end: 570,
        recur: { freq: 'W', interval: 1, byday: ['MO','TU','WE','TH','FR'] }, reminder: 5 });
-  mk({ title: 'Design review', date: U.addDays(ws0, 3), start: 600, end: 660 });
-  mk({ title: 'Camping trip', date: U.addDays(ws0, 5), enddate: U.addDays(ws0, 6), start: null, end: null });
+  mk({ id: 'ev-design', title: 'Design review', date: U.addDays(ws0, 3), start: 600, end: 660 });
+  mk({ id: 'ev-camping', title: 'Camping trip', date: U.addDays(ws0, 5), enddate: U.addDays(ws0, 6), start: null, end: null });
 
   /* ---------- A. boot ---------- */
   ok(!window.__errors.length, 'no boot errors: ' + window.__errors.join('; '));
@@ -95,7 +97,14 @@ const fire = (el, type, opts = {}) => {
     'mobile chrome present (hidden on desktop via CSS)');
   ok($$('#cal-list .cal-row').length >= 4, 'calendar list rendered');
   ok($$('#upcoming button').length > 0, 'up-next list rendered');
-  ok(/August|September/.test($('#view-title').textContent), 'title shows month');
+  /* Derive the expected week range from the view's own anchor instead of
+     hard-coding a month: a literal month name made this assertion silently
+     wrong for ~10 months of the year. */
+  {
+    const ws = U.startOfWeek(Views.anchor(), Store.settings().weekStart);
+    eq($('#view-title').textContent, U.fmtRange(ws, U.addDays(ws, 6)),
+      'week title matches the rendered anchor week');
+  }
 
   /* ---------- B. view switching ---------- */
   $$('#view-switch button').find(b => b.textContent === 'Month').click();
@@ -117,7 +126,7 @@ const fire = (el, type, opts = {}) => {
   await sleep(50);
   ok(!!Store.events().find(e => e.title === 'Board review'), 'quick-add created event');
   ok(qa.value === '', 'quick-add input cleared');
-  ok($('.toast').length > 0, 'toast shown after quick add');
+  ok($$('.toast').length > 0, 'toast shown after quick add');
 
   const taskCount0 = Store.tasks().length;
   qa.value = 'task Deep work 120m min 30m max 60m';
@@ -194,31 +203,59 @@ const fire = (el, type, opts = {}) => {
   /* ---------- E. popover + delete single occurrence ---------- */
   Views.setView('week'); Views.goToday();
   $$('.toast').forEach(t => t.remove());
-  const weekEvts = () => $$('#view .evt');
-  ok(weekEvts().length > 0, 'week has blocks for popover test');
-  const block = weekEvts()[0];
-  fire(block, 'pointerdown', { button: 0, clientX: 10, clientY: 10 });
-  fire(window, 'pointerup', { clientX: 10, clientY: 10 });
-  await sleep(30);
+  /* Target the seeded event by identity. Selecting the first `.evt` was unsafe:
+     scheduled tasks render with the same class and their click opens the TASK
+     popover, which never populates the normal event UI.currentOcc. The data-key
+     attribute is the stable semantic identity for a rendered occurrence. */
+  const evtBlock = id => $$('#view .evt').find(b => b.dataset.key.startsWith(id + '|'));
+  const openBlock = async id => {
+    const b = evtBlock(id);
+    if (!b) return null;
+    fire(b, 'pointerdown', { button: 0, clientX: 10, clientY: 10 });
+    fire(window, 'pointerup', { clientX: 10, clientY: 10 });
+    await sleep(30);
+    return b;
+  };
+  ok($$('#view .evt').length > 0, 'week has blocks for popover test');
+  ok(!!evtBlock('ev-design'), 'seeded non-recurring event rendered as a block');
+  await openBlock('ev-design');
   ok(!!$('.pop'), 'popover opened on click');
-  const occ = UI.currentOcc;
-  ok(!!occ, 'popover tracks occurrence');
-  if (occ && occ.isRec) {
-    const delBtn = $$('.pop-actions button').find(b => b.textContent === 'Delete');
-    delBtn.click(); await sleep(30);
-    const thisBtn = $$('.scope-opts button').find(b => b.dataset.scope === 'this');
-    ok(!!thisBtn, 'scope dialog opened with This event');
-    thisBtn.click(); await sleep(30);
-    const ev2 = Store.findEvent(occ.id);
-    ok(ev2.exdates.includes(occ.baseDate), 'exdate added for deleted occurrence');
-  } else if (occ) {
-    const delBtn = $$('.pop-actions button').find(b => b.textContent === 'Delete');
-    delBtn.click(); await sleep(30);
-    ok(!Store.findEvent(occ.id), 'non-recurring deleted');
-    // undo via labelled toast button
-    const undoBtn = $$('.toast button').find(b => b.textContent === 'Undo');
-    if (undoBtn) { undoBtn.click(); await sleep(30); }
-    ok(true, 'undo tested');
+  {
+    const occ = UI.currentOcc;
+    ok(!!occ, 'popover tracks occurrence');
+    ok(!!occ && occ.id === 'ev-design' && !occ.isTask,
+      'popover opened the intended event, not a scheduled task', occ && occ.key);
+    if (occ && !occ.isTask) {
+      const delBtn = $$('.pop-actions button').find(b => b.textContent === 'Delete');
+      ok(!!delBtn, 'popover offers Delete');
+      delBtn.click(); await sleep(30);
+      ok(!Store.findEvent(occ.id), 'non-recurring deleted');
+      // undo via labelled toast button
+      const undoBtn = $$('.toast button').find(b => b.textContent === 'Undo');
+      ok(!!undoBtn, 'undo affordance offered for the delete');
+      if (undoBtn) { undoBtn.click(); await sleep(30); }
+      ok(!!Store.findEvent('ev-design'), 'undo restores the deleted event');
+    }
+  }
+  $$('.toast').forEach(t => t.remove());
+
+  /* recurring occurrence: deleting one instance must add an exdate, not remove
+     the whole series. Uses its own seeded identity. */
+  await openBlock('ev-standup');
+  {
+    const occ = UI.currentOcc;
+    ok(!!occ && occ.isRec && occ.id === 'ev-standup',
+      'recurring popover tracks the series occurrence', occ && occ.key);
+    if (occ && occ.isRec) {
+      const delBtn = $$('.pop-actions button').find(b => b.textContent === 'Delete');
+      delBtn.click(); await sleep(30);
+      const thisBtn = $$('.scope-opts button').find(b => b.dataset.scope === 'this');
+      ok(!!thisBtn, 'scope dialog opened with This event');
+      thisBtn.click(); await sleep(30);
+      const ev2 = Store.findEvent(occ.id);
+      ok(!!ev2 && ev2.exdates.includes(occ.baseDate), 'exdate added for deleted occurrence');
+      ok(!!ev2, 'series itself survives single-occurrence delete');
+    }
   }
   $$('.toast').forEach(t => t.remove());
 
@@ -283,6 +320,8 @@ const fire = (el, type, opts = {}) => {
 
   /* ---------- J. Today execution surface + Start ---------- */
   const U2 = window.U, Store2 = window.Store;
+  // Isolate Today execution from tasks created by the quick-add tests above.
+  for (const task of Store2.tasks().slice()) Store2.removeTask(task.id);
   ok($('#btn-simulator .sim-launch-label') && $('#btn-simulator .sim-launch-label').textContent.trim() === 'Robustness',
     'simulator launch button relabelled to Robustness');
   const tmrw = U2.addDays(U2.today(), 1);

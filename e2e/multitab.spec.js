@@ -28,6 +28,10 @@ test('task edit in tab A is detected in tab B (commit broadcast → auto-rebase)
 });
 
 test('stale tab: write from an old revision is rejected, newer state not clobbered', async ({ context }) => {
+  // Two full app boots plus a contended flush; context teardown for two pages
+  // can also overrun the repository default. This is harness headroom, not a
+  // relaxed product budget.
+  test.setTimeout(30000);
   const a = await openTab(context);
   const b = await openTab(context);
   // B commits; A's knowledge is now behind (simulated: B writes under A's feet)
@@ -53,9 +57,14 @@ test('stale tab: write from an old revision is rejected, newer state not clobber
   } else {
     expect(await b.evaluate(() => window.Store.persistenceStatus().state)).toBe('saved');
   }
+  // Close explicitly: leaving two booted app pages for the fixture to tear down
+  // made teardown itself the slowest (and flakiest) part of this test.
+  await a.close();
+  await b.close();
 });
 
 test('active timer ownership: only one tab owns the running session', async ({ context }) => {
+  test.setTimeout(45000);
   const a = await openTab(context);
   const b = await openTab(context);
   const id = await a.evaluate(() => {

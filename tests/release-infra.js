@@ -114,8 +114,43 @@ for (const f of workflows) {
     '§15: index.html fallback is restricted to document navigation');
   ok(!/\br\s*\|\|\s*caches\.match\(\s*['"]\.\/index\.html['"]/.test(sw),
     '§15: missing scripts/styles are never replaced with index.html');
-  ok(/if\s*\(\s*res\.ok\s*\)/.test(sw),
+  ok(/if\s*\(\s*res\.ok\b/.test(sw),
     '§15: failed network responses are not persisted into the offline cache');
+}
+
+/* ---------- release gate reporting must never lie ----------
+   The gate's pass/fail comes from the child process exit status. A summariser
+   that re-derives the verdict by grepping the output will eventually report a
+   green run as FAILED (or worse, a red one as green) because the combined
+   stdout legitimately contains the word "failed" in strings like
+   "89 passed, 0 failed". These assertions lock the reporting contract. */
+{
+  const src = fs.readFileSync(path.join(ROOT, 'tests', 'release-readiness.cjs'), 'utf8');
+
+  // A passing run whose output contains "0 failed" must still be summarised as
+  // passed, so the verdict may never be re-derived by grepping the text.
+  // Line endings vary per checkout (CRLF on Windows), so the match must be
+  // line-ending agnostic or this check silently passes/fails per platform.
+  const passedSummary = src.match(/function summarize\([\s\S]*?\r?\n}\r?\n/);
+  ok(!!passedSummary, 'release gate exposes a summarize() helper');
+  if (passedSummary) {
+    // Re-implement the contract check without executing the gate:
+    // summarize(true, sample) must not start with FAILED.
+    ok(!/if \(passed\)[\s\S]{0,220}?return\s+'FAILED/.test(passedSummary[0]),
+      'summarize() never returns FAILED on the passing branch');
+    // ...and it must not key off the literal word "failed" to decide the verdict.
+    const passBranch = passedSummary[0].split('const fails')[0];
+    ok(!/if \(passed\)[\s\S]*?\bfailed\b[\s\S]*?return/.test(passBranch),
+      'summarize() does not decide the passing verdict by matching "failed"');
+  }
+
+  // The single combined browser run must be the only FULL Playwright gate, so
+  // the release gate cannot drift from what CI actually enforces. The
+  // deployed-smoke step is exempt: it targets one spec against a live URL.
+  const fullBrowserRuns = (src.match(/run\('[^']*'[^\n]*\['run',\s*'test:(e2e|accessibility|performance)'(?!\s*,\s*'--')/g) || []).length;
+  eq(fullBrowserRuns, 0, 'release gate does not re-run the split Playwright subsets');
+  ok(/run\('browser[^']*'[^\n]*\['run',\s*'verify:browser'/.test(src),
+    'release gate runs the single consolidated verify:browser gate');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

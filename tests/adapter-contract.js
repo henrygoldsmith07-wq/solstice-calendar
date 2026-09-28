@@ -5,7 +5,7 @@ require('fake-indexeddb/auto');
    payloads at the HTTP level: pagination, cursor atomicity, deletions,
    resync, exact endpoints/methods/params, and error classification. */
 globalThis.localStorage = { s: {}, getItem(k) { return k in this.s ? this.s[k] : null }, setItem(k, v) { this.s[k] = String(v) }, removeItem(k) { delete this.s[k] }, clear() { this.s = {} } };
-for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js', 'idb.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'sync-dates.js', 'sync-recurrence.js', 'sync.js']) require(__dirname + '/../js/' + f);
+for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js', 'idb.js', 'holidays.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'sync-dates.js', 'sync-recurrence.js', 'sync.js']) require(__dirname + '/../js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Sync = globalThis.Sync;
 const GA = globalThis.SyncAdapters.google, MA = globalThis.SyncAdapters.microsoft;
 U.nowMin = () => 8 * 60;
@@ -129,6 +129,34 @@ const CAL = 'cal@example.com';
     const res2 = await MA.pull(t2, 'primary', res.cursor);
     eq(res2.events.length, 1, 'changed event pulled incrementally');
     ok(t2.calls[0].url.includes('$deltatoken=FINAL'), 'resume from the previous stable delta link');
+  }
+
+  /* ---------- cancelled Microsoft occurrence stays an exception, not a standalone deletion ---------- */
+  {
+    const t = httpScript([
+      { status: 200, body: { value: [
+        {
+          id: 'occ-cancelled', changeKey: 'occ-v2', subject: 'Cancelled occurrence',
+          seriesMasterId: 'master-1', originalStart: '2026-09-21T09:00:00.0000000Z',
+          isCancelled: true,
+          start: { dateTime: '2026-09-21T09:00:00.000', timeZone: 'UTC' },
+          end: { dateTime: '2026-09-21T10:00:00.000', timeZone: 'UTC' }
+        },
+        {
+          id: 'standalone-cancelled', changeKey: 'solo-v2', subject: 'Cancelled standalone',
+          isCancelled: true,
+          start: { dateTime: '2026-09-22T09:00:00.000', timeZone: 'UTC' },
+          end: { dateTime: '2026-09-22T10:00:00.000', timeZone: 'UTC' }
+        }
+      ], '@odata.deltaLink': 'https://graph.microsoft.com/v1.0/me/calendarView/delta?$deltatoken=CANCEL' } }
+    ]);
+    const res = await MA.pull(t, 'primary', null);
+    eq(res.events.length, 1, 'cancelled recurring occurrence remains in event stream');
+    eq([res.events[0].recurringEventId, res.events[0].status, res.events[0].originalStart],
+      ['master-1', 'cancelled', { dateTime: '2026-09-21T09:00:00.0000000Z' }],
+      'cancelled recurring occurrence keeps master + original slot identity');
+    eq(res.deleted, ['standalone-cancelled'],
+      'cancelled standalone event remains a normal remote deletion');
   }
 
   /* ---------- §3 failure mid-round: previous deltaLink retained by caller ---------- */

@@ -48,13 +48,19 @@ const Intent = (() => {
   function findMatchingEvents(needle, onDate) {
     if (!needle) return [];
     const lower = needle.toLowerCase();
-    return Store.events().filter(e => {
-      if (!String(e.title).toLowerCase().includes(lower)) return false;
-      if (onDate) {
-        return !!Store.occurrenceOf(e.id, onDate);
-      }
-      return true;
-    });
+    if (onDate) {
+      const ids = new Set(Store.expand(onDate, onDate, { all: true })
+        .filter(o => !o.isTask && !o.isHoliday && String(o.title).toLowerCase().includes(lower))
+        .map(o => o.id));
+      return Store.events().filter(e => ids.has(e.id));
+    }
+    return Store.events().filter(e => String(e.title).toLowerCase().includes(lower));
+  }
+
+  function occurrenceOnDate(eventId, date) {
+    if (!date) return null;
+    return Store.expand(date, date, { all: true })
+      .find(o => !o.isTask && !o.isHoliday && o.id === eventId) || null;
   }
 
   function findMatchingTasks(needle) {
@@ -102,7 +108,9 @@ const Intent = (() => {
   function extractKeywords(rawText, ctx) {
     const lower = rawText.toLowerCase();
     let date = null, time = null;
-    if (/today|tonight/.test(lower)) date = ctx.today;
+    const iso = rawText.match(/\b\d{4}-\d{2}-\d{2}\b/);
+    if (iso) date = iso[0];
+    else if (/today|tonight/.test(lower)) date = ctx.today;
     else if (/tomorrow/.test(lower)) date = U.addDays(ctx.today, 1);
     const dNames = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
     for (const n of dNames) {
@@ -237,7 +245,10 @@ const Intent = (() => {
     const changes = [];
     const notes = [];
     const kw = extractKeywords(rawText, ctx);
-    const targetDate = kw.date || parse.date;
+    // NLP supplies today's date when the text only contains a time. Treat a
+    // date as a target only when the user actually stated one in the command;
+    // otherwise a unique title match should stay on its existing date.
+    const targetDate = kw.date;
     const targetTitle = kw.title || '';
 
     const matches = findMatchingEvents(targetTitle, targetDate);
@@ -245,15 +256,23 @@ const Intent = (() => {
       notes.push('No event found matching "' + targetTitle + '"' + (targetDate ? ' on ' + U.fmtDayShort(targetDate) : ''));
       return { changes, notes };
     }
+    if (matches.length > 1) {
+      notes.push('Found ' + matches.length + ' events matching "' + targetTitle + '". Add a date or a more specific title before changing one.');
+      return { changes, notes };
+    }
 
     for (const ev of matches) {
-      const occ = Store.occurrenceOf(ev.id, targetDate || ev.date);
+      if (Store.isReadOnlyEvent(ev.id)) {
+        notes.push('“' + ev.title + '” is from a read-only subscription and cannot be changed here');
+        continue;
+      }
+      const occ = targetDate ? occurrenceOnDate(ev.id, targetDate) : Store.occurrenceOf(ev.id, ev.date);
       if (!occ) continue;
       const newStart = parse.start != null ? parse.start : occ.start;
       const newEnd = parse.end != null ? parse.end : occ.end;
-      const newDate = parse.date || targetDate || ev.date;
+      const newDate = targetDate || ev.date;
 
-      if (ev.recur && targetDate && targetDate !== ev.date) {
+      if (ev.recur && targetDate) {
         changes.push({
           kind: 'event_move',
           eventId: ev.id,
@@ -285,19 +304,37 @@ const Intent = (() => {
     const changes = [];
     const notes = [];
     const kw = extractKeywords(rawText, ctx);
-    const matches = findMatchingEvents(kw.title);
+    const matches = findMatchingEvents(kw.title, kw.date);
 
     if (!matches.length) {
       notes.push('No event found matching "' + (kw.title || 'that') + '"');
       return { changes, notes };
     }
+    if (matches.length > 1) {
+      notes.push('Found ' + matches.length + ' events matching "' + (kw.title || 'that') + '". Add a date or a more specific title before deleting one.');
+      return { changes, notes };
+    }
 
     for (const ev of matches) {
-      changes.push({
-        kind: 'event_delete',
-        eventId: ev.id,
-        label: 'Delete "' + ev.title + '"'
-      });
+      if (Store.isReadOnlyEvent(ev.id)) {
+        notes.push('“' + ev.title + '” is from a read-only subscription and cannot be deleted here');
+        continue;
+      }
+      const occ = kw.date ? occurrenceOnDate(ev.id, kw.date) : null;
+      if (ev.recur && kw.date && occ) {
+        changes.push({
+          kind: 'event_exdate',
+          eventId: ev.id,
+          date: occ.baseDate,
+          label: 'Delete "' + occ.title + '" on ' + U.fmtDayShort(kw.date)
+        });
+      } else {
+        changes.push({
+          kind: 'event_delete',
+          eventId: ev.id,
+          label: 'Delete "' + ev.title + '"'
+        });
+      }
     }
     return { changes, notes };
   }

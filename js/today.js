@@ -162,17 +162,13 @@ const Today = (() => {
 
     const wrap = U.el('div', { class: 'today' });
 
-    /* header: robustness meter */
+    /* The first viewport must answer "what should I do now?" before it answers
+       "how robust is the day?". The active task and its controls therefore
+       lead, and the robustness meter follows as supporting context — the deep
+       calibration wording stays available further down / in Settings rather
+       than competing with the thing you are about to do. */
     const header = U.el('div', { class: 'today-head' });
     header.append(U.el('div', { class: 'today-date' }, U.fmtDayLong(day)));
-    const meter = U.el('div', { class: 'today-robust ' + bandClass(score) });
-    meter.append(
-      U.el('div', { class: 'tr-score' }, U.el('b', null, String(score)), U.el('span', null, '/100')),
-      U.el('div', { class: 'tr-meta' },
-        U.el('strong', null, 'Schedule robustness: ' + bandLabel(score)),
-        U.el('small', { class: 'tr-est' }, estimateLine(rb))),
-      U.el('div', { class: 'tr-bar' }, U.el('span', { style: `width:${clamp(score, 2, 100)}%` })));
-    header.append(meter);
     wrap.append(header);
 
     /* current / next session + controls */
@@ -222,6 +218,19 @@ const Today = (() => {
       next.append(U.el('div', { class: 'tn-empty' }, 'Nothing scheduled to start — plan your day (P) or add a task.'));
     }
     wrap.append(next);
+
+    /* Robustness as supporting context, directly under the active task: it is
+       still in the first viewport, but it no longer pushes the thing you are
+       doing right now below the fold. */
+    const meter = U.el('div', { class: 'today-robust ' + bandClass(score) });
+    meter.append(
+      U.el('div', { class: 'tr-score' }, U.el('b', null, String(score)), U.el('span', null, '/100')),
+      U.el('div', { class: 'tr-meta' },
+        U.el('strong', null, 'Schedule robustness: ' + bandLabel(score)),
+        U.el('small', { class: 'tr-est' }, estimateLine(rb))),
+      U.el('div', { class: 'tr-bar' }, U.el('span', { style: `width:${clamp(score, 2, 100)}%` })));
+    wrap.append(meter);
+
     wrap.append(endOfDayReview(day));
 
     /* forward feasibility risk + proactive repair */

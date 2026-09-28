@@ -154,6 +154,7 @@ const Assistant = (() => {
     if (type !== 'task') {
       for (const occ of Store.expand(ymd, ymd, { all: true })) {
         if (occ.isTask || occ.isHoliday || !matchesTitle(occ.title, needle)) continue;
+        if (Store.isReadOnlyEvent(occ.id)) { notes.push(`“${occ.title}” is from a read-only subscription`); continue; }
         if (occ.start == null) { notes.push(`“${occ.title}” is all-day — nothing to move`); continue; }
         const start = cmd.timeMinutes != null ? cmd.timeMinutes : occ.start;
         // Event end is stored as a wall-clock minute on its end day. Raw
@@ -215,6 +216,7 @@ const Assistant = (() => {
     if (type2() !== 'task') {
       for (const occ of Store.expand(ymd || ctx.today, ymd || ctx.today, { all: true })) {
         if (occ.isTask || occ.isHoliday || !matchesTitle(occ.title, needle)) continue;
+        if (Store.isReadOnlyEvent(occ.id)) { notes.push(`“${occ.title}” is from a read-only subscription`); continue; }
         if (occ.start == null) continue;
         changes.push({
           kind: 'event_move', eventId: occ.id, scope: 'this',
@@ -341,6 +343,7 @@ const Assistant = (() => {
 
     for (const ev of Store.events()) {
       if (!matchesTitle(ev.title, needle)) continue;
+      if (Store.isReadOnlyEvent(ev.id)) { notes.push(`“${ev.title}” is from a read-only subscription`); continue; }
       if (ev.recur) {
         const slots = Recur.expand(ev.recur, ev.date, U.addDays(after, 1), horizon, { tz: TZ.zoneOf(ev), startMin: ev.start });
         for (const d of slots) changes.push({ kind: 'event_exdate', eventId: ev.id, date: d, label: `Cancel “${ev.title}” on ${U.fmtDayShort(d)}` });

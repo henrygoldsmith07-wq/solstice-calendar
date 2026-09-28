@@ -14,9 +14,14 @@ globalThis.localStorage = {
 const path = require('path');
 const ROOT = __dirname + '/..';
 for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
-  'idb.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'routines.js']) require(ROOT + '/js/' + f);
+  'idb.js', 'holidays.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'routines.js']) require(ROOT + '/js/' + f);
 const U = globalThis.U, IDB = globalThis.IDB, Store = globalThis.Store, Routines = globalThis.Routines;
-U.nowMin = () => 8 * 60;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+/* Freeze the calendar clock: every assertion below is about routine PERIOD
+   arithmetic (week boundaries, remaining horizon, catch-up spacing), so it must
+   not depend on which weekday the suite happens to run on. A mid-week anchor
+   keeps a full weekly period available and deterministic. */
+freezeClock(U, { today: FIXED_TODAY });
 
 let pass = 0, fail = 0;
 function eq(a, e, l) { if (JSON.stringify(a) === JSON.stringify(e)) pass++; else { fail++; console.error(`✗ ${l}\n   expected ${JSON.stringify(e)}\n   actual   ${JSON.stringify(a)}`); } }
@@ -47,22 +52,24 @@ const reset = () => Store.tx('reset', () => {
     reset();
     const r = Routines.setRoutine({ title: 'Biology revision', frequency: 2, durationMin: 45, minSpacingDays: 0 });
     const rep = Routines.materialize(r, today);
-    /* the period may be nearly over (e.g. a Sunday): in-period generation is
-       intentionally bounded by the days that remain */
+    /* In-period generation is deliberately bounded by the days that remain in
+       the period. With a frozen mid-week anchor a 2x/week routine always has
+       room for both occurrences, so the target is asserted outright — the
+       expectation no longer has to be computed from the wall clock. */
     const daysLeft = Math.round((new Date(Routines.periodEndOf(today, r) + 'T12:00:00Z')
       - new Date(today + 'T12:00:00Z')) / 86400000) + 1;
-    const want = Math.min(2, daysLeft);
-    eq(rep.created, want, 'deficit creates what fits inside the current period');
+    ok(daysLeft >= 2, 'anchor leaves room for the full weekly target');
+    eq(rep.created, 2, 'deficit creates the full target inside the current period');
     const occ = Store.tasks().filter(t => t.routineId === r.id);
-    eq(occ.length, want, 'occurrences are ordinary tasks with routineId');
+    eq(occ.length, 2, 'occurrences are ordinary tasks with routineId');
     ok(occ.every(t => t.blocks && t.blocks.length <= 1), 'scheduler owns placement (single block per occurrence, placement may defer to capacity)');
     eq(Routines.materialize(r, today).created, 0, 'no-op when nothing changed');
-    eq(Store.tasks().filter(t => t.routineId === r.id).length, want, 're-materialize does NOT duplicate occurrences');
+    eq(Store.tasks().filter(t => t.routineId === r.id).length, 2, 're-materialize does NOT duplicate occurrences');
     // done ones count toward the target
     Store.completeBlock(occ[0].id, 0);
     const rep2 = Routines.materialize(r, today);
     eq(rep2.created, 0, 'completed occurrence counts; deficit shrinks');
-    eq(Store.tasks().filter(t => t.routineId === r.id).length, want, 'no duplicate after completion');
+    eq(Store.tasks().filter(t => t.routineId === r.id).length, 2, 'no duplicate after completion');
   }
 
   /* ---------- 3. §22 worked example: missed Friday, Sat/Sun left → ONE catch-up ---------- */
@@ -115,16 +122,13 @@ const reset = () => Store.tx('reset', () => {
     reset();
     const r = Routines.setRoutine({ title: 'Gym', frequency: 3, durationMin: 60 });
     Routines.materialize(r, today);
-    /* bounded by remaining days in the period — see test 2 */
-    const daysLeft5 = Math.round((new Date(Routines.periodEndOf(today, r) + 'T12:00:00Z')
-      - new Date(today + 'T12:00:00Z')) / 86400000) + 1;
-    const baseline = Math.min(3, daysLeft5);
-    eq(Store.tasks().filter(t => t.routineId === r.id).length, baseline, 'baseline occurrences within period');
+    /* the frozen mid-week anchor leaves the whole weekly target reachable */
+    eq(Store.tasks().filter(t => t.routineId === r.id).length, 3, 'baseline occurrences within period');
     // change settings (version bumps)
     const r2 = Routines.setRoutine({ ...r, frequency: 2 });
     Routines.materialize(r2, today);
     const pend = Store.tasks().filter(t => t.routineId === r.id && !(t.blocks || []).every(b => b.done));
-    eq(pend.length, Math.min(2, daysLeft5), 'old-version pending pruned and target respected (no duplicates)');
+    eq(pend.length, 2, 'old-version pending pruned and target respected (no duplicates)');
     // frequency lowered below open count → extras trimmed
     const r3 = Routines.setRoutine({ ...r, frequency: 1 });
     Routines.materialize(r3, today);
@@ -137,12 +141,17 @@ const reset = () => Store.tx('reset', () => {
     const r = Routines.setRoutine({ title: 'Stretch', frequency: 2, durationMin: 20 });
     Routines.materialize(r, today);
     const occ = Store.tasks().filter(t => t.routineId === r.id);
+    /* 2x/week against a mid-week anchor: one done, one still pending. Asserting
+       the precondition explicitly means the case below can never silently
+       degrade into a single-occurrence no-op. */
+    eq(occ.length, 2, 'routine materialized a done + pending pair');
     Store.completeBlock(occ[0].id, 0);
     const doneId = occ[0].id;
+    const pendingId = occ[1].id;
+    ok(!!Store.findTask(pendingId), 'pending occurrence exists before removal');
     Routines.removeRoutine(r.id);
-    eq(Store.getRoutine ? undefined : undefined, undefined, 'noop guard');
     ok(!Routines.listRoutines().some(x => x.id === r.id), 'routine row removed');
-    ok(!Store.findTask(occ[1].id), 'pending occurrence removed with the routine');
+    ok(!Store.findTask(pendingId), 'pending occurrence removed with the routine');
     ok(Store.findTask(doneId), 'completed occurrence (real history) is kept');
   }
 

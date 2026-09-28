@@ -14,7 +14,7 @@ const path = require('path');
 const fs = require('fs');
 const ROOT = path.join(__dirname, '..');
 for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
-  'idb.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'routines.js']) require(ROOT + '/js/' + f);
+  'idb.js', 'holidays.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'routines.js']) require(ROOT + '/js/' + f);
 const U = globalThis.U, IDB = globalThis.IDB, Store = globalThis.Store, Recovery = globalThis.Recovery;
 U.nowMin = () => 8 * 60;
 

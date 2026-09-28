@@ -251,7 +251,12 @@ const MicrosoftAdapter = {
       const j = await safeJson(r);
       for (const it of (j.value || [])) {
         if (!it || !it.id) { malformed++; continue; }
-        if (it['@removed'] || it.isCancelled) { deleted.push(it.id); continue; }
+        if (it['@removed']) { deleted.push(it.id); continue; }
+        // A cancelled detached occurrence still carries seriesMasterId +
+        // originalStart and must reach the recurrence core so it can become
+        // an EXDATE on the master. Only standalone/master cancellations are
+        // ordinary remote deletions here.
+        if (it.isCancelled && !it.seriesMasterId) { deleted.push(it.id); continue; }
         if (!inHorizon(it.start, it.end)) continue;
         events.push(this.toLocal(it));
       }
@@ -274,7 +279,11 @@ const MicrosoftAdapter = {
       location: (it.location && it.location.displayName) || '',
       recurrence: it.recurrence ? [it.recurrence] : null,   // Graph pattern object, kept verbatim
       recurringEventId: it.seriesMasterId || null,
-      originalStart: it.originalStart || null,
+      // Graph exposes originalStart as a DateTimeOffset string, while the
+      // shared recurrence core consumes provider-neutral date/dateTime fields.
+      originalStart: typeof it.originalStart === 'string'
+        ? { dateTime: it.originalStart }
+        : (it.originalStart || null),
       isAllDay: !!it.isAllDay,                              // §3: carried through explicitly
       start: it.start || {},
       end: it.end || {},
@@ -437,6 +446,12 @@ const Sync = (() => {
           localCalId: sel[c.remoteCalendarId] && sel[c.remoteCalendarId].localCalId || null
         }]))
     });
+    const conn = S().getSyncRow(connKey(provider));
+    for (const c of calendars) {
+      if (conn.calendars[c.remoteCalendarId] && conn.calendars[c.remoteCalendarId].selected) {
+        ensureLocalCalendar(provider, c.remoteCalendarId);
+      }
+    }
     return calendars;
   }
 
@@ -461,8 +476,9 @@ const Sync = (() => {
     if (!conn) return;
     const cals = conn.calendars || {};
     if (cals[remoteCalendarId]) cals[remoteCalendarId].selected = !!selected;
-    else cals[remoteCalendarId] = { name: remoteCalendarId, selected: !!selected };
+    else cals[remoteCalendarId] = { name: remoteCalendarId, selected: !!selected, localCalId: null };
     S().setSyncRow(connKey(provider), { ...conn, calendars: cals });
+    if (selected) ensureLocalCalendar(provider, remoteCalendarId);
   }
 
   /* ---------- local model conversion ---------- */
@@ -511,7 +527,9 @@ const Sync = (() => {
     }
     const patch = applyRemoteToLocal(remoteRow);
     const overrides = { ...(masterEv.overrides || {}) };
-    overrides[origDate] = { ...(overrides[origDate] || {}), ...patch, date: origDate };
+    // The override KEY identifies the original recurrence slot. patch.date is
+    // the occurrence's current destination and must survive cross-day moves.
+    overrides[origDate] = { ...(overrides[origDate] || {}), ...patch };
     mutateStore(() => S().updateEvent(masterEv.id, { overrides }));
     return { applied: true, override: origDate };
   }
@@ -618,13 +636,28 @@ const Sync = (() => {
 
   /* ---------- conflict policy (§17) ---------- */
 
-  function recordConflict(p, c, r, localEv, remoteRow) {
+  function recordConflict(p, c, r, localEv, remoteRow, opts = {}) {
+    let remote = null;
+    if (remoteRow) {
+      const cls = classifyRemote(p, remoteRow);
+      remote = {
+        ...JSON.parse(JSON.stringify(remoteRow)),
+        remoteEventId: r,
+        remoteVersion: remoteRow.remoteVersion,
+        recur: cls.recur,
+        exdates: cls.exdates,
+        kind: cls.kind,
+        providerOwned: cls.providerOwned || false
+      };
+    }
     S().setSyncRow(cflKey(p, c, r), {
       provider: p, remoteCalendarId: c, remoteEventId: r,
       local: localEv ? { id: localEv.id, title: localEv.title, date: localEv.date,
-        start: localEv.start, end: localEv.end, updated: localEv.updated } : null,
-      remote: remoteRow ? { remoteEventId: r, title: remoteRow.title,
-        start: remoteRow.start, end: remoteRow.end, remoteVersion: remoteRow.remoteVersion } : null,
+        start: localEv.start, end: localEv.end, enddate: localEv.enddate,
+        calId: localEv.calId, updated: localEv.updated } : null,
+      remote,
+      remoteDeleted: !!opts.remoteDeleted,
+      remoteUnavailable: !remoteRow && !opts.remoteDeleted,
       detectedAt: Date.now()
     });
     const m = mapOf(p, c, r);
@@ -661,14 +694,31 @@ const Sync = (() => {
         m.lastSyncedAt = Date.now();
         setMap(provider, remoteCalendarId, remoteEventId, m);
       }
-    } else if (choice === 'remote' && cfl.remote) {
-      if (m && m.localId) {
-        const ev = S().findEvent(m.localId);
-        if (ev) mutateStore(() => S().removeEvent(m.localId));
+    } else if (choice === 'remote') {
+      if (cfl.remoteDeleted) {
+        if (m && m.localId) {
+          const ev = S().findEvent(m.localId);
+          if (ev) mutateStore(() => S().removeEvent(m.localId));
+          S().delSyncRow(localKey(provider, m.localId));
+        }
+        S().delSyncRow(mapKey(provider, remoteCalendarId, remoteEventId));
+      } else if (cfl.remote) {
+        let priorCalId = null;
+        if (m && m.localId) {
+          const ev = S().findEvent(m.localId);
+          priorCalId = ev && ev.calId;
+          if (ev) mutateStore(() => S().removeEvent(m.localId));
+        }
+        const adopted = createLocalFromRemote(provider, remoteCalendarId, cfl.remote);
+        if (adopted && priorCalId && S().calById(priorCalId)) {
+          mutateStore(() => S().updateEvent(adopted.id, { calId: priorCalId }));
+        }
+      } else {
+        // A stale push detected that the provider changed, but no current
+        // provider snapshot is available yet. Do not pretend that choosing
+        // "remote" resolved anything; the next pull must supply the value.
+        return false;
       }
-      const remoteRow = { remoteEventId, remoteVersion: cfl.remote.remoteVersion, title: cfl.remote.title,
-        start: cfl.remote.start, end: cfl.remote.end, status: 'confirmed' };
-      createLocalFromRemote(provider, remoteCalendarId, remoteRow);
     }
     S().delSyncRow(cflKey(provider, remoteCalendarId, remoteEventId));
     return true;
@@ -836,7 +886,15 @@ const Sync = (() => {
         const out = applySeriesException({ ...remoteRow, status: remoteRow.status }, masterMap);
         if (out.applied) report.pulled++;
         const m = masterMap;
-        if (m) { m.remoteVersion = version; m.lastSyncedVersion = version; m.lastSyncedAt = Date.now(); m.syncStatus = 'synced'; setMap(provider, remoteCalendarId, remoteRow.recurringEventId, m); }
+        if (m && out.applied) {
+          const masterEv = m.localId ? S().findEvent(m.localId) : null;
+          if (masterEv) m.localSig = localSignature(masterEv);
+          // The exception has its own provider version/identity. Never replace
+          // the master map's remoteVersion with an exception version.
+          m.lastSyncedAt = Date.now();
+          m.syncStatus = 'synced';
+          setMap(provider, remoteCalendarId, remoteRow.recurringEventId, m);
+        }
         continue;
       }
 
@@ -876,7 +934,10 @@ const Sync = (() => {
       if (!m) continue;
       const localEv = m.localId ? S().findEvent(m.localId) : null;
       const localChanged = localEv && localSignature(localEv) !== m.localSig;
-      if (localChanged) { recordConflict(provider, remoteCalendarId, r, localEv, null); report.conflicts++; }
+      if (localChanged) {
+        recordConflict(provider, remoteCalendarId, r, localEv, null, { remoteDeleted: true });
+        report.conflicts++;
+      }
       else {
         if (localEv) { mutateStore(() => S().removeEvent(localEv.id)); report.deleted++; }
         S().delSyncRow(mapKey(provider, remoteCalendarId, r));
@@ -977,11 +1038,14 @@ const Sync = (() => {
         }
         try { return await flushQueue(p, t); } catch (e) { return 0; }
       }
-      if (!rev && selected !== false && kind !== 'delete') {
-        // new local event in a connected, selected calendar → pushCreate
-        const defaultCal = Object.keys(status.calendars)[0];
-        if (!defaultCal) continue;
-        enqueue({ provider: p, remoteCalendarId: defaultCal, remoteEventId: null, localId, kind: 'create' });
+      if (!rev && kind !== 'delete') {
+        const ev = S().findEvent(localId);
+        if (!ev) continue;
+        const target = Object.entries(status.calendars)
+          .find(([, info]) => info && info.selected && info.localCalId === ev.calId);
+        if (!target) continue; // local-only calendar, or provider calendar not selected
+        const remoteCalendarId = target[0];
+        enqueue({ provider: p, remoteCalendarId, remoteEventId: null, localId, kind: 'create' });
         try { return await flushQueue(p, t); } catch (e) { return 0; }
       }
     }
@@ -1004,7 +1068,9 @@ const Sync = (() => {
     const lines = [];
     lines.push('Time');
     lines.push('  Local:  ' + (localTime || '(deleted here)'));
-    lines.push('  ' + (PROVIDER_LABELS[c.provider] || c.provider) + ': ' + (remoteTime || '(deleted remotely)'));
+    const remoteLabel = remoteTime || (c.remoteDeleted ? '(deleted remotely)'
+      : c.remoteUnavailable ? '(changed remotely — refresh required)' : '(unavailable)');
+    lines.push('  ' + (PROVIDER_LABELS[c.provider] || c.provider) + ': ' + remoteLabel);
     lines.push('Title' + (c.local && c.remote && c.local.title !== c.remote.title ? '' : ' (unchanged)'));
     lines.push('  Local:  ' + ((c.local && c.local.title) || '(none)'));
     lines.push('  ' + (PROVIDER_LABELS[c.provider] || c.provider) + ': ' + ((c.remote && c.remote.title) || '(none)'));

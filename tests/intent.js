@@ -12,7 +12,7 @@ globalThis.localStorage = {
 };
 
 const ROOT = __dirname + '/..';
-for (const f of ['util.js','tz.js','recurrence.js','idb.js','store.js','nlp.js','scheduler.js','ai.js','intent.js']) {
+for (const f of ['util.js','tz.js','recurrence.js','idb.js','holidays.js', 'store.js','nlp.js','scheduler.js','ai.js','intent.js']) {
   require(ROOT + '/js/' + f);
 }
 
@@ -52,6 +52,86 @@ const LABELED = require('./fixtures/intent-labels.js').FIXTURES;
       'event_create: default-calendar event is visible in normal expansion');
     Store.removeEvent(ev.id);
     eq(Store.events().length, before, 'event_create fixture cleaned up');
+  }
+
+  /* ---- mutating specialists respect read-only subscriptions ---- */
+  {
+    const ev = Store.addEvent({
+      title: 'Read only school meeting', date: U.addDays(U.today(), 2),
+      start: 600, end: 660, calId: 'sub:test', subId: 'test-sub',
+      recur: null, exdates: [], overrides: {}
+    });
+    const del = Intent.specialize('delete-event', { ok: true }, { today: U.today() },
+      'delete Read only school meeting');
+    eq(del.changes.length, 0, 'delete-event: no destructive proposal for subscribed event');
+    ok(del.notes.some(n => /read-only subscription/i.test(n)),
+      'delete-event: explains subscribed event is read-only');
+    Store.removeEvent(ev.id);
+  }
+
+  /* ---- dated event mutations target real occurrences only ---- */
+  {
+    const today = U.today();
+    const tomorrow = U.addDays(today, 1);
+    const later = U.addDays(today, 2);
+    const calId = Store.cals()[0].id;
+    const a = Store.addEvent({ title: 'Targeted dentist', date: tomorrow, start: 600, end: 660, calId });
+    const b = Store.addEvent({ title: 'Targeted dentist', date: later, start: 600, end: 660, calId });
+
+    eq(Store.occurrenceOf(a.id, later), null,
+      'occurrenceOf: non-recurring event is not fabricated on an arbitrary date');
+
+    const oneDay = Intent.specialize('delete-event', { ok: true }, { today },
+      'delete Targeted dentist tomorrow');
+    eq(oneDay.changes.map(c => c.eventId), [a.id],
+      'delete-event: date qualifier selects only the event actually on that date');
+
+    const recur = Store.addEvent({
+      title: 'Targeted standup', date: tomorrow, start: 540, end: 570, calId,
+      recur: { freq: 'D', interval: 1 }, exdates: [], overrides: {}
+    });
+    const oneOccurrence = Intent.specialize('delete-event', { ok: true }, { today },
+      'delete Targeted standup tomorrow');
+    eq(oneOccurrence.changes.map(c => [c.kind, c.eventId, c.date]),
+      [['event_exdate', recur.id, tomorrow]],
+      'delete-event: dated recurring deletion excludes one occurrence, not the whole series');
+
+    const isoDate = U.addDays(today, 5);
+    eq(Intent._extractKeywords('delete Targeted dentist ' + isoDate, { today }).date, isoDate,
+      'intent keywords: explicit ISO date is retained as the target date');
+
+    Store.removeEvent(a.id); Store.removeEvent(b.id); Store.removeEvent(recur.id);
+  }
+
+  /* ---- ambiguous mutations never fan out destructively ---- */
+  {
+    const today = U.today();
+    const calId = Store.cals()[0].id;
+    const a = Store.addEvent({
+      title: 'Ambiguous project review', date: U.addDays(today, 3),
+      start: 600, end: 660, calId
+    });
+    const b = Store.addEvent({
+      title: 'Ambiguous project review follow-up', date: U.addDays(today, 4),
+      start: 600, end: 660, calId
+    });
+
+    const del = Intent.specialize('delete-event', { ok: true }, { today },
+      'delete Ambiguous project review');
+    eq(del.changes.length, 0,
+      'delete-event: partial-title ambiguity does not delete multiple events');
+    ok(del.notes.some(n => /Found 2 events/i.test(n) && /specific/i.test(n)),
+      'delete-event: ambiguity asks for a more specific target');
+
+    const upd = Intent.specialize('update-event',
+      { ok: true, date: null, start: 15 * 60, end: 16 * 60 },
+      { today }, 'move Ambiguous project review to 3pm');
+    eq(upd.changes.length, 0,
+      'update-event: partial-title ambiguity does not move multiple events');
+    ok(upd.notes.some(n => /Found 2 events/i.test(n)),
+      'update-event: ambiguity is surfaced instead of silently fanning out');
+
+    Store.removeEvent(a.id); Store.removeEvent(b.id);
   }
 
   /* ---- taxonomy versioning ---- */

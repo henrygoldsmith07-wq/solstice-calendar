@@ -11,7 +11,7 @@ globalThis.localStorage = {
 };
 const ROOT = __dirname + '/..';
 for (const f of ['util.js','tz.js','recurrence.js','scheduler.js','analytics.js','learning.js',
-  'idb.js','store.js','planning.js','ledger.js','recovery.js','monitor.js']) require(ROOT+'/js/'+f);
+  'idb.js','holidays.js', 'store.js','planning.js','ledger.js','recovery.js','monitor.js']) require(ROOT+'/js/'+f);
 const U = globalThis.U, Store = globalThis.Store, Planning = globalThis.Planning,
   Scheduler = globalThis.Scheduler, Learning = globalThis.Learning;
 U.nowMin = () => 8 * 60; // deterministic clock: scheduler floors "today" at now (§2)

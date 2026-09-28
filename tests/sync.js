@@ -13,7 +13,7 @@ globalThis.localStorage = {
 const path = require('path');
 const ROOT = __dirname + '/..';
 for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
-  'idb.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'sync-dates.js', 'sync-recurrence.js', 'sync.js']) require(ROOT + '/js/' + f);
+  'idb.js', 'holidays.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'sync-dates.js', 'sync-recurrence.js', 'sync.js']) require(ROOT + '/js/' + f);
 const U = globalThis.U, IDB = globalThis.IDB, Store = globalThis.Store, Sync = globalThis.Sync;
 U.nowMin = () => 8 * 60;
 
@@ -27,7 +27,7 @@ async function reload() { IDB._reset(); await Store.init(); }
    transport exactly like Google/Microsoft adapters (so a dead transport
    really is offline) ---- */
 function makeFakeAdapter() {
-  const state = { seq: 1, events: new Map(), deleted: [], calls: [], reset: false };
+  const state = { seq: 1, events: new Map(), deleted: [], calls: [], createCalendarIds: [], reset: false };
   return {
     provider: 'fake',
     remoteIdOf: r => r.remoteEventId,
@@ -45,6 +45,7 @@ function makeFakeAdapter() {
       return { events: r.events, deleted: dels, cursor: { token: 't' + (state.seq++) } };
     },
     async pushCreate(t, calId, remoteEvent) {
+      state.createCalendarIds.push(calId);
       const r = await t.fetch('fake://create', { body: remoteEvent });
       return r;
     },
@@ -88,6 +89,9 @@ const onlineTransport = () => fakeTransport(A);
   {
     const cals = await Sync.connect('fake', { transport: onlineTransport(), accountLabel: 'tester@x' });
     eq(cals.length, 1, 'listCalendars returns the fake calendar');
+    const connectedCal = Store.getSyncRow('conn:fake').calendars.cal1;
+    ok(connectedCal.localCalId && Store.calById(connectedCal.localCalId),
+      'connect creates a local counterpart for an empty selected remote calendar');
     A.state.events.set('cal1', [
       { remoteEventId: 'r1', remoteVersion: 'e1', title: 'Remote standup', start: { dateTime: U.addDays(U.today(), 1) + 'T09:00:00' }, end: { dateTime: U.addDays(U.today(), 1) + 'T09:30:00' } }
     ]);
@@ -206,7 +210,9 @@ const onlineTransport = () => fakeTransport(A);
 
   /* ---------- . offline local change → queued → survives reload → pushes ---------- */
   {
-    const ev = Store.addEvent({ title: 'Queued creation', date: U.addDays(U.today(), 2), start: 480, end: 540 });
+    const providerCalId = Store.getSyncRow('conn:fake').calendars.cal1.localCalId;
+    const ev = Store.addEvent({ title: 'Queued creation', calId: providerCalId,
+      date: U.addDays(U.today(), 2), start: 480, end: 540 });
     // offline push: queue grows, nothing lost
     await Sync.pushLocalChange(ev.id, 'update', offlineTransport).catch(() => {});
     ok(Sync.queueDepth() >= 1, 'offline change is queued, not dropped');
@@ -237,7 +243,9 @@ const onlineTransport = () => fakeTransport(A);
 
   /* ---------- . version verification: stale push becomes conflict ---------- */
   {
-    const ev = Store.addEvent({ title: 'Stale check', date: U.addDays(U.today(), 3), start: 480, end: 540 });
+    const providerCalId = Store.getSyncRow('conn:fake').calendars.cal1.localCalId;
+    const ev = Store.addEvent({ title: 'Stale check', calId: providerCalId,
+      date: U.addDays(U.today(), 3), start: 480, end: 540 });
     await Sync.pushLocalChange(ev.id, 'update', onlineTransport());
     const rev = Store.getSyncRow(`mapl:fake:${ev.id}`);
     const m = Store.getSyncRow(`map:fake:cal1:${rev.remoteEventId}`);
@@ -249,6 +257,12 @@ const onlineTransport = () => fakeTransport(A);
     ok(Sync.listConflicts().some(c => c.remoteEventId === rev.remoteEventId),
       'stale push detected; recorded as conflict instead of clobbering the external edit');
     eq(Store.findEvent(ev.id).title, 'Stale check (edited)', 'local change retained through the stale push');
+    const unavailable = Sync.listConflicts().find(c => c.remoteEventId === rev.remoteEventId);
+    ok(unavailable.remoteUnavailable, 'stale push conflict marks remote snapshot as unavailable');
+    eq(await Sync.resolveConflict('fake', 'cal1', rev.remoteEventId, 'remote', onlineTransport()), false,
+      'cannot choose remote without a current provider snapshot');
+    ok(Sync.listConflicts().some(c => c.remoteEventId === rev.remoteEventId),
+      'unresolved remote choice keeps the conflict visible');
     await Sync.resolveConflict('fake', 'cal1', rev.remoteEventId, 'local', onlineTransport());
     eq(Sync.listConflicts().length, 0, 'conflict resolved explicitly');
     await Store.flush();
@@ -257,8 +271,10 @@ const onlineTransport = () => fakeTransport(A);
   /* ---------- . recurring occurrence edits are real local sync changes ---------- */
   {
     const slot = U.addDays(U.today(), 7);
+    const providerCalId = Store.getSyncRow('conn:fake').calendars.cal1.localCalId;
     const ev = Store.addEvent({
       title: 'Recurring sync exception', date: slot, start: 540, end: 600,
+      calId: providerCalId,
       recur: { freq: 'W', interval: 1, byday: [U.BYDAY[U.dowOf(slot)]] },
       exdates: [], overrides: {}
     });
@@ -305,6 +321,162 @@ const onlineTransport = () => fakeTransport(A);
       'remote update after keep-local resolution does not repeat the old conflict');
     eq(Store.findEvent(ev.id).title, 'Recurring sync exception remote follow-up',
       'unchanged local series accepts later remote updates after rebaseline');
+  }
+
+  /* ---------- . keep-remote preserves full remote metadata ---------- */
+  {
+    const calId = Store.cals()[0].id;
+    const ev = Store.addEvent({
+      title: 'Metadata baseline', notes: 'Local notes', location: 'Local room',
+      calId, date: U.addDays(U.today(), 5), start: 600, end: 660
+    });
+    await Sync.pushLocalChange(ev.id, 'update', onlineTransport());
+    const rev = Store.getSyncRow(`mapl:fake:${ev.id}`);
+    Store.updateEvent(ev.id, { title: 'Metadata local edit' });
+
+    A.state.events.set('cal1', [{
+      remoteEventId: rev.remoteEventId,
+      remoteVersion: 'metadata-remote-v2',
+      title: 'Metadata remote winner',
+      notes: 'Remote notes preserved',
+      location: 'Remote lab',
+      start: { dateTime: ev.date + 'T11:00:00' },
+      end: { dateTime: ev.date + 'T12:00:00' }
+    }]);
+    const rep = await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    eq(rep.conflicts, 1, 'metadata conflict detected');
+    const cfl = Sync.listConflicts().find(c2 => c2.remoteEventId === rev.remoteEventId);
+    eq([cfl.remote.notes, cfl.remote.location],
+      ['Remote notes preserved', 'Remote lab'],
+      'conflict snapshot keeps normalized remote metadata');
+
+    await Sync.resolveConflict('fake', 'cal1', rev.remoteEventId, 'remote', onlineTransport());
+    const remap = Store.getSyncRow(`map:fake:cal1:${rev.remoteEventId}`);
+    const adopted = Store.findEvent(remap.localId);
+    eq([adopted.title, adopted.notes, adopted.location],
+      ['Metadata remote winner', 'Remote notes preserved', 'Remote lab'],
+      'keep-remote resolution preserves title, notes and location');
+    eq(adopted.calId, calId, 'keep-remote resolution preserves the local calendar assignment');
+  }
+
+  /* ---------- . confirmed remote deletion can be accepted ---------- */
+  {
+    const ev = Store.addEvent({
+      title: 'Remote delete winner', calId: Store.cals()[0].id,
+      date: U.addDays(U.today(), 6), start: 720, end: 780
+    });
+    await Sync.pushLocalChange(ev.id, 'update', onlineTransport());
+    const rev = Store.getSyncRow(`mapl:fake:${ev.id}`);
+    Store.updateEvent(ev.id, { title: 'Locally changed before remote delete' });
+
+    A.state.deleted.push(rev.remoteEventId);
+    const rep = await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    eq(rep.conflicts, 1, 'remote deletion conflicts with an unsynced local edit');
+    const cfl = Sync.listConflicts().find(c2 => c2.remoteEventId === rev.remoteEventId);
+    ok(cfl && cfl.remoteDeleted, 'conflict records a confirmed remote deletion');
+
+    await Sync.resolveConflict('fake', 'cal1', rev.remoteEventId, 'remote', onlineTransport());
+    eq(Store.findEvent(ev.id), undefined, 'keep-remote on a deletion removes the local event');
+    eq(Store.getSyncRow(`map:fake:cal1:${rev.remoteEventId}`), undefined,
+      'accepted remote deletion removes the forward mapping');
+    eq(Store.getSyncRow(`mapl:fake:${ev.id}`), undefined,
+      'accepted remote deletion removes the reverse mapping');
+    ok(!Sync.listConflicts().some(c2 => c2.remoteEventId === rev.remoteEventId),
+      'accepted remote deletion clears the conflict');
+  }
+
+  /* ---------- remote recurring exceptions preserve destination + master version ---------- */
+  {
+    const date = U.addDays(U.today(), 8);
+    A.state.events.set('cal1', [{
+      remoteEventId: 'master-ex',
+      remoteVersion: 'master-v1',
+      title: 'Exception series master',
+      start: { dateTime: date + 'T09:00:00' },
+      end: { dateTime: date + 'T10:00:00' }
+    }]);
+    await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+
+    const masterMapBefore = Store.getSyncRow('map:fake:cal1:master-ex');
+    ok(masterMapBefore && masterMapBefore.localId, 'recurring master receives a sync mapping');
+    eq([masterMapBefore.remoteVersion, masterMapBefore.lastSyncedVersion],
+      ['master-v1', 'master-v1'], 'master mapping starts on the master provider version');
+
+    const movedDate = U.addDays(date, 1);
+    A.state.events.set('cal1', [{
+      remoteEventId: 'exception-ex-1',
+      remoteVersion: 'exception-v9',
+      recurringEventId: 'master-ex',
+      originalStart: { dateTime: date + 'T09:00:00' },
+      title: 'Exception moved',
+      start: { dateTime: movedDate + 'T11:00:00' },
+      end: { dateTime: movedDate + 'T12:00:00' }
+    }]);
+    const exRep = await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    eq(exRep.pulled, 1, 'remote recurring exception applied');
+
+    const master = Store.findEvent(masterMapBefore.localId);
+    ok(master.overrides && master.overrides[date], 'remote exception attaches under original recurrence slot');
+    eq([master.overrides[date].date, master.overrides[date].start, master.overrides[date].end],
+      [movedDate, 660, 720], 'cross-day remote exception preserves its moved destination');
+
+    const masterMapAfterException = Store.getSyncRow('map:fake:cal1:master-ex');
+    eq([masterMapAfterException.remoteVersion, masterMapAfterException.lastSyncedVersion],
+      ['master-v1', 'master-v1'],
+      'exception provider version never overwrites the master mapping version');
+
+    A.state.events.set('cal1', [{
+      remoteEventId: 'master-ex',
+      remoteVersion: 'master-v2',
+      title: 'Exception master refreshed',
+      start: { dateTime: date + 'T09:00:00' },
+      end: { dateTime: date + 'T10:00:00' }
+    }]);
+    const masterRep = await Sync.syncCalendar('fake', 'cal1', onlineTransport());
+    eq(masterRep.conflicts, 0, 'later master version is not confused with exception version');
+    eq(Store.findEvent(masterMapBefore.localId).title, 'Exception master refreshed',
+      'later master update is adopted normally');
+    eq(Store.getSyncRow('map:fake:cal1:master-ex').remoteVersion, 'master-v2',
+      'master mapping advances only when the master itself advances');
+  }
+
+  /* ---------- Microsoft DateTimeOffset exception identity reaches recurrence core ---------- */
+  {
+    const ms = globalThis.SyncAdapters.microsoft.toLocal({
+      id: 'ms-exception-1',
+      changeKey: 'ck-ex-1',
+      subject: 'Moved Outlook occurrence',
+      seriesMasterId: 'ms-master-1',
+      originalStart: '2026-10-12T09:00:00.0000000Z',
+      start: { dateTime: '2026-10-13T11:00:00.0000000', timeZone: 'UTC' },
+      end: { dateTime: '2026-10-13T12:00:00.0000000', timeZone: 'UTC' }
+    });
+    eq(ms.originalStart, { dateTime: '2026-10-12T09:00:00.0000000Z' },
+      'Microsoft adapter normalizes originalStart string to shared dateTime shape');
+  }
+
+  /* ---------- . connected provider does not upload local-only calendar events ---------- */
+  {
+    const localCal = Store.addCal('Local only routing fixture', '#123456');
+    const ev = Store.addEvent({
+      title: 'Stay local', calId: localCal.id,
+      date: U.addDays(U.today(), 4), start: 600, end: 660
+    });
+    const createsBefore = A.state.calls.filter(x => x === 'create').length;
+    const calIdsBefore = A.state.createCalendarIds.length;
+    await Sync.pushLocalChange(ev.id, 'update', onlineTransport());
+    eq(A.state.calls.filter(x => x === 'create').length, createsBefore,
+      'local-only event is not pushed merely because a provider is connected');
+    eq(A.state.createCalendarIds.length, calIdsBefore,
+      'local-only event never chooses a remote calendar');
+    eq(Store.getSyncRow(`mapl:fake:${ev.id}`), undefined,
+      'local-only event receives no remote mapping');
+
+    const providerCalId = Store.getSyncRow('conn:fake').calendars.cal1.localCalId;
+    Store.updateEvent(ev.id, { calId: providerCalId });
+    await Sync.pushLocalChange(ev.id, 'update', onlineTransport());
+    eq(A.state.createCalendarIds.at(-1), 'cal1',
+      'moving a new event onto the mapped provider calendar creates it in that exact remote calendar');
   }
 
   /* ---------- . local-only mode untouched ---------- */
