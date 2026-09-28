@@ -172,5 +172,39 @@ for (const f of workflows) {
     'release gate runs the single consolidated verify:browser gate');
 }
 
+/* ---------- documentation must not drift from the code ----------
+   The README makes concrete, checkable claims (schema version, lint scope,
+   which modules exist). Those rot silently. Assert the ones that are cheap to
+   verify exactly, so a stale README fails the build instead of misleading. */
+{
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  const idb = fs.readFileSync(path.join(ROOT, 'js', 'idb.js'), 'utf8');
+
+  const version = (idb.match(/const VERSION = (\d+)/) || [])[1];
+  ok(!!version, 'idb.js declares a VERSION constant');
+  ok(new RegExp('schemaVersion`?\\s*' + version + '\\b').test(idb) ||
+     new RegExp('schemaVersion ' + version + '\\b').test(idb),
+    `js/idb.js header states the real schemaVersion (${version}), not a stale one`);
+  ok(new RegExp('`solstice` database, `schemaVersion` ' + version + '\\b').test(readme),
+    `README quotes the real schemaVersion (${version})`);
+
+  // lint now covers api/ too; the README must say so
+  ok(/eslint/i.test(readme) && /api\//.test(readme),
+    'README documents that lint covers api/ as well as js/');
+
+  // every js/ module referenced in the module list must actually exist
+  const listed = [...readme.matchAll(/`(js\/[a-z0-9-]+\.js)`/g)].map(m => m[1]);
+  ok(listed.length > 0, 'README lists js/ modules');
+  const missing = listed.filter(p => !fs.existsSync(path.join(ROOT, p)));
+  eq(missing, [], 'every js/ module named in the README exists on disk');
+
+  // the status table must not advertise a capability the code lacks
+  for (const f of ['js/health.js', 'js/pressure.js', 'js/account.js']) {
+    ok(fs.existsSync(path.join(ROOT, f)) &&
+       readme.includes('`' + f + '`'),
+      `${f} exists and is documented`);
+  }
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exitCode = fail ? 1 : 0;

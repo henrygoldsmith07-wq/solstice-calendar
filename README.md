@@ -251,9 +251,9 @@ One authoritative path, in increasing cost. Each layer includes the ones above i
 
 | Command | Runs | When |
 |---|---|---|
-| `npm run lint` | ESLint over `js/` | every edit |
-| `npm run typecheck` | `tsc --checkJs` over `js/` + `server.js` | every edit |
-| `npm test` | every Node suite (66 files) | every edit |
+| `npm run lint` | ESLint over `js/` + `api/` | every edit |
+| `npm run typecheck` | `tsc --checkJs` over `js/` | every edit |
+| `npm test` | every Node suite (count enforced by `test-manifest.js`, not written here) | every edit |
 | `npm run verify` | lint + typecheck + `npm test` | before pushing |
 | `npm run verify:browser` | Playwright: functional + `@a11y` + `@perf`, desktop & mobile | before pushing |
 | `npm run verify:ci` | `verify` + `verify:browser` | CI (`.github/workflows/verify.yml`) |
@@ -329,6 +329,13 @@ tagged specs).
   repair, and an end-of-day review (done vs logged actual, what's still owed)
 - `js/ui.js`, `js/ui-tasks.js` — editor, popovers, dialogs, sidebar,
   search, settings; task panel + proposal review modal
+- `js/holidays.js` — computed US federal holidays (pure, memoised per year)
+- `js/health.js` — live plan-health chip for the header
+- `js/pressure.js` — per-day pressure: booked vs committed time
+- `js/account.js` — optional self-hosted account/sync client (see *Accounts & sync*)
+- `api/` — the OPTIONAL backend for that feature only: Google OAuth (PKCE),
+  session cookies, one snapshot per account. Never reached unless deployed and
+  configured; the rest of the app never calls it.
 - `js/app.js` — bootstrap, shortcuts, reminders, drag-drop import
 
 ## Status: what is actually built
@@ -349,8 +356,9 @@ So the claims above stay honest, the current state of each headline capability:
 | Shared calendars via a sync file | **Not implemented** |
 | PWA install + offline shell (service worker) | **Shipped** (secure origins only) |
 | Reminders with OS-level delivery while the app is closed | **Not implemented** — in-page scheduling only |
-
-## Roadmap ideas
+| Live plan health (header chip) | **Shipped** |
+| Day pressure (per-day dot) | **Shipped** |
+| Self-hosted Google account + cross-device sync | **Shipped**; optional, needs a backend you deploy — see *Accounts & sync* |
 
 ## Roadmap ideas
 
