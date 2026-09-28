@@ -99,7 +99,10 @@ const fire = (el, type, opts = {}) => {
   ok($$('#upcoming button').length > 0, 'up-next list rendered');
   /* Derive the expected week range from the view's own anchor instead of
      hard-coding a month: a literal month name made this assertion silently
-     wrong for ~10 months of the year. */
+     wrong for ~10 months of the year. Asserting exact equality against
+     U.fmtRange is strictly stronger than accepting either the long or the
+     abbreviated month form, and using the rendered anchor (not U.today())
+     keeps it correct after the view has been navigated. */
   {
     const ws = U.startOfWeek(Views.anchor(), Store.settings().weekStart);
     eq($('#view-title').textContent, U.fmtRange(ws, U.addDays(ws, 6)),

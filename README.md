@@ -1,10 +1,14 @@
 # Solstice Calendar
 
 A fast, local-first calendar web app — everything Google Calendar gives you for
-scheduling, plus the things it can't: **no account, no server, no tracking**.
-Your data lives in your browser's `localStorage` and stays on your machine —
-the only exception is the optional AI quick-add, which is off by default and
-sends exactly one sentence when you enable it (see *Data & privacy*).
+scheduling, plus the things it can't: **no account required, no tracking**.
+Your data lives in your browser's `localStorage` and stays on your machine.
+
+Two things can leave the device, both **off by default and opt-in**: the AI
+quick-add, which sends exactly one sentence when you enable it (see *Data &
+privacy*), and **optional Google sign-in for cross-device sync**, which only
+exists where a deployment configures a server for it (see *Accounts & sync*).
+Open `index.html` from disk and neither is reachable at all.
 
 ## Run it
 
@@ -26,7 +30,9 @@ Development and CI standardize on **Node.js >= 24.15** (`engines.node`,
 
 ## Deploy to Vercel
 
-The app is 100% static (no build step, no backend), so it deploys as-is:
+The frontend is a static site and deploys as-is. The **optional** self-hosted
+account/sync backend in `api/` is a separate concern — see *Accounts & sync*
+below; nothing in the app calls it unless you deploy and configure it:
 
 1. Go to [vercel.com/new](https://vercel.com/new) and import the
    **solstice-calendar** repository from your GitHub.
@@ -346,5 +352,45 @@ So the claims above stay honest, the current state of each headline capability:
 
 ## Roadmap ideas
 
+## Roadmap ideas
+
 Travel-time blocks, CalDAV, shared calendars via a sync file, and OS-level
 (background) reminder delivery through a native wrapper.
+
+## Accounts & sync (optional, self-hosted)
+
+Solstice is still local-first and still works with no account at all. Opening
+`index.html` from disk, or serving the repo statically without the functions in
+`api/`, reaches no endpoint and the account row never appears in Settings.
+
+Where it **is** deployed to a host that runs those functions, and
+`DATABASE_URL`, `AUTH_SECRET`, `AUTH_GOOGLE_ID` and `AUTH_GOOGLE_SECRET` are
+set, Settings gains an **Account & sync** row offering Google sign-in so one
+calendar follows you between devices.
+
+Sync carries exactly the backup that *Export backup (JSON)* already produces,
+and restoring goes through the same `Store.replaceData` path — including the
+undo — as a file you picked yourself. One shape, one restore path.
+
+Nothing is saved automatically: signing in uploads nothing, pressing **Save**
+does. If another device saved since this one last looked, the push is refused
+and you are asked rather than silently overwriting.
+
+### What the server learns, stated plainly
+
+This is a real change to the "no server" position taken elsewhere on this page,
+so it is worth being exact. Where sync is enabled and you sign in and press
+Save, the server stores **your email address and your calendar** — event
+titles, times and notes — as plain JSON. It is scoped to your account and
+nothing else can read it, but unlike the AI quick-add this is not one sentence,
+and it is **not** encrypted end-to-end: Solstice has no passphrase to encrypt
+it with. The optional Google/Outlook connectors described above are the
+no-backend alternative and remain the default.
+
+If that trade is not one you want, do not enable sync — everything else about
+the app is unchanged, and *Export backup (JSON)* still moves your calendar
+between devices with no server involved.
+
+Apply `database/migrations/001_accounts_and_sync.sql` before first use, and use
+`vercel dev` to exercise sign-in locally (`node server.js` serves the static app
+only, without `api/`).

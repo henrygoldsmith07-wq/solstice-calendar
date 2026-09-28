@@ -25,6 +25,9 @@ declare const Today: any;
 declare const Monitor: any;
 declare const Planning: any;
 
+/** js/account.js — optional Google account and sync. */
+declare const Account: any;
+
 declare const SyncDates: any;
 declare const SyncRecurrence: any;
 declare const Sync: any;

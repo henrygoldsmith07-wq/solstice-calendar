@@ -17,6 +17,7 @@ const MODULES = {
   ics: 'ICS', subscriptions: 'Subs', oauth: 'OAuth', 'sync-dates': 'SyncDates', 'sync-recurrence': 'SyncRecurrence', sync: 'Sync', routines: 'Routines', calibration: 'Calibration', views: 'Views', ui: 'UI',
   holidays: 'Holidays', pressure: 'Pressure',
   'ui-tasks': 'TaskUI', reminders: 'Reminders', assistant: 'Assistant',
+  account: 'Account',
   today: 'Today'
 };
 
