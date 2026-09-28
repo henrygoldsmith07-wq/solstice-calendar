@@ -1003,16 +1003,27 @@ const Store = (() => {
      Returns null when the row is unsalvageable (no usable date), in which case
      the caller quarantines it: a row we cannot place must be REPORTED, not
      stored-but-invisible. */
-  function restoreEvent(raw) {
+  function restoreEvent(raw, cals) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const ev = { ...raw };
     if (!YMD.test(String(ev.date || ''))) return null;   // unplaceable -> quarantine
     if (!ev.id) ev.id = U.uid();
     if (!ev.uid) ev.uid = ev.id;
-    if (!ev.calId) ev.calId = 'personal';
+    /* A row whose calId no longer exists would be filtered out of every normal
+       expand() — stored, but invisible in week/month views, which is exactly
+       the silent loss this path is being hardened against. Attach it to a real
+       visible calendar instead of inventing an id no calendar carries. */
+    if (!ev.calId || !(cals || []).some(c => c.id === ev.calId)) ev.calId = defaultCalId(cals);
     ev.created = ev.created || Date.now();
     ev.updated = ev.updated || ev.created;
     return normalize(ev);
+  }
+
+  /* first visible calendar, else the first calendar, else '' (no calendars) */
+  function defaultCalId(cals) {
+    const list = cals || [];
+    const vis = list.find(c => c.visible !== false);
+    return (vis || list[0] || {}).id || '';
   }
 
   function restoreTask(raw) {
@@ -1036,10 +1047,14 @@ const Store = (() => {
     const src = (data && typeof data === 'object') ? data : {};
     const inEvents = Array.isArray(src.events) ? src.events : [];
     const inTasks = Array.isArray(src.tasks) ? src.tasks : [];
+    /* Resolve the calendar set BEFORE normalising rows: a restored event whose
+       calId no longer exists must be re-attached to one of the calendars this
+       restore is actually installing, not to whatever happened to be loaded. */
+    const nextCals = Array.isArray(src.cals) && src.cals.length ? src.cals : seed().cals;
     const keptEvents = [], keptTasks = [];
     let dropped = 0;
     for (const raw of inEvents) {
-      const ev = restoreEvent(raw);
+      const ev = restoreEvent(raw, nextCals);
       if (ev) keptEvents.push(ev);
       else { dropped++; quarantine('events', (raw && raw.id) || null, 'unrestorable event row (missing/invalid date) on restore'); }
     }
@@ -1051,7 +1066,7 @@ const Store = (() => {
     tx('Data restored', () => {
       db.events = keptEvents;
       db.tasks = keptTasks;
-      db.cals = Array.isArray(src.cals) && src.cals.length ? src.cals : seed().cals;
+      db.cals = nextCals;
       db.settings = { ...DEFAULT_SETTINGS, ...(src.settings || {}) };
       db.outcomes = Array.isArray(src.outcomes) ? src.outcomes : [];
       db.predictions = Array.isArray(src.predictions) ? src.predictions : [];

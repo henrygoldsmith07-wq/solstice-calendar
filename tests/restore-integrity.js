@@ -21,7 +21,11 @@ freezeClock(U, { today: FIXED_TODAY });
 let pass = 0, fail = 0;
 const eq = (a, e, l) => { if (JSON.stringify(a) === JSON.stringify(e)) pass++; else { fail++; console.error(`✗ ${l}\n   expected ${JSON.stringify(e)}\n   actual   ${JSON.stringify(a)}`); } };
 const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); } };
-const visible = (d) => Store.expand(U.addDays(FIXED_TODAY, -1), U.addDays(FIXED_TODAY, 7), { all: true }).length;
+/* Deliberately the UNFILTERED-BY-HIDDEN-CALENDARS path used by the week/month
+   views (expand() with no opts). expand(..., {all:true}) bypasses the calendar
+   visibility filter, so asserting through it would hide a restored row that is
+   stored but invisible to the user — the exact failure this suite exists for. */
+const visible = (d) => Store.expand(U.addDays(d, -1), U.addDays(d, 7)).length;
 
 (async () => {
   await Store.ready;
@@ -56,6 +60,26 @@ const visible = (d) => Store.expand(U.addDays(FIXED_TODAY, -1), U.addDays(FIXED_
     eq(Store.events()[0].uid, Store.events()[0].id, 'uid defaults to id');
     eq(Store.events()[1].recur, null, 'an invalid RRULE freq is normalised away');
     eq(visible(FIXED_TODAY), 2, 'both repaired rows are rendered');
+  }
+
+  /* ---------- 2b. a restored row is attached to a REAL calendar ----------
+     Regression: an earlier version of restoreEvent defaulted a missing calId to
+     the literal 'personal'. No calendar is ever created with that id (seed()
+     uses random U.uid() ids), so the row was stored but filtered out of every
+     normal expand() — invisible in week/month views. Assert the calendar
+     actually exists AND that the row shows up on the real view path. */
+  {
+    Store.replaceData({
+      events: [{ date: U.addDays(FIXED_TODAY, 4), start: 540, end: 600, title: 'no calId' },
+        { id: 'ghost-cal', calId: 'deleted-calendar-xyz', date: U.addDays(FIXED_TODAY, 4), start: 660, end: 720, title: 'stale calId' }],
+      cals: [], settings: {}, tasks: [], subs: []
+    });
+    const ids = Store.cals().map(c => c.id);
+    ok(Store.events().every(e => ids.includes(e.calId)),
+      'every restored event points at a calendar that actually exists');
+    ok(!Store.events().some(e => e.calId === 'personal'),
+      'no restored event is attached to the non-existent "personal" id');
+    eq(visible(FIXED_TODAY), 2, 'rows with a missing OR stale calId are both visible on the real view path');
   }
 
   /* ---------- 3. unplaceable rows are reported, never silently dropped ---------- */
