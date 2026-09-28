@@ -57,31 +57,50 @@ for (const f of workflows) {
   ok(live && /test:sandbox/.test(live.run || ''), '§4: live run executes the sandbox');
 }
 
-/* ---------- §13/§14 build config verification + determinism ---------- */
+/* ---------- §13/§14 build config verification + determinism ----------
+   js/public-config.js is a TRACKED file. This block rewrites it, so it must
+   restore the exact committed bytes afterwards: re-running the generator is
+   not restoration, because its SHA fallback reads `git rev-parse HEAD` and so
+   restamps the file with the current commit, leaving every test run with a
+   dirty worktree and a spurious diff. Restoration is in a finally so a failed
+   assertion mid-block cannot leak the mutation either. */
 {
   const cfgPath = path.join(ROOT, 'js', 'public-config.js');
   ok(fs.existsSync(cfgPath), '§13: js/public-config.js exists (committed fallback)');
-  // determinism: no env → empty config
-  delete process.env.SOLSTICE_GOOGLE_CLIENT_ID;
-  delete process.env.SOLSTICE_MICROSOFT_CLIENT_ID;
-  execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-config.cjs')], { env: {} });
-  let out = fs.readFileSync(cfgPath, 'utf8');
-  const win1 = out.match(/googleClientId:\s*"([^"]*)"/);
-  eq(win1 && win1[1], '', '§14: no env → empty googleClientId');
-  // determinism: env ids → exact config
-  const env2 = {
-    SOLSTICE_GOOGLE_CLIENT_ID: 'test-google-id.apps.googleusercontent.com',
-    SOLSTICE_MICROSOFT_CLIENT_ID: 'test-ms-id'
+  const committed = fs.readFileSync(cfgPath, 'utf8');
+  const restore = () => { try { fs.writeFileSync(cfgPath, committed, 'utf8'); } catch { /* best effort */ } };
+  // A child process that fails to spawn is a failed assertion, not a reason to
+  // abort the whole `npm test` chain with a raw stack trace.
+  const runBuild = (env, label) => {
+    try { execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-config.cjs')], { env }); return true; }
+    catch (e) { fail++; console.error(`✗ ${label}: build-config.cjs could not run (${e.code || e.message})`); return false; }
   };
-  execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-config.cjs')], { env: env2 });
-  out = fs.readFileSync(cfgPath, 'utf8');
-  eq(out.match(/googleClientId:\s*"([^"]*)"/) && out.match(/googleClientId:\s*"([^"]*)"/)[1], 'test-google-id.apps.googleusercontent.com', '§14: google id injected exactly');
-  eq(out.match(/microsoftClientId:\s*"([^"]*)"/) && out.match(/microsoftClientId:\s*"([^"]*)"/)[1], 'test-ms-id', '§14: microsoft id injected exactly');
-  ok(/window\.SOLSTICE_PUBLIC_CONFIG/.test(out), '§13: config attaches to window.SOLSTICE_PUBLIC_CONFIG');
-  // restore committed fallback state
-  execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-config.cjs')], { env: {} });
-  /* the word 'secret' may appear in a comment saying secrets are excluded; assert no SECRET VALUE is present */
-  ok(!/(client_secret|clientSecret)s*[:=]/.test(out), '§14: no client-secret fields in generated output (public ids only)');
+  try {
+    // determinism: no env → empty config
+    delete process.env.SOLSTICE_GOOGLE_CLIENT_ID;
+    delete process.env.SOLSTICE_MICROSOFT_CLIENT_ID;
+    runBuild({}, '§14 build-config runs with no env');
+    let out = fs.readFileSync(cfgPath, 'utf8');
+    const win1 = out.match(/googleClientId:\s*"([^"]*)"/);
+    eq(win1 && win1[1], '', '§14: no env → empty googleClientId');
+    // determinism: env ids → exact config
+    const env2 = {
+      SOLSTICE_GOOGLE_CLIENT_ID: 'test-google-id.apps.googleusercontent.com',
+      SOLSTICE_MICROSOFT_CLIENT_ID: 'test-ms-id'
+    };
+    runBuild(env2, '§14 build-config runs with env ids');
+    out = fs.readFileSync(cfgPath, 'utf8');
+    eq(out.match(/googleClientId:\s*"([^"]*)"/) && out.match(/googleClientId:\s*"([^"]*)"/)[1], 'test-google-id.apps.googleusercontent.com', '§14: google id injected exactly');
+    eq(out.match(/microsoftClientId:\s*"([^"]*)"/) && out.match(/microsoftClientId:\s*"([^"]*)"/)[1], 'test-ms-id', '§14: microsoft id injected exactly');
+    ok(/window\.SOLSTICE_PUBLIC_CONFIG/.test(out), '§13: config attaches to window.SOLSTICE_PUBLIC_CONFIG');
+    /* the word 'secret' may appear in a comment saying secrets are excluded; assert no SECRET VALUE is present */
+    ok(!/(client_secret|clientSecret)s*[:=]/.test(out), '§14: no client-secret fields in generated output (public ids only)');
+  } finally {
+    restore();
+  }
+  // The restoration itself is the invariant: the committed file must be byte-identical.
+  eq(fs.readFileSync(cfgPath, 'utf8'), committed,
+    '§13: this suite leaves the tracked public-config.js byte-identical (no dirty worktree)');
 }
 
 /* ---------- §15 offline shell integrity ---------- */

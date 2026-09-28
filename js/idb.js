@@ -2,7 +2,7 @@
 /* ------------------------------------------------------------------ *
  * IDB — storage layer for Solstice.
  *
- * Primary driver: IndexedDB, database `solstice`, schemaVersion 4.
+ * Primary driver: IndexedDB, database `solstice`, schemaVersion 7.
  * Fallback driver: a single localStorage blob (`solstice.idb`) with the
  * same logical stores — used where IndexedDB is unavailable (file://,
  * very old browsers, jsdom). Both drivers share the same data-shape
