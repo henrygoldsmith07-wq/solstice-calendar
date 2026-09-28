@@ -185,6 +185,29 @@ await Store.ready;
   ok(Store.sessionState(t.id, 0).done, 'session reflects completion, not running');
 }
 
+/* ---------- 7. claim-lease test hook is honest about its inputs ----------
+   Store._claims exists so browser tests can prove a crashed owner's claim
+   expires without sleeping out the real 30s production lease. Two ways that
+   hook can quietly lie: reading the override with `||` (so a requested 0ms
+   lease silently becomes 30s), and accepting negative/NaN values that would
+   expire every live claim on the next tick. Both are locked here. */
+{
+  eq(Store._claims.ttlMs, 30000, 'default lease is the production 30s TTL');
+  try {
+    Store._claims.setTiming({ ttlMs: 0, sweepMs: 50 });
+    eq(Store._claims.ttlMs, 0, 'a requested 0ms lease is honoured, not replaced by the 30s default');
+  } finally {
+    Store._claims.reset();
+  }
+  eq(Store._claims.ttlMs, 30000, 'reset restores the production TTL');
+  for (const bad of [{ ttlMs: -1 }, { ttlMs: NaN }, { ttlMs: Infinity }, { sweepMs: 0 }, { sweepMs: -5 }]) {
+    let threw = false;
+    try { Store._claims.setTiming(bad); } catch (e) { threw = e instanceof RangeError; }
+    ok(threw, `invalid claim timing ${JSON.stringify(bad)} is rejected at the call site`);
+    Store._claims.reset();
+  }
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

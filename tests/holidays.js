@@ -51,5 +51,31 @@ ok(Holidays.holidaysFor(2032) === Holidays.holidaysFor(2032), 'per-year results 
 ok(Store.holidaysFor(2033) === Holidays.holidaysFor(2033),
   'Store.holidaysFor delegates to the Holidays module (single source of truth)');
 
+/* ---------- degradation contract ----------
+   Holidays are an optional enrichment. A load-order slip (module missing, or
+   a partially-cached offline shell serving a new store.js without its sibling)
+   must degrade to "no holidays", never throw out of hydration, capacity maths
+   or the scheduler. Before this contract, holidays were inline in store.js and
+   structurally could not fail this way — so this is a restored tolerance, not
+   a new one. */
+{
+  const saved = globalThis.Holidays;
+  const realErr = console.error;
+  let warned = 0;
+  console.error = () => { warned++; };
+  try {
+    delete globalThis.Holidays;
+    let threw = false, out = null;
+    try { out = Store.holidaysFor(2034); } catch (e) { threw = true; }
+    ok(!threw, 'Store.holidaysFor does not throw when the holidays module is absent');
+    ok(Array.isArray(out) && out.length === 0, 'it degrades to an empty (no-holiday) list');
+    ok(warned > 0, 'the missing module is reported rather than failing silently');
+  } finally {
+    console.error = realErr;
+    globalThis.Holidays = saved;
+  }
+  eq(Store.holidaysFor(2035).length, 15, 'holidays recover once the module is present again');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

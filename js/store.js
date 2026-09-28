@@ -258,8 +258,28 @@ const Store = (() => {
      interval instead of sleeping through half a minute of wall clock. */
   let claimTtlOverride = null;
   let claimSweepOverride = null;
+  let holidayModuleMissing = false;   // one-shot warning, not a per-call log storm
   /** @type {any} */
   let hbIntervalHandle = null;   // live claim-liveness sweep, re-armed by test hooks
+
+  /* Overrides are read with ?? not ||: a caller asking for a 0ms lease (expire
+     immediately) must not silently get the 30s production TTL back, because 0
+     is falsy. Non-finite/negative values are rejected rather than trusted — a
+     negative TTL would expire every live claim on the next tick. */
+  function effectiveTtl() {
+    if (claimTtlOverride == null) return CLAIM_TTL_MS;
+    const n = Number(claimTtlOverride);
+    if (!Number.isFinite(n) || n < 0)
+      throw new RangeError('Store._claims: ttlMs must be a finite number >= 0');
+    return n;
+  }
+  function effectiveSweep() {
+    if (claimSweepOverride == null) return CLAIM_HEARTBEAT_MS;
+    const n = Number(claimSweepOverride);
+    if (!Number.isFinite(n) || n <= 0)
+      throw new RangeError('Store._claims: sweepMs must be a finite number > 0');
+    return n;
+  }
 
   /* Drop claims whose owner stopped heartbeating. Extracted from initCrossTab
      so the test hook can re-arm it at an injected cadence; production keeps the
@@ -267,7 +287,7 @@ const Store = (() => {
   function startClaimSweep() {
     const hbIv = setInterval(() => {
       const now = Date.now();
-      const ttl = claimTtlOverride || CLAIM_TTL_MS;
+      const ttl = effectiveTtl();
       for (const [k, seen] of [...remoteRunSeen.entries()]) {
         if (now - seen > ttl) {
           remoteRuns.delete(k);
@@ -279,7 +299,7 @@ const Store = (() => {
       for (const t2 of db.tasks) (t2.blocks || []).forEach((b2, i2) => {
         if (b2.active && b2.runStart != null) bcPost({ type: 'session', kind: 'heartbeat', key: t2.id + '|' + i2, owner: tabId });
       });
-    }, claimSweepOverride || CLAIM_HEARTBEAT_MS);
+    }, effectiveSweep());
     if (hbIv.unref) hbIv.unref();
     hbIntervalHandle = hbIv;
   }
@@ -2535,11 +2555,21 @@ const Store = (() => {
      The date maths lives in js/holidays.js (a self-contained, pure domain);
      Store composes and re-exports it so the public Store API is unchanged.
      The global is read lazily (never captured at load) so the module keeps
-     working whether the page or a Node suite loaded holidays.js first. */
+     working whether the page or a Node suite loaded holidays.js first.
+
+     Degrades to "no holidays" rather than throwing: holidays are an optional
+     enrichment, and a load-order slip must never take hydration, capacity
+     maths or the scheduler down with it. The original inline implementation
+     could not fail this way, so this preserves that tolerance. */
   const holidaysFor = year => {
     const H = globalThis["Holidays"];
-    if (!H || typeof H.holidaysFor !== 'function')
-      throw new Error('Store: holidays module not loaded before Store');
+    if (!H || typeof H.holidaysFor !== 'function') {
+      if (!holidayModuleMissing) {
+        holidayModuleMissing = true;
+        console.error('Store: holidays module unavailable; treating all days as working days');
+      }
+      return [];
+    }
     return H.holidaysFor(year);
   };
 
@@ -2954,13 +2984,15 @@ const Store = (() => {
        for both restores the production 30s TTL / 10s sweep. */
     _claims: {
       setTiming({ ttlMs = null, sweepMs = null } = {}) {
-        claimTtlOverride = ttlMs;
-        claimSweepOverride = sweepMs;
+        // Validate eagerly: a bad value must fail at the call site, not later
+        // inside an interval tick where the stack no longer points at the cause.
+        claimTtlOverride = ttlMs; claimSweepOverride = sweepMs;
+        effectiveTtl(); effectiveSweep();
         if (hbIntervalHandle) { clearInterval(hbIntervalHandle); hbIntervalHandle = null; }
         if (claimTtlOverride != null || claimSweepOverride != null) startClaimSweep();
       },
       reset() { this.setTiming({ ttlMs: null, sweepMs: null }); },
-      get ttlMs() { return claimTtlOverride || CLAIM_TTL_MS; }
+      get ttlMs() { return effectiveTtl(); }
     }
   };
 })();
