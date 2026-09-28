@@ -38,7 +38,7 @@ const dom = new JSDOM(html, {
 const window = dom.window, document = window.document;
 for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
                  'idb.js', 'holidays.js', 'store.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'ai.js', 'intent.js', 'subscriptions.js',
-                 'ics.js', 'views.js', 'ui.js', 'ui-tasks.js', 'reminders.js',
+                 'ics.js', 'pressure.js', 'views.js', 'ui.js', 'ui-tasks.js', 'reminders.js',
                  'assistant.js', 'today.js', 'app.js']) {
   window.eval(fs.readFileSync(path.join(ROOT, 'js', f), 'utf8'));
 }

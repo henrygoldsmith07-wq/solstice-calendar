@@ -165,6 +165,12 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   movement → preferred times) and shows the robustness delta, e.g.
   `Chemistry 18:00 → 18:25 · Robustness 72 → 89`. Suggestions are review-only
   until you apply them (one undoable transaction).
+- **Day pressure** — a dot on any day that will not survive the first thing
+  running late. It separates *booked* time (every event's duration) from
+  *committed* time (the clock actually occupied), so a double-booking is
+  stated rather than averaged away, and it flags a day with no breathing room
+  even when nothing overlaps — nine hours back-to-back is not a conflict, but
+  it is not survivable either. A clear day gets no dot.
 - **Recovery mode** — test a missed block, a meeting overrun, or half a lost day and get the smallest suggested move that protects the deadline. Suggestions are review-only until you choose to re-plan.
 - **Live plan health** — a header pulse watches missed blocks, conflicts, unscheduled work, and deadline pressure as the day unfolds, so the calendar can tell you when a plan is drifting before it fails.
 - **✦ Calendar assistant** — type a request (Shift+Enter in quick-add, or

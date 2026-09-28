@@ -281,6 +281,20 @@ svg { display: block; }
 .gv-day-head.today .dow { color: var(--accent); }
 .gv-day-head:hover .dom { font-weight: 700; }
 
+/* Day pressure — a single dot under the date, drawn only when the day has
+   something to say. Size carries the level as well as opacity, so it stays
+   legible without relying on colour alone. */
+.gv-pressure {
+  display: block; margin: 3px auto 0; border-radius: 50%;
+  width: 5px; height: 5px; background: var(--text-faint);
+}
+.gv-pressure.busy { background: var(--text-faint); }
+.gv-pressure.tight { width: 6px; height: 6px; background: var(--accent); }
+.gv-pressure.overloaded {
+  width: 6px; height: 6px; background: var(--danger);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 22%, transparent);
+}
+
 .gv-allday { display: flex; border-bottom: 1px solid var(--border); flex: none; }
 .gv-allday-gutter { width: var(--gutter-w); flex: none; display: flex; align-items: center; justify-content: center; }
 .gv-allday-gutter span { font-size: 10.5px; color: var(--text-faint); font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
