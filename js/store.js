@@ -997,17 +997,67 @@ const Store = (() => {
     return tail;
   }
 
-  /* Replace the whole dataset (backup restore). */
+  const YMD = /^\d{4}-\d{2}-\d{2}$/;
+
+  /* Restore one imported event into a valid, renderable row.
+     Returns null when the row is unsalvageable (no usable date), in which case
+     the caller quarantines it: a row we cannot place must be REPORTED, not
+     stored-but-invisible. */
+  function restoreEvent(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const ev = { ...raw };
+    if (!YMD.test(String(ev.date || ''))) return null;   // unplaceable -> quarantine
+    if (!ev.id) ev.id = U.uid();
+    if (!ev.uid) ev.uid = ev.id;
+    if (!ev.calId) ev.calId = 'personal';
+    ev.created = ev.created || Date.now();
+    ev.updated = ev.updated || ev.created;
+    return normalize(ev);
+  }
+
+  function restoreTask(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const t = { ...raw };
+    if (!t.id) t.id = U.uid();
+    if (!t.uid) t.uid = t.id;
+    return normalizeTask(t);
+  }
+
+  /* Replace the whole dataset (backup restore).
+
+     Imported rows are normalised rather than trusted verbatim. A restore is the
+     one path where arbitrary/external JSON enters the store, and a row missing
+     `id` or `date` is otherwise stored but never rendered and never exported —
+     silent data loss in a local-first app that has no other copy. Salvageable
+     rows are normalised into valid, visible events; unsalvageable ones are
+     quarantined and surfaced through integrityReport() exactly like corrupted
+     at-rest rows (§24), so nothing disappears without a trace. */
   function replaceData(data) {
+    const src = (data && typeof data === 'object') ? data : {};
+    const inEvents = Array.isArray(src.events) ? src.events : [];
+    const inTasks = Array.isArray(src.tasks) ? src.tasks : [];
+    const keptEvents = [], keptTasks = [];
+    let dropped = 0;
+    for (const raw of inEvents) {
+      const ev = restoreEvent(raw);
+      if (ev) keptEvents.push(ev);
+      else { dropped++; quarantine('events', (raw && raw.id) || null, 'unrestorable event row (missing/invalid date) on restore'); }
+    }
+    for (const raw of inTasks) {
+      const t = restoreTask(raw);
+      if (t) keptTasks.push(t);
+      else { dropped++; quarantine('tasks', (raw && raw.id) || null, 'unrestorable task row on restore'); }
+    }
     tx('Data restored', () => {
-      db.events = Array.isArray(data.events) ? data.events : [];
-      db.tasks = Array.isArray(data.tasks) ? data.tasks : [];
-      db.cals = Array.isArray(data.cals) && data.cals.length ? data.cals : seed().cals;
-      db.settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
-      db.outcomes = Array.isArray(data.outcomes) ? data.outcomes : [];
-      db.predictions = Array.isArray(data.predictions) ? data.predictions : [];
-      db.subs = Array.isArray(data.subs) ? data.subs : [];
+      db.events = keptEvents;
+      db.tasks = keptTasks;
+      db.cals = Array.isArray(src.cals) && src.cals.length ? src.cals : seed().cals;
+      db.settings = { ...DEFAULT_SETTINGS, ...(src.settings || {}) };
+      db.outcomes = Array.isArray(src.outcomes) ? src.outcomes : [];
+      db.predictions = Array.isArray(src.predictions) ? src.predictions : [];
+      db.subs = Array.isArray(src.subs) ? src.subs : [];
     });
+    return { restored: keptEvents.length + keptTasks.length, quarantined: dropped };
   }
 
   /* ---------------- tasks ---------------- */
