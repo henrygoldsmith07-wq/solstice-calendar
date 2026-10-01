@@ -89,12 +89,62 @@ const U = (() => {
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const overlaps = (aS, aE, bS, bE) => aS < bE && bS < aE;
 
+  /**
+   * Applies a style string property-by-property through CSSOM.
+   *
+   * A strict Content-Security-Policy with `style-src 'self'` blocks inline
+   * style ATTRIBUTES — which includes both setAttribute('style', …) and
+   * `element.style.cssText = …`, because both re-parse the attribute. Setting
+   * individual properties is a CSSOM mutation, not an inline-style parse, so it
+   * is permitted and the strict policy can stay strict.
+   *
+   * Declarations are split naively on ';' and the first ':' only, which is
+   * correct for the flat declarations this app passes (custom properties such as
+   * '--accent' included) and avoids shipping a CSS parser to satisfy a policy.
+   */
+  function applyStyle(n, css) {
+    for (const decl of String(css).split(';')) {
+      const i = decl.indexOf(':');
+      if (i <= 0) continue;
+      const prop = decl.slice(0, i).trim();
+      const value = decl.slice(i + 1).trim();
+      if (prop && value) n.style.setProperty(prop, value);
+    }
+  }
+
+  /**
+   * Applies `data-var="--name:value; --other:value"` markers found under
+   * `root` to real CSSOM custom properties, then removes the marker.
+   *
+   * Markup templates (the simulator and health sheets) need per-result colours
+   * and scores. Expressing those as `style="--x:…"` is an inline style
+   * ATTRIBUTE, which a strict `style-src 'self'` blocks at parse time — the
+   * violation is logged while the markup is inserted, so cleaning up afterwards
+   * is too late. Carrying the value in a data attribute keeps the template
+   * readable and CSP-clean, and this applies it the way applyStyle does: one
+   * property at a time through CSSOM.
+   */
+  function applyVars(root) {
+    if (!root || !root.querySelectorAll) return;
+    for (const el of root.querySelectorAll('[data-var]')) {
+      for (const decl of el.getAttribute('data-var').split(';')) {
+        const i = decl.indexOf(':');
+        if (i <= 0) continue;
+        const prop = decl.slice(0, i).trim();
+        const value = decl.slice(i + 1).trim();
+        if (prop && value) el.style.setProperty(prop, value);
+      }
+      el.removeAttribute('data-var');
+    }
+  }
+
   function el(tag, attrs, ...kids) {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs || {})) {
       if (v == null) continue;
       if (k === 'class') n.className = v;
       else if (k === 'html') n.innerHTML = v;
+      else if (k === 'style') applyStyle(n, v);
       else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
       else n.setAttribute(k, v);
     }
@@ -175,7 +225,7 @@ const U = (() => {
     startOfWeek, startOfMonth, cmp,
     set24, fmtTime, fmtTimeShort, toHHMM, fromHHMM,
     fmtDayLong, fmtDayMed, fmtDayShort, fmtRange, isoWeek,
-    escapeHtml, uid, clamp, overlaps, el, debounce,
+    escapeHtml, uid, clamp, overlaps, el, debounce, applyStyle, applyVars,
     readableOn, luminance, layoutLanes, fmtDur, minOfDay
   };
 })();

@@ -1422,7 +1422,7 @@ const UI = (() => {
             U.el('i', { class: 'q-dot', style: `background:${c.color}` }),
             U.el('span', { class: 'q-title' }));
           row.querySelector('.q-title').innerHTML = highlight(o.title, q) +
-            (o.location ? ` <span style="color:var(--text-faint)">· ${U.escapeHtml(o.location)}</span>` : '');
+            (o.location ? ` <span class="q-loc">· ${U.escapeHtml(o.location)}</span>` : '');
           row.addEventListener('click', () => {
             input.value = '';
             res.hidden = true;
@@ -1888,7 +1888,7 @@ const UI = (() => {
   };
   function iconSvg(name) {
     return U.el('div', { style: 'width:15px;height:15px;flex:none' },
-      U.el('div', { html: `<svg viewBox="0 0 24 24" fill="currentColor" style="width:15px;height:15px"><path d="${ICONS[name] || ''}"/></svg>` }));
+      U.el('div', { html: `<svg class="icon-15" viewBox="0 0 24 24" fill="currentColor"><path d="${ICONS[name] || ''}"/></svg>` }));
   }
 
   function ensureTzDatalist() {

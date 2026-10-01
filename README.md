@@ -2,7 +2,7 @@
 
 A fast, local-first calendar web app — everything Google Calendar gives you for
 scheduling, plus the things it can't: **no account required, no tracking**.
-Your data lives in your browser's `localStorage` and stays on your machine.
+Your data lives in your browser's **IndexedDB** and stays on your machine.
 
 Two things can leave the device, both **off by default and opt-in**: the AI
 quick-add, which sends exactly one sentence when you enable it (see *Data &
@@ -216,8 +216,35 @@ quick-add.**
   predictions, the backtest ledger and the personal profile are all
   computed locally and never transmitted — nothing about your calendar
   or your habits leaves the browser.
-- `localStorage` now holds only tiny UI preferences (`solstice.prefs`:
-  theme, time format…) and your optional AI provider keys.
+- `localStorage` holds only small, non-bulk state: UI preferences
+  (`solstice.prefs`: theme, time format…), your optional AI provider keys
+  (`solstice.aikey.<provider>`), and public OAuth **client ids** (never
+  secrets). Bulk calendar data lives in IndexedDB, not here.
+- **Google/Microsoft OAuth tokens are session-scoped, not persistent.** They
+  live in `sessionStorage` under `solstice.cred.<provider>` and are gone when
+  the browser session ends; reconnecting after that is a normal, expected step.
+  A credential written by an older version under `solstice.oauth.<provider>` or
+  `solstice.syncToken.<provider>` is migrated into the session store once and
+  then deleted from `localStorage`. Disconnecting a provider or signing out of
+  Solstice erases them completely.
+  **Honest limitation:** browser storage is readable by any script running on
+  this origin, so this bounds *how long* a token is exposed — it is **not** a
+  defence against a cross-site-scripting bug. Tokens are never written into an
+  exported backup, never placed in a URL, and never logged.
+- A **Content-Security-Policy** ships on every response. It is deny-by-default
+  (`default-src 'none'`) with no `unsafe-inline` and no `unsafe-eval` in
+  `script-src` or `style-src`, plus `object-src 'none'`, `base-uri 'none'`,
+  `frame-ancestors 'none'` and `X-Frame-Options: DENY`.
+  The app is written to keep that strict: there is no inline `<script>` (the
+  boot error collector lives in `js/boot.js`), no `eval`, and styles are
+  applied property-by-property through CSSOM rather than as style attributes.
+  `tests/security-headers.js` fails if any of that is quietly weakened, and
+  the local server serves the same headers as production so the browser suite
+  genuinely exercises the policy instead of proving nothing about it.
+  **Honest limitation:** `connect-src` still permits arbitrary `https:`
+  origins, because ICS subscription feeds are user-supplied URLs fetched
+  straight from the browser — Solstice has no relay server by design. Every
+  other directive is closed.
 - Use *Settings → Export backup* for a portable JSON file, or
   *Export .ics* to move to any other calendar app.
 - The scheduling engine, recurrence expansion, conflict detection,
@@ -333,6 +360,12 @@ tagged specs).
 - `js/health.js` — live plan-health chip for the header
 - `js/pressure.js` — per-day pressure: booked vs committed time
 - `js/account.js` — optional self-hosted account/sync client (see *Accounts & sync*)
+- `js/credentials.js` — **the single provider-credential vault**. Session-scoped
+  (`sessionStorage`), migrated once out of the old `localStorage` keys and then
+  erased there, cleared on disconnect and sign-out. Every provider reads and
+  writes credentials through here, so none of them can quietly persist one
+- `js/boot.js` — the boot error collector, as a file rather than an inline
+  `<script>`, so the Content-Security-Policy can forbid inline script outright
 - `api/` — the OPTIONAL backend for that feature only: Google OAuth (PKCE),
   session cookies, one snapshot per account. Never reached unless deployed and
   configured; the rest of the app never calls it.
@@ -381,8 +414,21 @@ and restoring goes through the same `Store.replaceData` path — including the
 undo — as a file you picked yourself. One shape, one restore path.
 
 Nothing is saved automatically: signing in uploads nothing, pressing **Save**
-does. If another device saved since this one last looked, the push is refused
-and you are asked rather than silently overwriting.
+does.
+
+**How a second device is protected.** Each stored snapshot carries a monotonic
+`revision` assigned by the server. Every write states the revision it was
+replacing, and the server checks that revision *and* advances it in the same SQL
+statement. Two devices holding the same revision cannot both win: one commits,
+the other matches zero rows and is answered `409 Conflict`. Solstice then asks
+you which copy to keep. Detection is therefore server-side and atomic — there
+is no read-compare-write window for two devices to slip through, and no
+dependence on device clocks agreeing.
+
+Run migration `database/migrations/002_state_revision.sql` alongside
+`001_accounts_and_sync.sql` before deploying the API change. An older client
+that sends no revision is refused rather than trusted, so a cached old tab
+cannot overwrite a calendar it has never read.
 
 ### What the server learns, stated plainly
 
