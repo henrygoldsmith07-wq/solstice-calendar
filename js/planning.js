@@ -36,8 +36,17 @@ const Planning = (() => {
     const ws = (window || { start: 0, end: 1440 });
     const list = [];
     for (const g of segs) {
-      const s = Math.max(ws.start, g.s != null ? g.s : g.start);
-      const e = Math.min(ws.end, g.e != null ? g.e : g.end);
+      /* Accepts segment objects ({s,e} or {start,end}) AND [start,end] pairs.
+         Pairs are this module's own return shape, so callers reasonably pass
+         them back in — but an array has neither .s nor .start, so the values
+         read as undefined and the comparison becomes NaN > NaN, which is
+         FALSE and silently drops the segment. A merge that quietly returns []
+         is indistinguishable from "nothing is occupied here", and it inverts
+         every capacity, fit and feasibility number built on top of it. */
+      const rawS = Array.isArray(g) ? g[0] : (g.s != null ? g.s : g.start);
+      const rawE = Array.isArray(g) ? g[1] : (g.e != null ? g.e : g.end);
+      const s = Math.max(ws.start, rawS);
+      const e = Math.min(ws.end, rawE);
       if (e > s) list.push([s, e]);
     }
     list.sort((a, b) => a[0] - b[0] || a[1] - b[1]);

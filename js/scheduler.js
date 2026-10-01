@@ -33,34 +33,24 @@ const Scheduler = (() => {
   const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
   /* ---------------- interval helpers ([start,end] minutes) ---------------- */
+  /* One scheduling truth: interval arithmetic belongs to Planning, which owns
+     the same primitives for the monitor, recovery and robustness passes.
 
-  function normalizeWindows(list) {
-    const out = [];
-    for (const [f, t] of list) if (t > f) out.push([f, t]);
-    out.sort((a, b) => a[0] - b[0]);
-    const merged = [];
-    for (const w of out) {
-      const last = merged[merged.length - 1];
-      if (last && w[0] <= last[1]) last[1] = Math.max(last[1], w[1]);
-      else merged.push([...w]);
-    }
-    return merged;
-  }
+     The scheduler used to carry private copies of merge, subtract and the
+     dependency topological sort. Two live implementations of "what time is
+     still free" is precisely how a plan and the feasibility report printed
+     beside it drift apart — the scheduler would place work in a window the
+     monitor had already called occupied. There is one implementation now, and
+     the scheduler keeps only what is genuinely its decision: which windows a
+     task PREFERS, in what order tasks are placed, and how big each chunk is. */
 
-  function subtractWindows(windows, segs) {
-    let cur = windows.map(w => [...w]);
-    const sorted = [...segs].sort((a, b) => a.s - b.s);
-    for (const seg of sorted) {
-      const next = [];
-      for (const [f, t] of cur) {
-        if (seg.e <= f || seg.s >= t) { next.push([f, t]); continue; }
-        if (seg.s > f) next.push([f, Math.min(t, seg.s)]);
-        if (seg.e < t) next.push([Math.max(f, seg.e), t]);
-      }
-      cur = next;
-    }
-    return cur.filter(([f, t]) => t > f);
-  }
+  /* Planning.merge takes occupancy SEGMENTS and returns [start,end] pairs;
+     scheduler windows are already pairs, so convert at the boundary rather than
+     widening merge's signature for one caller. */
+  const normalizeWindows = list => Planning.merge(list.map(w => ({ s: w[0], e: w[1] })));
+
+  const subtractWindows = (windows, segs) =>
+    Planning.subtractIntervals(windows, segs.map(s => [s.s, s.e]));
 
   const clampWin = (w, lo, hi) => [Math.max(lo, w[0]), Math.min(hi, w[1])];
 
@@ -77,54 +67,47 @@ const Scheduler = (() => {
     }
   }
 
-  /* Next free slot of `duration` at or after fromDate/fromMin.
-     `taskLoadByDate` (optional Map<date,minutes>) is the authoritative
-     *task-work* load per day used for the daily-cap check, so fixed meetings
-     never consume the task budget. Falls back to summing busy segments. */
+  /* Next legal slot of `duration` at or after fromDate/fromMin.
+     "Legal" is Planning's word now, not this module's: the cap check is
+     Planning's task-work cap (meetings never consume it) and the free-slot
+     search is Planning.earliestFit over Planning's merged occupancy.
+
+     `taskLoadByDate` carries that authoritative load, as a Map<date,minutes>
+     or a (date)=>minutes function. Passing it matters: this function used to
+     fall back to summing `busyByDate`, which at every real call site contains
+     fixed meetings and holidays ONLY (store.js skips task occupancy when it
+     builds it). So the same "daily cap" setting silently meant "meetings plus
+     task work" here and "task work alone" in buildPlan — two definitions of
+     one number, which is exactly the inconsistency this consolidation exists
+     to remove. With no authoritative load supplied the cap is now simply not
+     applied, rather than being applied against the wrong quantity. */
   function nextFreeSlot(task, duration, fromDate, fromMin, busyByDate, dayWindow, holidays, caps, taskLoadByDate) {
     const allowed = windowsFor(task, dayWindow);
     const cap = caps && caps.dailyCap != null ? caps.dailyCap : Infinity;
+    const loadOn = !taskLoadByDate ? () => 0
+      : typeof taskLoadByDate === 'function' ? taskLoadByDate
+      : d => taskLoadByDate.get(d) || 0;
     const maxDays = task.deadline ? Math.max(0, U.diffDays(fromDate, task.deadline)) + 14 : 30;
     for (let d = fromDate, i = 0; i <= maxDays; d = U.addDays(d, 1), i++) {
       if (holidays && holidays.has(d)) continue;
-      if (cap !== Infinity) {
-        const dayLoad = taskLoadByDate ? (taskLoadByDate.get(d) || 0)
-          : (busyByDate.get(d) || []).reduce((n, s) => n + (s.e - s.s), 0);
-        if (dayLoad + duration > cap) continue;
+      if (cap !== Infinity && loadOn(d) + duration > cap) continue;
+      const occ = Planning.merge(busyByDate.get(d) || [], dayWindow);
+      const floor = (d === fromDate) ? fromMin : dayWindow.start;
+      for (const [ws, we] of allowed) {
+        const wStart = Math.max(ws, floor);
+        if (we <= wStart) continue;
+        const fit = Planning.earliestFit(duration, wStart, occ, { start: wStart, end: we });
+        if (fit) return { date: d, start: fit.start, end: fit.end };
       }
-      let frees = subtractWindows(allowed, busyByDate.get(d) || []);
-      if (d === fromDate) {
-        const filtered = [];
-        for (const [f, t] of frees) {
-          if (t <= fromMin) continue;
-          filtered.push([Math.max(f, fromMin), t]);
-        }
-        frees = filtered;
-      }
-      for (const [f, t] of frees) if (t - f >= duration) return { date: d, start: f, end: f + duration };
     }
     return null;
   }
 
-  /* Dependency-first traversal (cycles fall back to caller's order). */
-  function orderTasks(tasks) {
-    const byId = new Map(tasks.map(t => [t.id, t]));
-    const state = new Map();
-    const out = [];
-    const visit = t => {
-      const st = state.get(t.id);
-      if (st) return;
-      state.set(t.id, 1);
-      for (const d of t.dependencies || []) {
-        const dep = byId.get(d);
-        if (dep && !state.get(dep.id)) visit(dep);
-      }
-      state.set(t.id, 2);
-      out.push(t);
-    };
-    tasks.forEach(visit);
-    return out;
-  }
+  /* Dependency-first traversal. Was a byte-for-byte copy of the one in
+     Planning; delegates so a dependency cycle or a missing prerequisite can
+     never be ordered two different ways in two places. Exported under the old
+     name because it is part of the module's public surface. */
+  const orderTasks = tasks => Planning.orderTasks(tasks);
 
   /* ---------------- planner ---------------- */
 

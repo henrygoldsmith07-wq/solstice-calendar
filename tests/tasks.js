@@ -10,6 +10,9 @@ require('../js/util.js');
 require('../js/tz.js');
 require('../js/recurrence.js');
 require('../js/scheduler.js');
+// The scheduler delegates interval arithmetic and dependency ordering to
+// Planning, so Planning must be loaded before any of its functions are called.
+require('../js/planning.js');
 require('../js/idb.js');
 require('../js/holidays.js');
 require('../js/store.js');

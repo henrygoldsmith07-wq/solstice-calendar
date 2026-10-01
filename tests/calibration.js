@@ -7,7 +7,7 @@ require('fake-indexeddb/auto');
    episodes; predictions settle exactly once against the covering outcome;
    repaired warnings are counted as avoided, not false. */
 globalThis.localStorage = { s: {}, getItem(k) { return k in this.s ? this.s[k] : null }, setItem(k, v) { this.s[k] = String(v) }, removeItem(k) { delete this.s[k] }, clear() { this.s = {} } };
-for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
+for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'planning.js', 'analytics.js', 'learning.js',
   'idb.js', 'holidays.js', 'store.js', 'sync-dates.js', 'calibration.js']) require(__dirname + '/../js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Calibration = globalThis.Calibration;
 U.nowMin = () => 8 * 60;

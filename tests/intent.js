@@ -12,7 +12,7 @@ globalThis.localStorage = {
 };
 
 const ROOT = __dirname + '/..';
-for (const f of ['util.js','tz.js','recurrence.js','idb.js','holidays.js', 'store.js','nlp.js','scheduler.js','ai.js','intent.js']) {
+for (const f of ['util.js','tz.js','recurrence.js','idb.js','holidays.js', 'store.js','nlp.js','scheduler.js', 'planning.js','ai.js','intent.js']) {
   require(ROOT + '/js/' + f);
 }
 
