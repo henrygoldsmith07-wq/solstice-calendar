@@ -10,16 +10,26 @@
  *     last ~1h and Google will not hand refresh tokens to a serverless app:
  *     expiry → the provider is marked "needs reconnect" rather than pretending.
  *
- * Token storage policy (§15): localStorage under 'solstice.oauth.<provider>',
- * same policy as optional AI keys — never in exports, never logged, never
- * displayed, cleared on disconnect. Browser storage is readable by JS on the
- * origin; for a local-first app with no backend this is the only option, and
- * it is documented here rather than hidden.
+ * Token storage policy (§15): SESSION-SCOPED, held by js/credentials.js in
+ * sessionStorage — never in localStorage, never in exports, never logged, never
+ * displayed, cleared on disconnect and on sign-out. A credential written here
+ * dies with the browser session; reopening the app asks the user to reconnect,
+ * which is what an expired OAuth token required anyway.
+ *
+ * Reading a credential moves any copy left by an older version out of
+ * localStorage and deletes the persistent original, so the upgrade does not
+ * strand a connected user.
+ *
+ * Browser storage is readable by JS on the origin. Session scoping bounds how
+ * long a token is exposed; it is not a defence against XSS, and the README says
+ * so rather than implying the tokens are protected.
  */
 'use strict';
 
 const OAuth = (() => {
-  const STORE_KEY = p => 'solstice.oauth.' + p;
+  /* Credential bytes live in js/credentials.js. This module never touches
+     localStorage for a token — only for PUBLIC client ids and developer flags. */
+  const sessionOk = () => typeof Cred !== 'undefined' && Cred;
   const CALLBACK_MS = 120000;                       // forget stale callbacks after 2 min
 
   const PROVIDERS = {
@@ -75,10 +85,11 @@ const OAuth = (() => {
     try { localStorage.setItem('solstice.oauth.clientIds', JSON.stringify(ids || {})); } catch (e) { /* private mode */ }
   }
   function read(provider) {
-    try { return JSON.parse(localStorage.getItem(STORE_KEY(provider)) || 'null'); } catch (e) { return null; }
+    return sessionOk() ? Cred.get(provider) : null;
   }
   function write(provider, rec) {
-    try { if (rec) localStorage.setItem(STORE_KEY(provider), JSON.stringify(rec)); else localStorage.removeItem(STORE_KEY(provider)); } catch (e) { /* private mode */ }
+    if (!sessionOk()) return;
+    Cred.put(provider, rec);
   }
   function transport(provider) {
     const rec = read(provider);
@@ -103,7 +114,11 @@ const OAuth = (() => {
       }
     };
   }
-  function clear(provider) { write(provider, null); }
+  function clear(provider) {
+    // Drops the credential from this session AND from any legacy persistent
+    // location, so disconnecting really does leave nothing behind.
+    if (sessionOk()) Cred.clear(provider);
+  }
 
   /* ---- callback interception: the popup lands back on the app origin and
          hands the result to the opener via postMessage, then closes ---- */

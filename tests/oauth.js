@@ -5,9 +5,27 @@ require('fake-indexeddb/auto');
    401/403 classification, callback state validation (stale/mismatch), and the
    production/developer client-id separation. Browser popup flows (consent
    windows) are covered by the deployed OAuth smoke checks. */
-globalThis.localStorage = { s: {}, getItem(k) { return k in this.s ? this.s[k] : null }, setItem(k, v) { this.s[k] = String(v) }, removeItem(k) { delete this.s[k] }, clear() { this.s = {} } };
-for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js', 'idb.js', 'holidays.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'oauth.js', 'sync-dates.js', 'sync-recurrence.js', 'sync.js']) require(__dirname + '/../js/' + f);
+/* Browser storage doubles. localStorage is PERSISTENT storage and is what the
+   credential vault must never put a token into; sessionStorage is the
+   session-scoped store it now uses. Both are real enough for length/key, because
+   the vault scrubs legacy keys by enumerating them. */
+const fakeStorage = () => ({
+  s: {},
+  getItem(k) { return k in this.s ? this.s[k] : null; },
+  setItem(k, v) { this.s[k] = String(v); },
+  removeItem(k) { delete this.s[k]; },
+  clear() { this.s = {}; },
+  key(i) { return Object.keys(this.s)[i] ?? null; },
+  get length() { return Object.keys(this.s).length; }
+});
+globalThis.localStorage = fakeStorage();
+globalThis.sessionStorage = fakeStorage();
+for (const f of ['credentials.js', 'util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js', 'idb.js', 'holidays.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'oauth.js', 'sync-dates.js', 'sync-recurrence.js', 'sync.js']) require(__dirname + '/../js/' + f);
 const OAuth = globalThis.OAuth;
+/* Seed through the public API — the vault is what decides WHERE a credential
+   lives, and a test that pokes storage directly bypasses the policy it should
+   be checking. */
+const seed = (p, rec) => OAuth.write(p, Object.assign({ provider: p }, rec));
 
 let pass = 0, fail = 0;
 const eq = (a, e, l) => { if (JSON.stringify(a) === JSON.stringify(e)) pass++; else { fail++; console.error(`✗ ${l}\n   expected ${JSON.stringify(e)}\n   actual   ${JSON.stringify(a)}`); } };
@@ -16,7 +34,7 @@ const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); 
 (async () => {
   /* ---------- §9 Google expiry: honest, no silent refresh ---------- */
   {
-    localStorage.setItem('solstice.oauth.google', JSON.stringify({ token: 'g-tok', expiresAt: Date.now() - 1000 }));
+    seed('google', { token: 'g-tok', expiresAt: Date.now() - 1000 });
     eq(OAuth.authState('google'), 'expired', 'google expired token reported honestly');
     const t = OAuth.transport('google');
     let err = null;
@@ -27,7 +45,7 @@ const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); 
 
   /* ---------- §11 Microsoft refresh success ---------- */
   {
-    localStorage.setItem('solstice.oauth.microsoft', JSON.stringify({ token: 'old-access', expiresAt: Date.now() - 1000, refreshToken: 'RT-A' }));
+    seed('microsoft', { token: 'old-access', expiresAt: Date.now() - 1000, refreshToken: 'RT-A' });
     let refreshCalls = 0;
     const saved = [];
     const realFetch = globalThis.fetch;
@@ -53,7 +71,7 @@ const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); 
 
   /* ---------- §10 refresh-token ROTATION: A → B, future refresh uses B ---------- */
   {
-    localStorage.setItem('solstice.oauth.microsoft', JSON.stringify({ token: 'a1', expiresAt: Date.now() - 1000, refreshToken: 'RT-A' }));
+    seed('microsoft', { token: 'a1', expiresAt: Date.now() - 1000, refreshToken: 'RT-A' });
     const bodies = [];
     const realFetch = globalThis.fetch;
     globalThis.fetch = async (url, opts) => {
@@ -77,7 +95,7 @@ const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); 
 
   /* ---------- §11 revoked refresh token ---------- */
   {
-    localStorage.setItem('solstice.oauth.microsoft', JSON.stringify({ token: 'x', expiresAt: Date.now() - 1000, refreshToken: 'RT-REVOKED' }));
+    seed('microsoft', { token: 'x', expiresAt: Date.now() - 1000, refreshToken: 'RT-REVOKED' });
     const realFetch = globalThis.fetch;
     globalThis.fetch = async (url) => {
       if (String(url).includes('login.microsoftonline.com')) {
@@ -112,7 +130,7 @@ const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); 
     try { await A.pull(t3, 'c', null); } catch (e) { e2 = e; }
     eq(e2 && e2.code, 'auth', '403 permission loss classifies as auth');
     // SyncCore marks health authState expired
-    globalThis.localStorage.setItem('solstice.oauth.google', JSON.stringify({ token: 't', expiresAt: Date.now() + 3600e3 }));
+    seed('google', { token: 't', expiresAt: Date.now() + 3600e3 });
     await globalThis.Store.ready;
     await globalThis.Sync.connect('google', { transport: { fetch: async () => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({ items: [] }) }) }, accountLabel: 'x' });
     await globalThis.Sync.syncCalendar('google', 'cal1', { fetch: async () => httpErrorShape(401) });
@@ -155,7 +173,7 @@ const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); 
 
   /* ---------- disconnect clears tokens (§15) ---------- */
   {
-    localStorage.setItem('solstice.oauth.google', JSON.stringify({ token: 'secret', expiresAt: Date.now() + 3600e3 }));
+    seed('google', { token: 'secret', expiresAt: Date.now() + 3600e3 });
     OAuth.clear('google');
     eq(OAuth.read('google'), null, 'disconnect clears the stored token');
     eq(OAuth.authState('google'), 'disconnected', 'auth state reports disconnected');

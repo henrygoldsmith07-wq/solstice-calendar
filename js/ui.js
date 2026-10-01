@@ -771,7 +771,8 @@ const UI = (() => {
     const accountRow = row('Account & sync', accountWrap, 'Optional — Solstice works fully offline without one');
     accountRow.style.display = 'none';
     let accountState = { available: false, user: null };
-    let accountRemoteAt = null;
+    // The server's compare-and-swap token: 0 means "nothing stored yet".
+    let accountRemote = { revision: 0, updatedAt: null };
 
     const accountBtn = (label, onClick) => {
       const b = U.el('button', { class: 'btn' }, label);
@@ -780,11 +781,17 @@ const UI = (() => {
     };
 
     const saveToAccount = async (force) => {
-      const result = await Account.push(Store.getData(), accountRemoteAt, force);
-      if (result.status === 'ok') { accountRemoteAt = result.updatedAt; renderAccount(); toast('Saved to your account'); return; }
+      const result = await Account.push(Store.getData(), accountRemote.revision, force);
+      if (result.status === 'ok') {
+        accountRemote = { revision: Number.isInteger(result.revision) ? result.revision : accountRemote.revision, updatedAt: result.updatedAt };
+        renderAccount(); toast('Saved to your account'); return;
+      }
       if (result.status === 'conflict') {
-        // Never overwrite a copy this device has not seen without asking.
-        const when = result.remoteUpdatedAt ? new Date(result.remoteUpdatedAt).toLocaleString() : 'unknown';
+        // The server refused because this device's revision is stale — another
+        // device saved first. Never overwrite a copy we have not seen without
+        // asking, and never assume the remote is still what it was.
+        accountRemote = { revision: Number.isInteger(result.remoteRevision) ? result.remoteRevision : accountRemote.revision, updatedAt: result.remoteUpdatedAt };
+        const when = result.remoteUpdatedAt ? new Date(result.remoteUpdatedAt).toLocaleString() : 'an unknown time';
         confirmModal({
           title: 'Another device saved more recently',
           body: `This account was last saved at ${when}. Overwrite it with this device's calendar?`,
@@ -807,7 +814,7 @@ const UI = (() => {
         onConfirm: () => {
           Store.replaceData(result.data);
           globalThis.App.applyTheme();
-          accountRemoteAt = result.updatedAt;
+          accountRemote = { revision: Number.isInteger(result.revision) ? result.revision : accountRemote.revision, updatedAt: result.updatedAt };
           renderAccount();
           toast('Restored from your account', { label: 'Undo', onClick: () => Store.undo() });
         }
@@ -824,13 +831,13 @@ const UI = (() => {
       }
       accountWrap.append(
         U.el('span', { class: 'set-sub' }, accountState.user.email
-          + (accountRemoteAt ? ' · saved ' + new Date(accountRemoteAt).toLocaleDateString() : ' · not saved yet')),
+          + (accountRemote.updatedAt ? ' · saved ' + new Date(accountRemote.updatedAt).toLocaleDateString() : ' · not saved yet')),
         accountBtn('Save', () => { void saveToAccount(false); }),
         accountBtn('Restore', () => { void restoreFromAccount(); }),
         accountBtn('Sign out', async () => {
           await Account.signOut();
           accountState = { available: true, user: null };
-          accountRemoteAt = null;
+          accountRemote = { revision: 0, updatedAt: null };
           renderAccount();
           toast('Signed out — your calendar stays on this device');
         }),
@@ -838,7 +845,11 @@ const UI = (() => {
           title: 'Delete the copy in your account',
           body: 'This device keeps its calendar. Remove the stored copy?',
           confirmLabel: 'Delete', danger: true,
-          onConfirm: async () => { await Account.deleteRemote(); accountRemoteAt = null; renderAccount(); toast('Removed from your account'); }
+          onConfirm: async () => {
+            const res = await Account.deleteRemote(accountRemote.revision);
+            if (res.status === 'conflict') { accountRemote = { revision: res.remoteRevision, updatedAt: null }; renderAccount(); toast(res.message || 'Another device changed this account'); return; }
+            accountRemote = { revision: 0, updatedAt: null }; renderAccount(); toast('Removed from your account');
+          }
         }))
       );
     }
@@ -846,7 +857,7 @@ const UI = (() => {
     void (async () => {
       const outcome = Account.consumeSignInOutcome();
       accountState = await Account.fetchAccount();
-      if (accountState.user) accountRemoteAt = await Account.remoteUpdatedAt().catch(() => null);
+      if (accountState.user) accountRemote = (await Account.fetchRemoteState()) || { revision: 0, updatedAt: null };
       renderAccount();
       if (outcome) toast(outcome);
     })();

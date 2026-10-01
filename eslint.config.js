@@ -19,6 +19,7 @@ module.exports = [
         Learning: 'readonly', Ledger: 'readonly', Recovery: 'readonly', Today: 'readonly',
         Monitor: 'readonly', Planning: 'readonly', Pressure: 'readonly',
         Account: 'readonly',
+        Cred: 'readonly',
         IDB: 'readonly'
       })
     },

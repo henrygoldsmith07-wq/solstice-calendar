@@ -12,11 +12,7 @@
 <link rel="stylesheet" href="css/styles.css">
 <link rel="stylesheet" href="css/simulator.css">
 <link rel="stylesheet" href="css/health.css">
-<script>
-window.__errors = [];
-window.addEventListener('error', e => window.__errors.push(String(e.message) + ' @ ' + (e.filename || '') + ':' + e.lineno));
-window.addEventListener('unhandledrejection', e => window.__errors.push('rejection: ' + String((e.reason && e.reason.message) || e.reason)));
-</script>
+<script src="js/boot.js"></script>
 </head>
 <body>
 <div id="app" class="app">
@@ -126,6 +122,7 @@ window.addEventListener('unhandledrejection', e => window.__errors.push('rejecti
 <div id="drop-overlay" hidden><div class="drop-msg">Drop your <b>.ics</b> file to import</div></div>
 <input type="file" id="file-input" accept=".ics,text/calendar" hidden>
 
+<script src="js/credentials.js"></script>
 <script src="js/util.js"></script>
 <script src="js/tz.js"></script>
 <script src="js/recurrence.js"></script>
