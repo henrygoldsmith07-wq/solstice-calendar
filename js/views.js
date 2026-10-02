@@ -661,7 +661,9 @@ const Views = (() => {
       beginPointer(e, {
         onStart: () => {
           ghost = chip.cloneNode(true);
-          ghost.style.cssText = 'position:fixed;z-index:97;pointer-events:none;opacity:.85;box-shadow:var(--shadow-2);border-radius:6px;background:var(--surface);padding:3px 8px;';
+          // Per-property CSSOM, not cssText: a strict CSP style-src blocks inline
+          // style attributes, and cssText re-parses the attribute wholesale.
+          U.applyStyle(ghost, 'position:fixed;z-index:97;pointer-events:none;opacity:.85;box-shadow:var(--shadow-2);border-radius:6px;background:var(--surface);padding:3px 8px;');
           document.body.append(ghost);
         },
         onMove: ev => {

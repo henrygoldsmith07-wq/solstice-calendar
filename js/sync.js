@@ -353,18 +353,23 @@ const Sync = (() => {
   }
   const shouldQueueLocalMutation = () => syncMutationDepth === 0;
 
-  /* OAuth access tokens are stored ONLY in this browser's localStorage (same
-     policy as optional AI keys) and sent ONLY to the connected provider as a
-     Bearer header. Survives reload so the offline queue can flush on boot. */
-  const tokenKey = p => 'solstice.syncToken.' + p;
+  /* Provider credentials belong to js/credentials.js — the one session-scoped
+     vault OAuth also writes to — and are sent ONLY to the connected provider as
+     a Bearer header. This layer used to keep its OWN raw copy in localStorage
+     under 'solstice.syncToken.<provider>' with no expiry metadata, so an expired
+     token was replayed on every sync attempt until the user manually
+     disconnected. One vault, and a credential that is known to be dead is never
+     sent at all. */
+  const credVault = () => (typeof Cred !== 'undefined' && Cred) ? Cred : null;
   function savedTransport(provider) {
-    try {
-      const tok = localStorage.getItem(tokenKey(provider));
-      if (!tok) return null;
-      return { fetch: (url, opts) => globalThis.fetch(url, Object.assign({}, opts, {
-        headers: Object.assign({}, (opts && opts.headers) || {}, { Authorization: 'Bearer ' + tok })
-      })) };
-    } catch (e) { return null; }
+    const vault = credVault();
+    if (!vault) return null;
+    const rec = vault.get(provider);
+    if (!rec || !rec.token) return null;
+    if (rec.expiresAt && Date.now() >= rec.expiresAt) return null;
+    return { fetch: (url, opts) => globalThis.fetch(url, Object.assign({}, opts, {
+      headers: Object.assign({}, (opts && opts.headers) || {}, { Authorization: 'Bearer ' + rec.token })
+    })) };
   }
   function transportFor(provider, transport) {
     return transport || savedTransport(provider) || { fetch: globalThis.fetch.bind(globalThis) };
@@ -431,7 +436,7 @@ const Sync = (() => {
     const adapter = ADAPTERS[provider];
     if (!adapter) throw new Error('unknown provider: ' + provider);
     const t = transportFor(provider, opts.transport);
-    if (opts.token) { try { localStorage.setItem(tokenKey(provider), opts.token); } catch (e) { /* private mode */ } }
+    if (opts.token && credVault()) credVault().put(provider, { token: opts.token, expiresAt: null });
     const calendars = await adapter.listCalendars(t);
     const existing = S().getSyncRow(connKey(provider));
     const sel = (existing && existing.calendars) || {};
@@ -456,7 +461,8 @@ const Sync = (() => {
   }
 
   function disconnect(provider) {
-    try { localStorage.removeItem(tokenKey(provider)); } catch (e) { /* noop */ }
+    // Clears the session credential and any legacy persistent copy of it.
+    if (credVault()) credVault().clear(provider);
     const conn = S().getSyncRow(connKey(provider));
     if (conn) {
       S().setSyncRow(connKey(provider), {

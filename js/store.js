@@ -2333,6 +2333,11 @@ const Store = (() => {
     /** @type {Map<string,{s:number,e:number}[]>} */
     const placedByDate = new Map(); // kept/placed timeline per day
 
+    /* The authoritative task-work load per day, in Planning's sense: placed
+       TASK blocks only. busyByDate deliberately holds fixed meetings and
+       holidays alone, so it cannot stand in for this — see nextFreeSlot. */
+    const taskLoadOn = d => (placedByDate.get(d) || []).reduce((n, s) => n + (s.e - s.s), 0);
+
     function overlapsBusy(b) {
       for (const seg of busyByDate.get(b.date) || []) if (b.start < seg.e && seg.s < b.end) return true;
       for (const seg of placedByDate.get(b.date) || []) if (b.start < seg.e && seg.s < b.end) return true;
@@ -2348,7 +2353,7 @@ const Store = (() => {
         continue;
       }
       // find next free slot at or after original start, cascading to later days
-      let finalSlot = Scheduler.nextFreeSlot(p.task, dur, b.date, b.start, busyByDate, dayWindow, holidays, caps);
+      let finalSlot = Scheduler.nextFreeSlot(p.task, dur, b.date, b.start, busyByDate, dayWindow, holidays, caps, taskLoadOn);
       if (finalSlot) {
         // nextFreeSlot only knew busyByDate; also avoid already-placed blocks on that date
         let probeDate = finalSlot.date, probeStart = finalSlot.start;
@@ -2360,7 +2365,7 @@ const Store = (() => {
           if (!clashSeg) break;
           probeStart = clashSeg.e;
           // find next free window at or after the clash end on same or later days
-          const nxt = Scheduler.nextFreeSlot(p.task, dur, probeDate, probeStart, busyByDate, dayWindow, holidays, caps);
+          const nxt = Scheduler.nextFreeSlot(p.task, dur, probeDate, probeStart, busyByDate, dayWindow, holidays, caps, taskLoadOn);
           if (!nxt) { finalSlot = null; break; }
           probeDate = nxt.date; probeStart = nxt.start;
           finalSlot = nxt;

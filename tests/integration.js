@@ -36,7 +36,10 @@ const dom = new JSDOM(html, {
 });
 
 const window = dom.window, document = window.document;
-for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
+/* boot.js first, in page order: it installs the window.__error collector that
+   jsdom no longer runs for us, because the inline script it replaced is now a
+   file (so the Content-Security-Policy can forbid inline script outright). */
+for (const f of ['boot.js', 'credentials.js', 'util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'planning.js', 'analytics.js', 'learning.js',
                  'idb.js', 'holidays.js', 'store.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'ai.js', 'intent.js', 'subscriptions.js',
                  'ics.js', 'pressure.js', 'views.js', 'ui.js', 'ui-tasks.js', 'reminders.js',
                  'assistant.js', 'today.js', 'app.js']) {

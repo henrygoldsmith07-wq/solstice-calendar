@@ -28,6 +28,9 @@ declare const Planning: any;
 /** js/account.js — optional Google account and sync. */
 declare const Account: any;
 
+/** js/credentials.js — the single session-scoped provider credential vault. */
+declare const Cred: any;
+
 declare const SyncDates: any;
 declare const SyncRecurrence: any;
 declare const Sync: any;

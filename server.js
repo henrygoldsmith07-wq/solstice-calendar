@@ -25,6 +25,35 @@ function isWithinRoot(file) {
   return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
 }
 
+/* ------------------------------------------------------------------ *
+ * Security headers come from vercel.json, the same file production uses.
+ *
+ * Without this the local server shipped NO Content-Security-Policy at all, so
+ * every Playwright run proved nothing about the policy that production
+ * actually enforces — an inline <script> or an eval() would have gone green
+ * locally and broken on deploy. Loading the one source of truth here gives dev
+ * and production the same headers, and lets the browser suite catch a broken
+ * policy instead of discovering it in production.
+ *
+ * Only the catch-all security headers are applied. The per-path Cache-Control
+ * rules stay local-only: the offline/service-worker suites depend on this
+ * server's no-store behaviour, and dev caching is not what those tests model.
+ * ------------------------------------------------------------------ */
+function loadSecurityHeaders() {
+  try {
+    const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
+    const rule = (config.headers || []).find(h => h.source === '/(.*)');
+    const out = {};
+    for (const h of (rule && rule.headers) || []) out[h.key] = h.value;
+    return out;
+  } catch {
+    // A missing or unreadable vercel.json must not stop the app from running
+    // locally; the deployed policy is the one that has to hold.
+    return {};
+  }
+}
+const SECURITY_HEADERS = loadSecurityHeaders();
+
 const server = http.createServer((req, res) => {
   // This is a static origin. Reject state-changing methods instead of
   // accidentally treating their bodies as irrelevant GET requests.
@@ -60,11 +89,11 @@ const server = http.createServer((req, res) => {
       if (p === '/sw.js' && m) {
         data = String(data).replace(/const CACHE = 'solstice-v\d+';/, `const CACHE = 'solstice-v${m[1]}';`);
       }
-      res.writeHead(200, {
+      res.writeHead(200, Object.assign({}, SECURITY_HEADERS, {
         'Content-Type': MIME[path.extname(realFile)] || 'application/octet-stream',
         'Cache-Control': 'no-store',
         'Content-Length': Buffer.byteLength(data)
-      });
+      }));
       if (req.method === 'HEAD') return res.end();
       res.end(data);
     });
