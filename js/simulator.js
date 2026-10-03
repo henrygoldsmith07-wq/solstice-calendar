@@ -182,12 +182,14 @@ const SimUI = (() => {
     const demo = raw.length === 0;
     const fallbackDeadline = defaultDeadline(raw, today);
     const deadline = state.controls.deadline || fallbackDeadline;
-    const sourceTasks = demo
+    /* DEMO_TASKS and store tasks differ in shape; the merge below normalises
+       them into one model row, so the source array is intentionally mixed. */
+    const sourceTasks = /** @type {any[]} */ (demo
       ? DEMO_TASKS.map(t => ({
         id: t.id, title: t.title, project: t.project, estimatedDuration: t.estimatedDuration,
         deadline: U.addDays(today, t.offset + 3), blocks: [], weight: t.weight
       }))
-      : raw.map(t => taskFromStore(t, today, deadline));
+      : raw.map(t => taskFromStore(t, today, deadline)));
     const tasks = sourceTasks.filter(t => !t.deadline || t.deadline >= today).map(t => ({
       ...t, estimate: Math.max(5, +t.estimate || +t.estimatedDuration || 60),
       weight: +t.weight || 1
@@ -211,7 +213,7 @@ const SimUI = (() => {
       capacity += open;
     }
     const total = tasks.reduce((sum, t) => sum + t.estimate, 0);
-    const scheduled = tasks.reduce((sum, t) => sum + (t.planned || 0), 0);
+    const scheduled = tasks.reduce((sum, t) => sum + (+(/** @type {any} */ (t).planned) || 0), 0);
     /* A demo workload should feel like a real planning decision on first run.
        Real workloads keep their actual open capacity, with a modest floor so
        an unscheduled task list still produces a useful comparison. */

@@ -1,30 +1,28 @@
 'use strict';
 /* ------------------------------------------------------------------ *
- * Today — the execution surface. Where every other view plans and
- * reviews, Today runs the plan and closes the learning loop in real time:
+ * Today — the execution surface, and the heart of the product.
  *
- *   • schedule robustness (0–100), with a calibrated success probability
- *     only once enough outcomes have settled in the backtest ledger
- *   • the next task + a Start action that measures REAL elapsed effort
- *   • today's timeline (events + task blocks, done/overdue marked)
- *   • detected risks (late / colliding / infeasible / unscheduled)
- *   • the smallest safe repair, reviewable before it is applied
+ * Solstice's promise in one screen: what should I be doing now, is the
+ * rest of the day still realistic, and what does Solstice recommend
+ * changing when reality deviates. Today therefore answers, in order:
  *
- * It reads from Store / Learning / Ledger and writes only through the
- * same undoable, validated paths as everywhere else (Store.startBlock,
- * Store.completeBlock, Store.applyChanges). Nothing here mutates the
- * calendar directly.
+ *   1. the current task — name, context, planned duration, REAL elapsed
+ *      time, start/pause/resume/finish, and why it is the priority
+ *   2. what comes next
+ *   3. a compact remaining-day timeline
+ *   4. ONE plan status (On track / Tight / At risk / Needs adjustment)
+ *      with progressive disclosure into the deeper machinery
+ *   5. ONE clear intervention when something needs attention, e.g.
+ *      "Physics is running 25 min late. I can move Chemistry from 17:30
+ *       to 17:55 and keep Thursday achievable." — Apply / Review / Ignore
+ *
+ * When everything is healthy the surface stays calm: no dashboards of
+ * competing metrics. It reads from Store / Learning / PlanStatus and
+ * writes only through the same undoable, validated paths as everywhere
+ * else (Store.startBlock, Store.completeBlock, Store.applyChanges).
+ * Nothing here mutates the calendar directly.
  * ------------------------------------------------------------------ */
 const Today = (() => {
-
-  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
-
-  function bandLabel(score) {
-    return score >= 90 ? 'Resilient' : score >= 76 ? 'Fair' : score >= 55 ? 'Fragile' : 'At risk';
-  }
-  function bandClass(score) {
-    return score >= 90 ? 'low' : score >= 76 ? 'ok' : score >= 55 ? 'warn' : 'danger';
-  }
 
   /* Honest wording follows estimateFor(): the word "probability" is used
      only when the relevant robustness band has enough LOCAL evidence
@@ -32,7 +30,7 @@ const Today = (() => {
      probability — regardless of how many total outcomes exist. */
   function estimateLine(rb) {
     const settled = ((Store.predictions && Store.predictions()) || []).filter(p => p.settled).length;
-    if (rb.probability == null || !rb.calibrated)
+    if (!rb || rb.probability == null || !rb.calibrated)
       return 'A robustness index (0–100), not a probability yet — keep logging outcomes.';
     const label = rb.estimateLabel || 'Historical success estimate';
     if (rb.mature)
@@ -137,14 +135,36 @@ const Today = (() => {
     return out;
   }
 
+  /* ---------------- "why this is the current priority" -------------- */
+
+  function whyThis(t, blk) {
+    if (!t) return '';
+    const today = U.today();
+    const parts = [];
+    if (t.deadline) {
+      const d = U.diffDays(today, t.deadline);
+      if (d <= 0) parts.push('due today');
+      else if (d === 1) parts.push('due tomorrow');
+      else if (d <= 3) parts.push(`due ${U.fmtDayShort(t.deadline)}`);
+    }
+    if (t.priority === 'high') parts.push('you marked it important');
+    const deps = (t.dependencies || []).filter(id => {
+      const p = Store.findTask(id);
+      return p && !p.completed;
+    });
+    if (deps.length) parts.push(`unblocks ${Store.findTask(deps[0]).title}`);
+    if (blk && blk.date === today && blk.start <= U.nowMin()) parts.push('its slot has started');
+    if (!parts.length) parts.push('next in your plan');
+    return 'This is first because ' + parts.slice(0, 2).join(' and ') + '.';
+  }
+
   /* ---------------- the surface -------------------------------------- */
 
   function render(host) {
     host.innerHTML = '';
     const day = U.today();
-    const rb = Store.planRobustness();
-    const score = rb.score != null ? rb.score : 50;
     const ctx = recoveryCtx(day);
+    const st = globalThis.PlanStatus ? PlanStatus.status() : null;
     const status = globalThis.Monitor ? Store.monitorStatus() : null;
     const risk = status && status.analysis && !status.analysis.ok ? status.analysis.top : null;
     // One authoritative planning context feeds BOTH repair paths, so anything
@@ -162,141 +182,358 @@ const Today = (() => {
 
     const wrap = U.el('div', { class: 'today' });
 
-    /* The first viewport must answer "what should I do now?" before it answers
-       "how robust is the day?". The active task and its controls therefore
-       lead, and the robustness meter follows as supporting context — the deep
-       calibration wording stays available further down / in Settings rather
-       than competing with the thing you are about to do. */
+    /* header: date + the one status concept */
     const header = U.el('div', { class: 'today-head' });
     header.append(U.el('div', { class: 'today-date' }, U.fmtDayLong(day)));
+    if (st) header.append(planStatusChip(st));
     wrap.append(header);
 
-    /* current / next session + controls */
-    const next = U.el('div', { class: 'today-next' });
-    if (nxt) {
-      const t = Store.findTask(nxt.taskId);
-      const sess = Store.sessionState ? Store.sessionState(nxt.taskId, nxt.idx) : null;
-      const running = !!(sess && sess.running);
-      const started = !!(sess && sess.started);
-      const planned = (nxt.block.end - nxt.block.start);
-      next.append(U.el('div', { class: 'tn-label' },
-        running ? 'In progress' : started ? 'Paused' : (nxt.block.date === U.today() ? 'Up next' : 'Coming up')));
-      next.append(U.el('div', { class: 'tn-title' }, t.title));
-      next.append(U.el('div', { class: 'tn-meta' },
-        `${U.fmtTimeShort(nxt.block.start)}–${U.fmtTimeShort(nxt.block.end)} · ${planned}m planned` +
-        (started ? ` · ${sess.totalMin}m elapsed` : '') +
-        (t.deadline ? ` · due ${U.fmtDayShort(t.deadline)}` : '')));
-      const controls = U.el('div', { class: 'tn-controls' });
-      if (running) {
-        const pause = U.el('button', { class: 'btn' }, 'Pause');
-        pause.addEventListener('click', () => { Store.pauseBlock(nxt.taskId, nxt.idx); Views.render(); });
-        const fin = U.el('button', { class: 'btn primary' }, 'Finish');
-        fin.addEventListener('click', () => promptActual(nxt.taskId, nxt.idx, Store.measuredMinutes(nxt.taskId, nxt.idx)));
-        controls.append(fin, pause);
-      } else if (started) {
-        const res = U.el('button', { class: 'btn primary' }, 'Resume');
-        res.addEventListener('click', () => { Store.resumeBlock(nxt.taskId, nxt.idx); Views.render(); });
-        const fin = U.el('button', { class: 'btn' }, 'Finish');
-        fin.addEventListener('click', () => promptActual(nxt.taskId, nxt.idx, Store.measuredMinutes(nxt.taskId, nxt.idx)));
-        controls.append(res, fin);
-      } else {
-        const start = U.el('button', { class: 'btn primary tn-start' }, 'Start');
-        start.addEventListener('click', () => { Store.startBlock(nxt.taskId, nxt.idx); UI.toast('Timer started — pause or finish when you stop'); Views.render(); });
-        controls.append(start);
-      }
-      const skip = U.el('button', { class: 'btn ghost tn-skip', title: 'Skip this session (minutes return to the plan)' }, 'Skip');
-      skip.addEventListener('click', () => onSkip(nxt.taskId, nxt.idx, t.title));
-      controls.append(skip);
-      next.append(controls);
-      if (nextAfter) {
-        const na = Store.findTask(nextAfter.taskId);
-        next.append(U.el('div', { class: 'tn-after' },
-          `Next after this: ${na.title} · ${U.fmtDayShort(nextAfter.block.date)} ${U.fmtTimeShort(nextAfter.block.start)}`));
-      }
+    /* "while you were away": missed reminders resurface when the user
+       returns instead of being silently lost */
+    const missedCard = missedWhileAway();
+    if (missedCard) wrap.append(missedCard);
+
+    /* weekly review nudge — a card on Today, never a nagging toast */
+    const wrNudge = weeklyNudge();
+    if (wrNudge) wrap.append(wrNudge);
+
+    /* first-run welcome: demonstrates the product in one card */
+    const fresh = !Store.settings().onboardingDone &&
+      !Store.tasks().some(t => !t.completed) && !Store.events().length;
+    if (fresh) {
+      wrap.append(welcomeCard());
     } else {
-      next.append(U.el('div', { class: 'tn-label' }, 'Up next'));
-      next.append(U.el('div', { class: 'tn-empty' }, 'Nothing scheduled to start — plan your day (P) or add a task.'));
+      /* 1. the current task */
+      wrap.append(focusCard(nxt, nextAfter));
     }
-    wrap.append(next);
 
-    /* Robustness as supporting context, directly under the active task: it is
-       still in the first viewport, but it no longer pushes the thing you are
-       doing right now below the fold. */
-    const meter = U.el('div', { class: 'today-robust ' + bandClass(score) });
-    meter.append(
-      U.el('div', { class: 'tr-score' }, U.el('b', null, String(score)), U.el('span', null, '/100')),
-      U.el('div', { class: 'tr-meta' },
-        U.el('strong', null, 'Schedule robustness: ' + bandLabel(score)),
-        U.el('small', { class: 'tr-est' }, estimateLine(rb))),
-      U.el('div', { class: 'tr-bar' }, U.el('span', { style: `width:${clamp(score, 2, 100)}%` })));
-    wrap.append(meter);
+    /* 2. compact remaining-day timeline (next + what is left) */
+    wrap.append(dayStrip(day, tl, nxt));
 
+    /* 3. ONE intervention when something needs attention — never a
+          dashboard of competing warnings. Problems Solstice cannot
+          auto-repair still get their own short line, worded so the
+          meaning lives in the text, not only the colour. */
+    const intervention = (proactive && proactive.changes && proactive.changes.length)
+      ? proactive : (repair && repair.changes && repair.changes.length) ? repair : null;
+    const ignored = Store.getSyncRow('today:ignored:' + day) || null;
+    const showIntervention = intervention && (!ignored || ignored !== interventionKey(intervention));
+    if (showIntervention) {
+      wrap.append(interventionCard(intervention, proactive ? 'proactive' : 'repair', day));
+    }
+    if (rsks.length) {
+      wrap.append(riskList(rsks));
+    }
+
+    /* supporting detail: the robustness line under the status (this keeps
+       its historical `.today-robust strong` hook for the contrast check) */
+    wrap.append(robustnessLine());
+
+    /* end-of-day summary stays, collapsed and calm */
     wrap.append(endOfDayReview(day));
 
-    /* forward feasibility risk + proactive repair */
-    if (risk) {
-      const card = U.el('div', { class: 'today-feas ' + (risk.severity === 'high' ? 'danger' : 'warn') });
-      card.append(U.el('div', { class: 'tf-label' }, 'Feasibility watch'));
-      card.append(U.el('pre', { class: 'tf-summary' }, (proactive && proactive.summary) || (status && status.analysis.headline) || ''));
-      if (proactive && proactive.changes && proactive.changes.length) {
-        const btns = U.el('div', { class: 'tf-actions' });
-        const apply = U.el('button', { class: 'btn primary' }, 'Apply repair');
-        apply.addEventListener('click', () => { applyRepair(proactive.changes); });
-        const review = U.el('button', { class: 'btn' }, 'Review');
-        review.addEventListener('click', () => TaskUI.openProposalModal(proactive.summary, proactive.changes));
-        btns.append(apply, review);
-        card.append(btns);
+    host.append(wrap);
+  }
+
+  /* ---------------- plan status (progressive disclosure) ------------- */
+
+  function planStatusChip(st) {
+    const chip = U.el('button', {
+      class: 'today-status ' + st.state.id, type: 'button',
+      'aria-label': `Plan status: ${st.state.label}. ${st.reason}`
+    },
+      U.el('span', { class: 'ts-icon', 'aria-hidden': 'true' }, st.state.icon),
+      U.el('span', { class: 'ts-label' }, st.state.label),
+      U.el('span', { class: 'ts-reason' }, st.reason));
+    chip.addEventListener('click', () => openStatusDetail(st));
+    return chip;
+  }
+
+  function openStatusDetail(st) {
+    const body = U.el('div', { class: 'modal-body status-detail' });
+    body.append(U.el('h2', null, `Plan status · ${st.state.label}`));
+
+    /* level 2: the plain reason */
+    body.append(U.el('p', { class: 'sd-reason' }, st.reason));
+
+    /* learned explanations in plain English (never engine language) */
+    if (globalThis.Explain && globalThis.Learning) {
+      const insights = Explain.profile(Learning.profile(Store.outcomes()));
+      if (insights.length) {
+        body.append(U.el('h3', null, 'What Solstice has learned'));
+        for (const ins of insights.slice(0, 3)) {
+          body.append(U.el('div', { class: 'sd-insight' },
+            U.el('strong', null, ins.title),
+            U.el('p', null, ins.body)));
+        }
       }
-      wrap.append(card);
     }
 
-    /* repair suggestion */
-    if (repair && repair.changes && repair.changes.length) {
-      const card = U.el('div', { class: 'today-repair' });
-      card.append(U.el('div', { class: 'trp-label' }, 'Suggested repair'));
-      card.append(U.el('pre', { class: 'trp-summary' }, repair.summary));
-      const btns = U.el('div', { class: 'trp-actions' });
-      const apply = U.el('button', { class: 'btn primary' }, 'Apply repair');
-      apply.addEventListener('click', () => { applyRepair(repair.changes); });
-      const review = U.el('button', { class: 'btn' }, 'Review');
-      review.addEventListener('click', () => openRepairReview(repair));
-      btns.append(apply, review);
-      card.append(btns);
-      wrap.append(card);
+    /* level 3: metrics behind the status, for power users */
+    const details = U.el('details', { class: 'sd-details' });
+    details.append(U.el('summary', null, 'Detailed metrics and diagnostics'));
+    const rb = Store.planRobustness();
+    const rows = globalThis.PlanStatus ? PlanStatus.detailRows(st) : [];
+    for (const r of rows) {
+      details.append(U.el('div', { class: 'sd-row' },
+        U.el('span', { class: 'sd-k' }, r.label),
+        U.el('span', { class: 'sd-v' }, r.value)));
     }
+    details.append(U.el('div', { class: 'sd-row' },
+      U.el('span', { class: 'sd-k' }, 'How this is scored'),
+      U.el('span', { class: 'sd-v' }, estimateLine(rb))));
+    const simBtn = U.el('button', { class: 'btn' }, 'Open simulator');
+    simBtn.addEventListener('click', () => {
+      UI.closeTop();
+      if (globalThis.SimUI) SimUI.open();
+    });
+    details.append(U.el('div', { class: 'sd-actions' }, simBtn));
+    body.append(details);
 
-    /* risks */
-    if (rsks.length) {
-      const rk = U.el('div', { class: 'today-risks' });
-      rk.append(U.el('div', { class: 'trk-label' }, 'Detected risks'));
-      for (const r of rsks)
-        rk.append(U.el('div', { class: 'trk-row ' + r.level }, U.el('span', null, r.icon), U.el('span', null, r.text)));
-      wrap.append(rk);
+    const m = UI.openModal(body, { small: true });
+    body.append(U.el('div', { class: 'modal-actions' },
+      U.el('button', { class: 'btn primary', onclick: () => m.close() }, 'Done')));
+    return m;
+  }
+
+  /* ---------------- focus card --------------------------------------- */
+
+  function focusCard(nxt, nextAfter) {
+    const card = U.el('div', { class: 'today-next' });
+    if (!nxt) {
+      card.append(U.el('div', { class: 'tn-label' }, 'Up next'));
+      card.append(U.el('div', { class: 'tn-empty' }, 'Nothing scheduled to start — plan your day (P) or add a task.'));
+      return card;
     }
+    const t = Store.findTask(nxt.taskId);
+    const sess = Store.sessionState ? Store.sessionState(nxt.taskId, nxt.idx) : null;
+    const running = !!(sess && sess.running);
+    const started = !!(sess && sess.started);
+    const planned = (nxt.block.end - nxt.block.start);
+    const elapsed = started ? Store.measuredMinutes(nxt.taskId, nxt.idx) : 0;
 
-    /* timeline */
+    card.append(U.el('div', { class: 'tn-label' },
+      running ? 'In progress' : started ? 'Paused' : (nxt.block.date === U.today() ? 'Up next' : 'Coming up')));
+    card.append(U.el('div', { class: 'tn-title' }, t.title));
+    const metaBits = [];
+    if (t.project) metaBits.push(t.project);
+    metaBits.push(`${U.fmtTimeShort(nxt.block.start)}–${U.fmtTimeShort(nxt.block.end)} · ${planned}m planned`);
+    if (started) metaBits.push(`${elapsed}m elapsed`);
+    if (t.deadline) metaBits.push(`due ${U.fmtDayShort(t.deadline)}`);
+    card.append(U.el('div', { class: 'tn-meta' }, metaBits.join(' · ')));
+
+    /* why this is the priority — lightweight, never engine language */
+    const why = whyThis(t, nxt.block);
+    if (why) card.append(U.el('div', { class: 'tn-why' }, why));
+
+    const controls = U.el('div', { class: 'tn-controls' });
+    if (running) {
+      const pause = U.el('button', { class: 'btn' }, 'Pause');
+      pause.addEventListener('click', () => { Store.pauseBlock(nxt.taskId, nxt.idx); Views.render(); });
+      const fin = U.el('button', { class: 'btn primary' }, 'Finish');
+      fin.addEventListener('click', () => promptActual(nxt.taskId, nxt.idx, Store.measuredMinutes(nxt.taskId, nxt.idx)));
+      controls.append(fin, pause);
+    } else if (started) {
+      const res = U.el('button', { class: 'btn primary' }, 'Resume');
+      res.addEventListener('click', () => { Store.resumeBlock(nxt.taskId, nxt.idx); Views.render(); });
+      const fin = U.el('button', { class: 'btn' }, 'Finish');
+      fin.addEventListener('click', () => promptActual(nxt.taskId, nxt.idx, Store.measuredMinutes(nxt.taskId, nxt.idx)));
+      controls.append(res, fin);
+    } else {
+      const start = U.el('button', { class: 'btn primary tn-start' }, 'Start');
+      start.addEventListener('click', () => { Store.startBlock(nxt.taskId, nxt.idx); UI.toast('Timer started — pause or finish when you stop'); Views.render(); });
+      controls.append(start);
+    }
+    const skip = U.el('button', { class: 'btn ghost tn-skip', title: 'Skip this session (minutes return to the plan)' }, 'Skip');
+    skip.addEventListener('click', () => onSkip(nxt.taskId, nxt.idx, t.title));
+    controls.append(skip);
+    card.append(controls);
+
+    if (nextAfter) {
+      const na = Store.findTask(nextAfter.taskId);
+      card.append(U.el('div', { class: 'tn-after' },
+        `Next after this: ${na.title} · ${U.fmtDayShort(nextAfter.block.date)} ${U.fmtTimeShort(nextAfter.block.start)}`));
+    }
+    return card;
+  }
+
+  /* ---------------- remaining-day timeline --------------------------- */
+
+  function dayStrip(day, tl, nxt) {
     const list = U.el('div', { class: 'today-timeline' });
-    list.append(U.el('div', { class: 'ttl-label' }, "Today's timeline"));
-    if (!tl.length) list.append(U.el('div', { class: 'ttl-empty' }, 'No timed items today.'));
-    for (const it of tl) {
-      const row = U.el('div', { class: 'ttl-item' + (it.done ? ' done' : '') + (it.overdue ? ' overdue' : '') + (it.active ? ' active' : '') });
+    list.append(U.el('div', { class: 'ttl-label' }, 'The rest of today'));
+    const now = U.nowMin();
+    const upcoming = tl.filter(it => !it.done && (it.end > now || it.active));
+    if (!upcoming.length) {
+      list.append(U.el('div', { class: 'ttl-empty' },
+        tl.length ? 'Nothing left today — the day is clear.' : 'No timed items today.'));
+      return list;
+    }
+    /* one compact row per remaining item; done items are summarised once */
+    const doneCount = tl.length - upcoming.length;
+    for (const it of upcoming) {
+      const row = U.el('div', {
+        class: 'ttl-item' + (it.overdue ? ' overdue' : '') + (it.active ? ' active' : ''),
+        tabindex: '0', role: 'button',
+        'aria-label': `${U.fmtTimeShort(it.start)} ${it.title}`
+      });
       row.append(
         U.el('span', { class: 'ttl-time' }, U.fmtTimeShort(it.start)),
-        U.el('i', { style: `background:${it.color}` }),
+        U.el('i', { class: 'ttl-dot', style: 'background:' + it.color }),
         U.el('span', { class: 'ttl-title' }, it.title),
         it.isTask ? U.el('span', { class: 'ttl-tag' }, 'task') : null,
         it.active ? U.el('span', { class: 'ttl-live' }, '● now') : null,
-        it.done ? U.el('span', { class: 'ttl-tag' }, '✓') : null,
         it.overdue ? U.el('span', { class: 'ttl-tag danger' }, 'overdue') : null);
-      row.addEventListener('click', () => {
+      const open = e => {
+        if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+        if (e.type === 'keydown') e.preventDefault();
         if (it.isTask && !it.done) TaskUI.openBlockPopover({ id: it.occ.id, blockIdx: it.occ.blockIdx, title: it.title, date: it.occ.date, start: it.start, end: it.end, done: false }, row);
         else UI.openEventPopover ? UI.openEventPopover(it.occ, row) : null;
-      });
+      };
+      row.addEventListener('click', open);
+      row.addEventListener('keydown', open);
       list.append(row);
     }
-    wrap.append(list);
+    if (doneCount > 0) {
+      list.append(U.el('div', { class: 'ttl-done-note' },
+        `${doneCount} earlier item${doneCount === 1 ? '' : 's'} done today.`));
+    }
+    return list;
+  }
 
-    host.append(wrap);
+  /* ---------------- one clear intervention --------------------------- */
+
+  function interventionKey(repair) {
+    return (repair.changes || []).map(c =>
+      `${c.kind}:${c.taskId || ''}:${c.idx != null ? c.idx : ''}:${c.date || ''}`).join('|');
+  }
+
+  function interventionCard(repair, kind, day) {
+    const card = U.el('div', { class: 'today-intervention' + (kind === 'proactive' ? ' warn' : '') });
+    card.append(U.el('div', { class: 'ti-label' },
+      kind === 'proactive' ? 'This needs your attention' : 'Suggested repair'));
+    card.append(U.el('p', { class: 'ti-text' }, interventionSentence(repair)));
+
+    const btns = U.el('div', { class: 'ti-actions' });
+    const apply = U.el('button', { class: 'btn primary' }, 'Apply repair');
+    apply.addEventListener('click', () => { applyRepair(repair.changes); });
+    const review = U.el('button', { class: 'btn' }, 'Review changes');
+    review.addEventListener('click', () => openRepairReview(repair));
+    const ignore = U.el('button', { class: 'btn ghost' }, 'Ignore');
+    ignore.addEventListener('click', () => {
+      Store.setSyncRow('today:ignored:' + day, interventionKey(repair));
+      UI.toast('Hidden — it will reappear if things change');
+      Views.render();
+    });
+    btns.append(apply, review, ignore);
+    card.append(btns);
+    return card;
+  }
+
+  /* The human sentence the product leads with, e.g.
+     "Physics is running 25 min late. I can move Chemistry from 17:30 to
+      17:55 and keep Thursday achievable." */
+  function interventionSentence(repair) {
+    const lines = String(repair.summary || '').split('\n').map(s => s.trim()).filter(Boolean);
+    const problem = lines[0] || 'The plan no longer fits.';
+    const moves = (repair.changes || []).filter(c => c.kind === 'move' && c.from && c.to);
+    const kept = (repair.changes || []).filter(c => c.kind === 'move').length;
+    let fix;
+    if (moves.length) {
+      const m = moves[0];
+      const name = m._title || (Store.findTask(m.taskId) || {}).title || 'a task';
+      fix = `I can move ${name} from ${U.fmtTimeShort(m.from.start)} to ${U.fmtTimeShort(m.to.start)}` +
+        (m.to.date !== m.from.date ? ` on ${U.fmtDayShort(m.to.date)}` : '') +
+        (kept === 1 ? ' and leave everything else as it is.' : ` and adjust ${kept - 1} other block${kept - 2 > 0 ? 's' : ''}.`);
+    } else if (repair.changes && repair.changes.length) {
+      fix = `I can adjust ${repair.changes.length} block${repair.changes.length === 1 ? '' : 's'} to fit.`;
+    } else {
+      fix = 'Nothing needs to move.';
+    }
+    return `${problem} ${fix}`;
+  }
+
+  function riskList(rsks) {
+    const rk = U.el('div', { class: 'today-risks' });
+    rk.append(U.el('div', { class: 'trk-label' }, 'Needs attention'));
+    for (const r of rsks)
+      rk.append(U.el('div', { class: 'trk-row ' + r.level }, U.el('span', null, r.icon), U.el('span', null, r.text)));
+    return rk;
+  }
+
+  /* Supporting detail under the status: the robustness index in plain
+     words. Keeps the established `.today-robust` meter structure (score +
+     honest framing) but stays visually secondary to the status chip. */
+  function robustnessLine() {
+    const rb = Store.planRobustness();
+    const score = rb && rb.score != null ? rb.score : 50;
+    return U.el('div', { class: 'today-robust today-robust-lite' },
+      U.el('div', { class: 'tr-score' }, U.el('b', null, String(score)), U.el('span', null, '/100')),
+      U.el('div', { class: 'tr-meta' },
+        U.el('strong', null, 'Schedule robustness'),
+        U.el('small', { class: 'tr-est' }, estimateLine(rb))));
+  }
+
+  /* First-run welcome: the product promise plus the two fastest ways in. */
+  function welcomeCard() {
+    const card = U.el('div', { class: 'today-welcome' });
+    card.append(
+      U.el('h2', { class: 'tw-title' }, 'Solstice fits your tasks around your day — and repairs the plan when the day changes.'),
+      U.el('p', { class: 'tw-text' }, 'A few questions, 3–5 tasks, and you get a plan that adapts. Your data stays on this device.'));
+    const start = U.el('button', { class: 'btn primary' }, 'Get started');
+    start.addEventListener('click', () => {
+      if (globalThis.Onboarding) Onboarding.start();
+    });
+    const quick = U.el('button', { class: 'btn' }, 'Just add a task');
+    quick.addEventListener('click', () => {
+      const input = U.$('#qa-input');
+      if (input) input.focus();
+    });
+    card.append(U.el('div', { class: 'ti-actions' }, start, quick));
+    return card;
+  }
+
+  /* Weekly Review nudge: one calm card when a review is due. */
+  function weeklyNudge() {
+    if (!globalThis.WeeklyReview || !WeeklyReview.shouldPrompt) return null;
+    if (!WeeklyReview.shouldPrompt()) return null;
+    const card = U.el('div', { class: 'today-welcome' });
+    card.append(
+      U.el('h2', { class: 'tw-title' }, 'Your week is worth a look'),
+      U.el('p', { class: 'tw-text' }, 'Solstice has been logging how your plans held up. The weekly review shows what it learned and what it will change.'));
+    const open = U.el('button', { class: 'btn primary' }, 'Open weekly review');
+    open.addEventListener('click', () => WeeklyReview.open());
+    const later = U.el('button', { class: 'btn ghost' }, 'Later');
+    later.addEventListener('click', () => {
+      /* dismiss for today: stamp the week so the card does not nag */
+      try { Store.setSyncRow('weekly:lastReviewed', U.isoWeek(U.today())); } catch (e) { /* best effort */ }
+      Views.render();
+    });
+    card.append(U.el('div', { class: 'ti-actions' }, open, later));
+    return card;
+  }
+
+  /* Missed reminders, resurfaced when the user returns. */
+  function missedWhileAway() {
+    if (!globalThis.Reminders || !Reminders.pendingMissed) return null;
+    const missed = Reminders.pendingMissed();
+    if (!missed.length) return null;
+    const card = U.el('div', { class: 'today-intervention' });
+    card.append(U.el('div', { class: 'ti-label' }, 'While you were away'));
+    for (const m of missed.slice(0, 3)) {
+      card.append(U.el('p', { class: 'ti-text' },
+        `⏰ ${m.title} — reminder ${U.fmtDur(m.offsetMin)} before ${U.fmtTimeShort(m.start)}`));
+    }
+    if (missed.length > 3) {
+      card.append(U.el('p', { class: 'ti-text' }, `…and ${missed.length - 3} more.`));
+    }
+    const clear = U.el('button', { class: 'btn' }, 'Clear these');
+    clear.addEventListener('click', () => {
+      for (const m of missed) Reminders.clearMissed(m.key);
+      Views.render();
+    });
+    card.append(U.el('div', { class: 'ti-actions' }, clear));
+    return card;
   }
 
   /* ---------------- actions ------------------------------------------ */
@@ -391,7 +628,10 @@ const Today = (() => {
     Views.render();
   }
 
+  /* The repair experience: a clear before/after proposal with the reasons
+     this repair was chosen. Applied changes are one undoable transaction. */
   function openRepairReview(repair) {
+    if (globalThis.RepairUI && RepairUI.open) return RepairUI.open(repair);
     if (globalThis.TaskUI && TaskUI.openProposalModal)
       TaskUI.openProposalModal(repair.summary, repair.changes);
   }
@@ -403,7 +643,7 @@ const Today = (() => {
     Views.render();
   }
 
-  return { render, recoveryCtx, nextUp, timeline, risks, fixedByDate };
+  return { render, recoveryCtx, nextUp, timeline, risks, fixedByDate, whyThis, interventionSentence };
 })();
 
 if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Today"] = Today; }

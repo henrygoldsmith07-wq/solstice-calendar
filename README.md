@@ -1,7 +1,11 @@
 # Solstice Calendar
 
-A fast, local-first calendar web app — everything Google Calendar gives you for
-scheduling, plus the things it can't: **no account required, no tracking**.
+Traditional calendars store your plan. **Solstice actively helps the plan
+survive reality** — it tells you what to do now, notices when the plan is
+becoming unrealistic, and repairs the rest of the schedule when the day
+changes. Planning, execution, adaptation and learning in one calm surface.
+
+A fast, local-first calendar web app — **no account required, no tracking**.
 Your data lives in your browser's **IndexedDB** and stays on your machine.
 
 Two things can leave the device, both **off by default and opt-in**: the AI
@@ -345,18 +349,54 @@ tagged specs).
   `buildDayStates` / `monitorStatus` / `repairContext` (validate +
   feasibility + robustness hooks), and the central `validateSchedule`
   (incl. soft daily task-cap check)
-- `js/nlp.js` — offline natural-language event parser
+- `js/nlp.js` — offline natural-language event/task parser (also powers the
+  Inbox's fast capture)
 - `js/ai.js` — optional cloud providers (OpenRouter/Gemini/Mistral)
   behind an explicit opt-in abstraction
 - `js/ics.js` — iCalendar import/export (TZID/VTIMEZONE aware)
 - `js/views.js` — all views + pointer/drag interactions
-- `js/today.js` — **the Today execution surface**: robustness meter, the
-  current/next session with Start·Pause·Resume·Finish·Skip, "Next after this",
-  remaining-day timeline, forward-feasibility risk with a one-tap reviewable
-  repair, and an end-of-day review (done vs logged actual, what's still owed)
+- `js/today.js` — **the Today execution surface**, the product's primary
+  screen: one focus card (current task, planned vs REAL elapsed time,
+  Start·Pause·Resume·Finish·Skip, and a plain-English "why this is first"),
+  what comes next, a compact remaining-day timeline, the single **Plan
+  status**, and ONE clear intervention with Apply / Review / Ignore — plus
+  missed reminders resurfacing on return and an end-of-day review
+- `js/plan-status.js` — **the one understandable plan concept** (On track /
+  Tight / At risk / Needs adjustment) with three disclosure levels: status,
+  plain-English reason, then detailed metrics/simulator/diagnostics. The
+  robustness, pressure, feasibility and recovery engines stay distinct
+  internally and are presented through this single surface
+- `js/explain.js` — plain-English translations of learned behaviour ("your
+  Biology tasks usually take about 20% longer than you estimate"), each
+  carrying its own evidence strength — thin evidence is never dressed up
+- `js/weekly-review.js` — **the Weekly Review**: evidence-based coaching
+  (completed work, planned vs actual, repeated postponements, estimation
+  error, reliable hours, overload patterns, skip reasons, repairs that
+  rescued deadlines) plus "what Solstice will change next week"
+- `js/repair-ui.js` — **the repair experience**: a before/after proposal with
+  the reasons the repair was chosen (protects a deadline, moves only one
+  block, preserves the evening limit, never moves fixed events), per-change
+  modification, Apply/Dismiss and undo
+- `js/onboarding.js` — first-run flow: the product in one sentence, optional
+  calendar import, working hours, 3–5 tasks, first plan, land on Today
+- `js/inbox.js` / `js/inbox-ui.js` — **task inbox / fast capture**: type
+  "Physics past paper before Friday 90 min", confirm the extracted
+  title/deadline/duration, then schedule, make recurring, assign a project
+  or archive — durable rows, no parallel task store
+- `js/projects.js` / `js/projects-ui.js` — lightweight projects (a name on a
+  task) with remaining work, deadlines, scheduled/completed effort and an
+  honest feasibility verdict from the shared engine
 - `js/ui.js`, `js/ui-tasks.js` — editor, popovers, dialogs, sidebar,
   search, settings; task panel + proposal review modal
-- `js/holidays.js` — computed US federal holidays (pure, memoised per year)
+- `js/holidays.js` — locale-aware holiday calendars (UK, US, Canada,
+  Australia, Ireland, Germany, France, Netherlands), selected explicitly,
+  computed and memoised per year; the US list remains the compatibility
+  baseline and every locale carries an honest regional note
+- `js/reminders.js` / `js/reminder-status.js` — multi-offset reminders that
+  fire while Solstice is open, missed reminders resurfacing on return, and
+  an honest capability panel (the web platform cannot deliver closed-app
+  reminders; the model is shaped so a native shell can add OS-level
+  scheduling later without a rewrite)
 - `js/health.js` — live plan-health chip for the header
 - `js/pressure.js` — per-day pressure: booked vs committed time
 - `js/account.js` — optional self-hosted account/sync client (see *Accounts & sync*)

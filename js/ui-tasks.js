@@ -399,7 +399,8 @@ const TaskUI = (() => {
   function wrapFn(...children) { return U.el('div', { style: 'display:flex;gap:6px;align-items:center' }, ...children); }
 
 function openTaskModal(opts = {}) {
-    const t = opts.task ? JSON.parse(JSON.stringify(opts.task)) : null;
+    const t = opts.task ? JSON.parse(JSON.stringify(opts.task))
+      : opts.prefill ? { ...opts.prefill, id: null } : null;
 
     const titleIn = U.el('input', { type: 'text', value: t ? t.title : '', placeholder: 'What needs doing?' });
     const projIn = U.el('input', { type: 'text', value: t ? (t.project || '') : '', placeholder: 'Optional', list: 'proj-list' });
@@ -523,7 +524,7 @@ function openTaskModal(opts = {}) {
     function save() {
       const f = collect();
       m.close();
-      if (t) {
+      if (t && t.id) {
         Store.updateTask(t.id, f);
         if (f.schedulingMode === 'auto') Store.scheduleTasks([t.id], { scope: 'week' });
         UI.toast('Task saved');

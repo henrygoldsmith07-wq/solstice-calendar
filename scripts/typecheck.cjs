@@ -20,6 +20,10 @@ const MODULES = {
   account: 'Account',
   credentials: 'Cred',
   today: 'Today',
+  explain: 'Explain', 'plan-status': 'PlanStatus', onboarding: 'Onboarding',
+  'weekly-review': 'WeeklyReview', inbox: 'Inbox', 'inbox-ui': 'InboxUI',
+  projects: 'Projects', 'projects-ui': 'ProjectsUI', 'reminder-status': 'ReminderStatus', 'repair-ui': 'RepairUI',
+  simulator: 'SimUI', health: 'HealthUI',
   // boot.js attaches to window rather than defining a global singleton.
   boot: null
 };
@@ -37,8 +41,8 @@ function buildStub(excludeGlobal) {
   for (const v of ['document', 'window', 'navigator', 'location',
     'localStorage', 'fetch', 'indexedDB', 'matchMedia', 'Notification',
     'requestAnimationFrame', 'AbortController', 'AbortSignal', 'console', 'setTimeout',
-    'clearTimeout', 'setInterval', 'clearInterval', 'Blob', 'URL',
-    'FileReader', 'innerWidth', 'innerHeight', 'CSS', 'BroadcastChannel', 'URLSearchParams', 'crypto', 'TextEncoder', 'sessionStorage', 'btoa']) {
+    'clearTimeout', 'setInterval', 'clearInterval', 'Blob', 'URL', 'MutationObserver',
+    'FileReader', 'innerWidth', 'innerHeight', 'CSS', 'BroadcastChannel', 'URLSearchParams', 'crypto', 'TextEncoder', 'sessionStorage', 'btoa', 'prompt', 'confirm']) {
     if (!declared.has(v)) { lines.push(`declare var ${v}: any;`); declared.add(v); }
   }
   return lines.join('\n') + '\n';

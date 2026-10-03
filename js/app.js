@@ -312,6 +312,9 @@ const App = (() => {
     if (!s.firstRunDone) {
       Views.setView('today');
       Store.setSetting('firstRunDone', true);
+      /* First run: Today shows the welcome card (the product promise plus
+         "Get started"), which opens the onboarding flow. No auto-modal —
+         the user starts it, so nothing ever blocks the surface. */
     } else {
       let start = s.defaultView || 'week';
       if (Views.isMobile() && start === 'week') start = 'mday';

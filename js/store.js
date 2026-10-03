@@ -47,6 +47,8 @@ const Store = (() => {
     tasks: true, taskWindowStart: 8 * 60, taskWindowEnd: 21 * 60,
     dailyCapMinutes: 240, breakAfterMinutes: 90, breakMinutes: 15,
     displayTz: '', secondaryTz: '',
+    holidayLocales: ['us'],
+    onboardingDone: false,
     firstRunDone: false
   };
 
@@ -2454,6 +2456,7 @@ const Store = (() => {
       title: ev.title || '(untitled)',
       location: ev.location, notes: ev.notes,
       calId: ev.calId, reminder: ev.reminder,
+      reminders: Array.isArray(ev.reminders) && ev.reminders.length ? ev.reminders.slice() : undefined,
       date,
       enddate: ev.enddate ? U.addDays(date, spanDays(ev)) : date,
       start: ev.start, end: ev.end,
@@ -2640,7 +2643,12 @@ const Store = (() => {
       }
       return [];
     }
-    return H.holidaysFor(year);
+    /* Locale-aware selection (default: US). `holidaysForLocales` returns the
+       VERY SAME array as `Holidays.holidaysFor` for the US-only selection, so
+       the identity contract callers rely on holds either way. */
+    const ids = (db && db.settings && db.settings.holidayLocales) || ['us'];
+    if (typeof H.holidaysForLocales !== 'function') return H.holidaysFor(year);
+    return H.holidaysForLocales(year, ids);
   };
 
   /* ---------------- prediction ledger (backtest) -------------------- */

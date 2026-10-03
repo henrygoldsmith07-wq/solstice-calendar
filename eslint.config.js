@@ -20,7 +20,10 @@ module.exports = [
         Monitor: 'readonly', Planning: 'readonly', Pressure: 'readonly',
         Account: 'readonly',
         Cred: 'readonly',
-        IDB: 'readonly'
+        IDB: 'readonly',
+        Explain: 'readonly', PlanStatus: 'readonly', Onboarding: 'readonly',
+        WeeklyReview: 'readonly', Inbox: 'readonly', InboxUI: 'readonly',
+        Projects: 'readonly', ProjectsUI: 'readonly', ReminderStatus: 'readonly', RepairUI: 'readonly'
       })
     },
     rules: {

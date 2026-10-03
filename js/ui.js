@@ -324,6 +324,17 @@ const UI = (() => {
       .forEach(([val, label]) => remSel.append(U.el('option', { value: String(val) }, label)));
     remSel.value = String(v.reminder);
 
+    /* multiple reminder offsets (up to 3) when the capability module exists */
+    let remOffsets = Array.isArray(occ && occ.ev && occ.ev.reminders) ? occ.ev.reminders.slice() : [];
+    const remOffsetsWrap = U.el('div', { class: 'field full' });
+    function renderOffsets() {
+      remOffsetsWrap.replaceChildren();
+      if (!globalThis.ReminderStatus || !ReminderStatus.offsetEditor) return;
+      remOffsetsWrap.append(U.el('label', null, 'Extra reminders (optional)'),
+        ReminderStatus.offsetEditor(remOffsets, vals => { remOffsets = vals; }));
+    }
+    renderOffsets();
+
     const recSel = U.el('select');
     for (const [val, label] of RECIPES) recSel.append(U.el('option', { value: val }, label));
     recSel.value = recipe;
@@ -427,6 +438,7 @@ const UI = (() => {
           U.el('div', { style: 'display:flex;gap:8px;align-items:center' }, calSel, calDot)),
         U.el('div', { class: 'field' }, U.el('label', null, 'Reminder'), remSel),
         U.el('div', { class: 'field' }, U.el('label', null, 'Repeat'), recSel)),
+      remOffsetsWrap,
       customPanel,
       scopeRow,
       U.el('div', { class: 'frow', style: 'margin-top:4px' },
@@ -467,6 +479,7 @@ const UI = (() => {
         notes: notesIn.value.trim(),
         calId: calSel.value,
         reminder: remSel.value === 'null' ? null : +remSel.value,
+        reminders: remOffsets.length ? remOffsets.slice() : undefined,
         tz: allDay ? '' : (rawTz && TZ.isValidZone(rawTz) ? rawTz : ''),
         date, enddate: enddate > date ? enddate : null,
         start: allDay ? null : U.fromHHMM(startIn.value || '09:00'),
@@ -614,6 +627,28 @@ const UI = (() => {
     hol.checked = !!s.holidays;
     hol.addEventListener('change', () => Store.setSetting('holidays', hol.checked));
 
+    /* holiday locales — explicit selection, never an assumed default */
+    const holidaySel = U.el('div', { class: 'set-row-loc', role: 'group', 'aria-label': 'Holiday calendars' });
+    function renderHolidayLocales() {
+      holidaySel.replaceChildren();
+      const cur = new Set(s.holidayLocales && s.holidayLocales.length ? s.holidayLocales : ['us']);
+      const list = (globalThis.Holidays && Holidays.locales) ? Holidays.locales() : [{ id: 'us', name: 'United States' }];
+      for (const loc of list) {
+        const lbl = U.el('label', { class: 'check-row' });
+        const cb = U.el('input', { type: 'checkbox' });
+        cb.checked = cur.has(loc.id);
+        cb.addEventListener('change', () => {
+          if (cb.checked) cur.add(loc.id); else cur.delete(loc.id);
+          if (!cur.size) { cur.add('us'); }
+          Store.setSetting('holidayLocales', [...cur]);
+        });
+        lbl.append(cb, `${loc.name}`);
+        if (loc.note) lbl.title = loc.note;
+        holidaySel.append(lbl);
+      }
+    }
+    renderHolidayLocales();
+
     const hourRange = U.el('input', { type: 'range', min: 28, max: 88, step: 4, value: s.hourH || 48 });
     hourRange.addEventListener('change', () => Store.setSetting('hourH', +hourRange.value));
 
@@ -622,7 +657,18 @@ const UI = (() => {
       if (!('Notification' in window)) return toast('Notifications not supported here');
       const p = await Notification.requestPermission();
       toast(p === 'granted' ? 'Notifications enabled' : 'Notifications blocked');
+      renderRemInfo();
     });
+    /* honest capability disclosure — what reminders can and cannot do */
+    const remInfo = U.el('div', { class: 'rem-info' });
+    function renderRemInfo() {
+      remInfo.replaceChildren();
+      if (!globalThis.ReminderStatus || !ReminderStatus.explainLines) return;
+      for (const line of ReminderStatus.explainLines()) {
+        remInfo.append(U.el('p', null, line));
+      }
+    }
+    renderRemInfo();
 
     /* AI quick-add (OpenRouter) */
     /* ✨ AI quick-add — Local by default; cloud providers are opt-in */
@@ -764,6 +810,23 @@ const UI = (() => {
     const healthBtn = U.el('button', { class: 'btn' }, 'View…');
     healthBtn.addEventListener('click', () => { closeTop(); openDataHealth(); });
 
+    /* product surfaces: Inbox, Projects, Weekly Review */
+    const inboxBtn = U.el('button', { class: 'btn' }, 'Open…');
+    inboxBtn.addEventListener('click', () => {
+      closeTop();
+      if (globalThis.InboxUI) InboxUI.open();
+    });
+    const projectsBtn = U.el('button', { class: 'btn' }, 'Open…');
+    projectsBtn.addEventListener('click', () => {
+      closeTop();
+      if (globalThis.ProjectsUI) ProjectsUI.open();
+    });
+    const weeklyBtn = U.el('button', { class: 'btn' }, 'Open…');
+    weeklyBtn.addEventListener('click', () => {
+      closeTop();
+      if (globalThis.WeeklyReview) WeeklyReview.open();
+    });
+
     /* Account & sync — hidden entirely where no deployment configures accounts,
        so the local-first, no-account experience is untouched. Sync carries the
        same backup shape Export/Import uses, so there is one restore path. */
@@ -862,49 +925,63 @@ const UI = (() => {
       if (outcome) toast(outcome);
     })();
 
+    /* Holidays: one row — the on/off toggle plus the explicit locale
+       selection (never an assumed default). */
+    const holidayRow = U.el('div', { class: 'set-row-hol' },
+      U.el('label', { class: 'check-row' }, hol, 'Show holiday calendar'),
+      holidaySel);
+
+    /* engine-tuning controls most users never need: one disclosure,
+       same capabilities, less surface (progressive disclosure). */
+    const advanced = U.el('details', { class: 'set-advanced' });
+    advanced.append(U.el('summary', null, 'Advanced — planning engine & display tuning'),
+      row('Planning: cap / break after / break', planWrap,
+        'Minutes per day · rest threshold · rest length (0 cap = unlimited)'),
+      row('Time-grid zoom', hourRange, 'Height of one hour in Day/Week views'),
+      row('Secondary axis', tzSecSel, 'Week/Day second time column'),
+      (() => {
+        const resetBtn = U.el('button', { class: 'btn', style: 'font-size:11px;padding:2px 8px' }, 'Reset');
+        resetBtn.addEventListener('click', () => { AI.resetTelemetry(); AI.clearClassifyCache(); syncTelemetry(); });
+        const clearCacheBtn = U.el('button', { class: 'btn', style: 'font-size:11px;padding:2px 8px' }, 'Clear cache');
+        clearCacheBtn.addEventListener('click', () => { AI.clearClassifyCache(); syncTelemetry(); });
+        const teText = U.el('div', { class: 'set-sub', style: 'max-width:380px;white-space:normal;line-height:1.5;font-size:12px' });
+        function syncTelemetry() {
+          const t = AI.telemetry();
+          teText.textContent =
+            'Classifications: ' + t.classifyCalls +
+            (t.classifyCalls > 0
+              ? ' · avg latency ' + t.avgLatencyMs + 'ms · cache ' + t.cacheSize +
+                ' · false-route ' + t.falseRouteRate + '%' +
+                (t.accuracyRate != null ? ' · accuracy ' + t.accuracyRate + '%' : '')
+              : ' (no data yet)');
+        }
+        syncTelemetry();
+        return row('AI telemetry', U.el('div', { style: 'display:flex;gap:6px;align-items:center' }, teText, resetBtn, clearCacheBtn),
+          'On-device stats only — never leaves this browser');
+      })());
+
     const body = U.el('div', { class: 'modal-body' },
       row('Theme', themeSel),
       row('Week starts on', weekSel),
+      row('Holidays', holidayRow, Holidays.summaryLine ? Holidays.summaryLine(s.holidayLocales || ['us']) : 'Optional read-only calendar'),
       row('24-hour time', U.el('label', { class: 'check-row' }, t24, '')),
-      row('Time-grid zoom', hourRange, 'Height of one hour in Day/Week views'),
       row('Default event duration', durSel),
-      row('US holidays', U.el('label', { class: 'check-row' }, hol, '')),
-      row('Reminders', notifBtn, 'Fire while Solstice is open (missed ones surface on return) · desktop notification'),
+      row('Reminders', U.el('div', { class: 'set-row-rem' }, notifBtn, remInfo),
+        'Fire while Solstice is open (missed ones surface on return) · desktop notification'),
        row('AI quick-add', aiWrap, discEl),
 
-       /* telemetry — on-device stats only, never sent to cloud */
-       (() => {
-         const resetBtn = U.el('button', { class: 'btn', style: 'font-size:11px;padding:2px 8px' }, 'Reset');
-         resetBtn.addEventListener('click', () => { AI.resetTelemetry(); AI.clearClassifyCache(); syncTelemetry(); });
-         const clearCacheBtn = U.el('button', { class: 'btn', style: 'font-size:11px;padding:2px 8px' }, 'Clear cache');
-         clearCacheBtn.addEventListener('click', () => { AI.clearClassifyCache(); syncTelemetry(); });
-         const teText = U.el('div', { class: 'set-sub', style: 'max-width:380px;white-space:normal;line-height:1.5;font-size:12px' });
-         function syncTelemetry() {
-           const t = AI.telemetry();
-           teText.textContent =
-             'Classifications: ' + t.classifyCalls +
-             (t.classifyCalls > 0
-               ? ' · avg latency ' + t.avgLatencyMs + 'ms · cache ' + t.cacheSize +
-                 ' · false-route ' + t.falseRouteRate + '%' +
-                 (t.accuracyRate != null ? ' · accuracy ' + t.accuracyRate + '%' : '')
-               : ' (no data yet)');
-         }
-         syncTelemetry();
-         return row('AI telemetry', U.el('div', { style: 'display:flex;gap:6px;align-items:center' }, teText, resetBtn, clearCacheBtn),
-           'On-device stats only — never leaves this browser');
-       })(),
-
-      row('Planning: cap / break after / break', planWrap,
-        'Minutes per day · rest threshold · rest length (0 cap = unlimited)'),
       row('Display timezone', tzDisplaySel, 'Travel mode: show events in this zone'),
-      row('Secondary axis', tzSecSel, 'Week/Day second time column'),
       row('Calendar sync', U.el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end' }, syncBtn, syncSel),
         'Optional two-way Google / Outlook sync — off until connected · background pull/push interval'),
       row('Data health', healthBtn, 'Quarantined/damaged records found on load — detect, isolate, recover'),
+      row('Inbox', inboxBtn, 'Quick capture for things to remember — schedule later'),
+      row('Projects', projectsBtn, 'Where your effort goes, and whether deadlines still hold'),
+      row('Weekly review', weeklyBtn, 'What happened this week and what Solstice will change'),
       row('Routines', routinesBtn, 'Flexible intent like "Gym 3x/week" — sessions adapt to reality'),
       row('Calibration', calBtn, 'How your plans hold up against reality (on-device)'),
       row('Subscriptions', subBtn, 'Read-only .ics feeds — refresh on interval'),
       accountRow,
+      advanced,
       actions);
 
     const content = U.el('div', null,
