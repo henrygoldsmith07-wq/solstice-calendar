@@ -14,7 +14,7 @@ globalThis.localStorage = {
 const path = require('path');
 const ROOT = __dirname + '/..';
 for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
-  'idb.js', 'holidays.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'routines.js']) require(ROOT + '/js/' + f);
+  'idb.js', 'holidays.js', 'store-events.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'routines.js']) require(ROOT + '/js/' + f);
 const U = globalThis.U, IDB = globalThis.IDB, Store = globalThis.Store, Routines = globalThis.Routines;
 const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
 /* Freeze the calendar clock: every assertion below is about routine PERIOD

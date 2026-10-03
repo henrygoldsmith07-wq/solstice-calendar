@@ -8,7 +8,7 @@ globalThis.localStorage = {
   s: {}, getItem(k) { return k in this.s ? this.s[k] : null },
   setItem(k, v) { this.s[k] = String(v) }, removeItem(k) { delete this.s[k] }
 };
-for (const f of ['util.js','tz.js','recurrence.js','scheduler.js','idb.js','holidays.js', 'store.js', 'planning.js']) require('../js/' + f);
+for (const f of ['util.js','tz.js','recurrence.js','scheduler.js','idb.js','holidays.js', 'store-events.js', 'store.js', 'planning.js']) require('../js/' + f);
 const S = globalThis.Scheduler, U = globalThis.U;
 
 let pass = 0, fail = 0;

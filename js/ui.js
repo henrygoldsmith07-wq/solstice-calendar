@@ -323,6 +323,31 @@ const UI = (() => {
      [15, '15 minutes before'], [30, '30 minutes before'], [60, '1 hour before'], [1440, '1 day before']]
       .forEach(([val, label]) => remSel.append(U.el('option', { value: String(val) }, label)));
     remSel.value = String(v.reminder);
+    /* extra offsets — each is a separate reminder that fires on its own */
+    const extraRemSel = U.el('select', { 'aria-label': 'Additional reminder offset' });
+    [['', 'Add another reminder…'], ['5', '5 minutes before'], ['10,15', '10 + 15 minutes before'],
+     ['30,60', '30 min + 1 hour before'], ['1440,30', '1 day + 30 min before']]
+      .forEach(([val, label]) => extraRemSel.append(U.el('option', { value: val }, label)));
+    const extraRemNote = U.el('div', { class: 'set-sub', style: 'font-size:11px;color:var(--text-faint)' },
+      'Reminders fire while Solstice is open; missed ones show when you return.');
+    const curExtras = Array.isArray(v.reminders) ? v.reminders.slice() : [];
+    function syncExtraNote() {
+      const all = [...(v.reminder != null ? [v.reminder] : []), ...curExtras];
+      extraRemNote.textContent = all.length
+        ? `${all.length} reminder${all.length > 1 ? 's' : ''} (${all.map(m => m === 0 ? 'at start' : U.fmtDur(m) + ' before').join(', ')}) — they fire while Solstice is open; missed ones show when you return.`
+        : 'Reminders fire while Solstice is open; missed ones show when you return.';
+    }
+    extraRemSel.addEventListener('change', () => {
+      const v2 = extraRemSel.value;
+      if (!v2) return;
+      for (const m of v2.split(',').map(x => +x)) {
+        if (Number.isFinite(m) && m >= 0 && !curExtras.includes(m) && +remSel.value !== m) curExtras.push(m);
+      }
+      curExtras.sort((a, b) => b - a);
+      extraRemSel.value = '';
+      syncExtraNote();
+    });
+    syncExtraNote();
 
     const recSel = U.el('select');
     for (const [val, label] of RECIPES) recSel.append(U.el('option', { value: val }, label));
@@ -425,7 +450,8 @@ const UI = (() => {
       U.el('div', { class: 'frow c3', style: 'margin-top:10px' },
         U.el('div', { class: 'field' }, U.el('label', null, 'Calendar'),
           U.el('div', { style: 'display:flex;gap:8px;align-items:center' }, calSel, calDot)),
-        U.el('div', { class: 'field' }, U.el('label', null, 'Reminder'), remSel),
+        U.el('div', { class: 'field' }, U.el('label', null, 'Reminder'), remSel,
+          U.el('div', { style: 'display:flex;flex-direction:column;gap:4px;margin-top:4px' }, extraRemSel, extraRemNote)),
         U.el('div', { class: 'field' }, U.el('label', null, 'Repeat'), recSel)),
       customPanel,
       scopeRow,
@@ -467,6 +493,7 @@ const UI = (() => {
         notes: notesIn.value.trim(),
         calId: calSel.value,
         reminder: remSel.value === 'null' ? null : +remSel.value,
+        reminders: curExtras.length ? curExtras.slice() : undefined,
         tz: allDay ? '' : (rawTz && TZ.isValidZone(rawTz) ? rawTz : ''),
         date, enddate: enddate > date ? enddate : null,
         start: allDay ? null : U.fromHHMM(startIn.value || '09:00'),
@@ -588,330 +615,8 @@ const UI = (() => {
   /* ---------------- settings ---------------- */
 
   function openSettings() {
-    const s = Store.settings();
-    const mkSel = (opts, val, onch) => {
-      const sel = U.el('select');
-      for (const [v, l] of opts) sel.append(U.el('option', { value: String(v) }, l));
-      sel.value = String(val);
-      sel.addEventListener('change', () => onch(sel.value));
-      return sel;
-    };
-    const row = (label, ctrl, sub) => U.el('div', { class: 'set-row' },
-      U.el('div', null, U.el('div', { class: 'set-label' }, label), sub ? U.el('div', { class: 'set-sub' }, sub) : null), ctrl);
-
-    const themeSel = mkSel([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], s.theme,
-      v => { Store.setSetting('theme', v); globalThis.App.applyTheme(); });
-    const weekSel = mkSel([[0, 'Sunday'], [1, 'Monday'], [6, 'Saturday']], s.weekStart,
-      v => Store.setSetting('weekStart', +v));
-    const durSel = mkSel([[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [90, '90 minutes'], [120, '2 hours']], s.defaultDur,
-      v => Store.setSetting('defaultDur', +v));
-
-    const t24 = U.el('input', { type: 'checkbox' });
-    t24.checked = !!s.time24;
-    t24.addEventListener('change', () => { U.set24(t24.checked); Store.setSetting('time24', t24.checked); });
-
-    const hol = U.el('input', { type: 'checkbox' });
-    hol.checked = !!s.holidays;
-    hol.addEventListener('change', () => Store.setSetting('holidays', hol.checked));
-
-    const hourRange = U.el('input', { type: 'range', min: 28, max: 88, step: 4, value: s.hourH || 48 });
-    hourRange.addEventListener('change', () => Store.setSetting('hourH', +hourRange.value));
-
-    const notifBtn = U.el('button', { class: 'btn' }, 'Enable browser notifications');
-    notifBtn.addEventListener('click', async () => {
-      if (!('Notification' in window)) return toast('Notifications not supported here');
-      const p = await Notification.requestPermission();
-      toast(p === 'granted' ? 'Notifications enabled' : 'Notifications blocked');
-    });
-
-    /* AI quick-add (OpenRouter) */
-    /* ✨ AI quick-add — Local by default; cloud providers are opt-in */
-    const MODES = [['local', 'Local · offline'], ['openrouter', 'OpenRouter'],
-                   ['gemini', 'Gemini'], ['mistral', 'Mistral']];
-    const aiModeSel = U.el('select');
-    MODES.forEach(([v, l]) => aiModeSel.append(U.el('option', { value: v }, l)));
-    aiModeSel.value = AI.getMode();
-    const aiKeyIn = U.el('input', { type: 'password', placeholder: 'API key',
-      autocomplete: 'off', spellcheck: 'false', style: 'width:150px' });
-    const aiModelSel = U.el('select');
-    const discEl = U.el('div', { class: 'set-sub', style: 'max-width:340px;white-space:normal;line-height:1.5' });
-    function syncAiUi() {
-      const mode = aiModeSel.value;
-      const cloud = mode !== 'local';
-      aiKeyIn.style.display = cloud ? '' : 'none';
-      aiModelSel.style.display = cloud ? '' : 'none';
-      if (cloud) {
-        aiKeyIn.value = AI.getKey(mode) || '';
-        aiModelSel.replaceChildren();
-        for (const m of AI.cloudModels(mode)) aiModelSel.append(U.el('option', { value: m }, m));
-        aiModelSel.value = AI.getModel(mode);
-      }
-      aiKeyIn.placeholder = mode === 'openrouter' ? 'sk-or-v1-…' : `${mode} API key`;
-      discEl.textContent = AI.describeTransmission();
-    }
-    aiModeSel.addEventListener('change', () => { AI.setMode(aiModeSel.value); syncAiUi(); toast(aiModeSel.value === 'local' ? 'Local mode — fully offline' : `${aiModeSel.value} enabled`); });
-    const saveAiKey = () => {
-      AI.setKey(aiModeSel.value, aiKeyIn.value);
-      toast(AI.isEnabled() ? `✨ Cloud AI enabled (${AI.viaLabel()})` : (aiKeyIn.value ? 'Key saved — pick this provider to use it' : 'Local mode — fully offline'));
-      syncAiUi();
-    };
-    aiKeyIn.addEventListener('change', saveAiKey);
-    aiKeyIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveAiKey(); aiKeyIn.blur(); } });
-    aiModelSel.addEventListener('change', () => { AI.setModel(aiModeSel.value, aiModelSel.value); syncAiUi(); });
-    const aiWrap = U.el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end' },
-      aiModeSel, aiModelSel, aiKeyIn);
-    syncAiUi();
-
-    /* planning engine */
-    const numIn = (key, minV, maxV, step) => {
-      const el = U.el('input', { type: 'number', min: minV, max: maxV, step: step || 5,
-        value: Store.settings()[key], style: 'width:74px' });
-      el.addEventListener('change', () => {
-        const v = parseInt(el.value, 10);
-        if (Number.isFinite(v) && v >= minV) { Store.setSetting(key, v); toast('Planning setting saved'); }
-        else el.value = Store.settings()[key];
-      });
-      return el;
-    };
-    const capIn = numIn('dailyCapMinutes', 0, 960, 15);   // 0 = unlimited
-    const breakAfterIn = numIn('breakAfterMinutes', 15, 480, 15);
-    const breakLenIn = numIn('breakMinutes', 5, 60, 5);
-    const planWrap = U.el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end' },
-      capIn, breakAfterIn, breakLenIn);
-
-    const actions = U.el('div', { class: 'set-actions' },
-      U.el('button', { class: 'btn' }, 'Export .ics'),
-      U.el('button', { class: 'btn' }, 'Export backup (JSON)'),
-      U.el('button', { class: 'btn' }, 'Import backup'),
-      U.el('button', { class: 'btn danger-text' }, 'Delete all events…'));
-    const [bIcs, bJson, bRestore, bClear] = actions.querySelectorAll('button');
-    bIcs.addEventListener('click', () => ICS.exportAll());
-    bJson.addEventListener('click', () => {
-      ICS.download(`solstice-backup-${U.today()}.json`, JSON.stringify({
-        ...Store.getData(), routines: Routines.listRoutines(),
-        exportedAt: new Date().toISOString() }, null, 2), 'application/json');
-      toast('Backup downloaded');
-    });
-    bRestore.addEventListener('click', () => {
-      const inp = U.el('input', { type: 'file', accept: '.json,application/json' });
-      inp.addEventListener('change', () => {
-        const f = inp.files[0]; if (!f) return;
-        const r = new FileReader();
-        r.onload = () => {
-          try {
-            const data = JSON.parse(r.result);
-            if (!Array.isArray(data.events)) throw 0;
-            confirmModal({
-              title: 'Restore backup',
-              body: `Replace current data with this backup (${data.events.length} events${data.routines ? ', ' + data.routines.length + ' routines' : ''})?`,
-              confirmLabel: 'Restore', danger: true,
-              onConfirm: () => {
-                const previous = {
-                  ...Store.getData(),
-                  routines: Routines.listRoutines()
-                };
-                Store.replaceData(data);
-                Routines.replaceRoutines(Array.isArray(data.routines) ? data.routines : []);
-                try { Routines.materializeAll(U.today()); } catch (e) { /* next boot retries */ }
-                globalThis.App.applyTheme();
-                toast('Backup restored', {
-                  label: 'Undo',
-                  onClick: () => {
-                    Store.replaceData(previous);
-                    Routines.replaceRoutines(previous.routines);
-                    globalThis.App.applyTheme();
-                    toast('Restore undone');
-                  }
-                });
-              }
-            });
-          } catch (e) { toast('That file is not a valid backup'); }
-        };
-        r.readAsText(f);
-      });
-      inp.click();
-    });
-    bClear.addEventListener('click', () => {
-      const n = Store.events().length;
-      confirmModal({
-        title: 'Delete all events',
-        body: `Permanently delete all ${n} event${n === 1 ? '' : 's'}? Calendars and settings are kept. You can undo.`,
-        confirmLabel: 'Delete all', danger: true,
-        onConfirm: () => {
-          Store.tx('All events deleted', () => { Store.events().length = 0; });
-          toast('All events deleted', { label: 'Undo', onClick: () => Store.undo() });
-        }
-      });
-    });
-
-    const tzOpts = [['', 'Auto (device)']].concat(
-      (typeof TZ !== 'undefined' && TZ.COMMON_ZONES ? TZ.COMMON_ZONES : []).map(z => [z, z]));
-    const tzDisplaySel = mkSel(tzOpts, s.displayTz || '', v => Store.setSetting('displayTz', v));
-    const secTzOpts = [['', 'None']].concat(
-      (typeof TZ !== 'undefined' && TZ.COMMON_ZONES ? TZ.COMMON_ZONES : []).map(z => [z, z]));
-    const tzSecSel = mkSel(secTzOpts, s.secondaryTz || '', v => Store.setSetting('secondaryTz', v));
-
-    const subBtn = U.el('button', { class: 'btn' }, 'Manage…');
-    subBtn.addEventListener('click', () => openSubManager());
-    const syncBtn = U.el('button', { class: 'btn' }, 'Manage…');
-    syncBtn.addEventListener('click', () => { closeTop(); openSyncManager(); });
-    const syncSel = mkSel([['0', 'Off'], ['15', 'Every 15 min'], ['60', 'Hourly'], ['360', 'Every 6 h']],
-      Store.settings().syncIntervalMin || 0, v => Store.setSetting('syncIntervalMin', +v));
-    const routinesBtn = U.el('button', { class: 'btn' }, 'Manage…');
-    routinesBtn.addEventListener('click', () => { closeTop(); openRoutineManager(); });
-    const calBtn = U.el('button', { class: 'btn' }, 'View…');
-    calBtn.addEventListener('click', () => { closeTop(); openCalibration(); });
-    const healthBtn = U.el('button', { class: 'btn' }, 'View…');
-    healthBtn.addEventListener('click', () => { closeTop(); openDataHealth(); });
-
-    /* Account & sync — hidden entirely where no deployment configures accounts,
-       so the local-first, no-account experience is untouched. Sync carries the
-       same backup shape Export/Import uses, so there is one restore path. */
-    const accountWrap = U.el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end' });
-    const accountRow = row('Account & sync', accountWrap, 'Optional — Solstice works fully offline without one');
-    accountRow.style.display = 'none';
-    let accountState = { available: false, user: null };
-    // The server's compare-and-swap token: 0 means "nothing stored yet".
-    let accountRemote = { revision: 0, updatedAt: null };
-
-    const accountBtn = (label, onClick) => {
-      const b = U.el('button', { class: 'btn' }, label);
-      b.addEventListener('click', onClick);
-      return b;
-    };
-
-    const saveToAccount = async (force) => {
-      const result = await Account.push(Store.getData(), accountRemote.revision, force);
-      if (result.status === 'ok') {
-        accountRemote = { revision: Number.isInteger(result.revision) ? result.revision : accountRemote.revision, updatedAt: result.updatedAt };
-        renderAccount(); toast('Saved to your account'); return;
-      }
-      if (result.status === 'conflict') {
-        // The server refused because this device's revision is stale — another
-        // device saved first. Never overwrite a copy we have not seen without
-        // asking, and never assume the remote is still what it was.
-        accountRemote = { revision: Number.isInteger(result.remoteRevision) ? result.remoteRevision : accountRemote.revision, updatedAt: result.remoteUpdatedAt };
-        const when = result.remoteUpdatedAt ? new Date(result.remoteUpdatedAt).toLocaleString() : 'an unknown time';
-        confirmModal({
-          title: 'Another device saved more recently',
-          body: `This account was last saved at ${when}. Overwrite it with this device's calendar?`,
-          confirmLabel: 'Overwrite', danger: true,
-          onConfirm: () => { void saveToAccount(true); }
-        });
-        return;
-      }
-      toast(result.message || 'Sync failed');
-    };
-
-    const restoreFromAccount = async () => {
-      const result = await Account.pull();
-      if (result.status === 'empty') { toast('Nothing saved to this account yet'); return; }
-      if (result.status !== 'ok') { toast(result.message || 'Sync failed'); return; }
-      confirmModal({
-        title: 'Restore from account',
-        body: `Replace current data with your account's copy (${result.data.events.length} events)?`,
-        confirmLabel: 'Restore', danger: true,
-        onConfirm: () => {
-          Store.replaceData(result.data);
-          globalThis.App.applyTheme();
-          accountRemote = { revision: Number.isInteger(result.revision) ? result.revision : accountRemote.revision, updatedAt: result.updatedAt };
-          renderAccount();
-          toast('Restored from your account', { label: 'Undo', onClick: () => Store.undo() });
-        }
-      });
-    };
-
-    function renderAccount() {
-      accountRow.style.display = accountState.available ? '' : 'none';
-      if (!accountState.available) return;
-      accountWrap.textContent = '';
-      if (!accountState.user) {
-        accountWrap.append(accountBtn('Sign in with Google', () => Account.startGoogleSignIn()));
-        return;
-      }
-      accountWrap.append(
-        U.el('span', { class: 'set-sub' }, accountState.user.email
-          + (accountRemote.updatedAt ? ' · saved ' + new Date(accountRemote.updatedAt).toLocaleDateString() : ' · not saved yet')),
-        accountBtn('Save', () => { void saveToAccount(false); }),
-        accountBtn('Restore', () => { void restoreFromAccount(); }),
-        accountBtn('Sign out', async () => {
-          await Account.signOut();
-          accountState = { available: true, user: null };
-          accountRemote = { revision: 0, updatedAt: null };
-          renderAccount();
-          toast('Signed out — your calendar stays on this device');
-        }),
-        accountBtn('Delete copy', () => confirmModal({
-          title: 'Delete the copy in your account',
-          body: 'This device keeps its calendar. Remove the stored copy?',
-          confirmLabel: 'Delete', danger: true,
-          onConfirm: async () => {
-            const res = await Account.deleteRemote(accountRemote.revision);
-            if (res.status === 'conflict') { accountRemote = { revision: res.remoteRevision, updatedAt: null }; renderAccount(); toast(res.message || 'Another device changed this account'); return; }
-            accountRemote = { revision: 0, updatedAt: null }; renderAccount(); toast('Removed from your account');
-          }
-        }))
-      );
-    }
-
-    void (async () => {
-      const outcome = Account.consumeSignInOutcome();
-      accountState = await Account.fetchAccount();
-      if (accountState.user) accountRemote = (await Account.fetchRemoteState()) || { revision: 0, updatedAt: null };
-      renderAccount();
-      if (outcome) toast(outcome);
-    })();
-
-    const body = U.el('div', { class: 'modal-body' },
-      row('Theme', themeSel),
-      row('Week starts on', weekSel),
-      row('24-hour time', U.el('label', { class: 'check-row' }, t24, '')),
-      row('Time-grid zoom', hourRange, 'Height of one hour in Day/Week views'),
-      row('Default event duration', durSel),
-      row('US holidays', U.el('label', { class: 'check-row' }, hol, '')),
-      row('Reminders', notifBtn, 'Fire while Solstice is open (missed ones surface on return) · desktop notification'),
-       row('AI quick-add', aiWrap, discEl),
-
-       /* telemetry — on-device stats only, never sent to cloud */
-       (() => {
-         const resetBtn = U.el('button', { class: 'btn', style: 'font-size:11px;padding:2px 8px' }, 'Reset');
-         resetBtn.addEventListener('click', () => { AI.resetTelemetry(); AI.clearClassifyCache(); syncTelemetry(); });
-         const clearCacheBtn = U.el('button', { class: 'btn', style: 'font-size:11px;padding:2px 8px' }, 'Clear cache');
-         clearCacheBtn.addEventListener('click', () => { AI.clearClassifyCache(); syncTelemetry(); });
-         const teText = U.el('div', { class: 'set-sub', style: 'max-width:380px;white-space:normal;line-height:1.5;font-size:12px' });
-         function syncTelemetry() {
-           const t = AI.telemetry();
-           teText.textContent =
-             'Classifications: ' + t.classifyCalls +
-             (t.classifyCalls > 0
-               ? ' · avg latency ' + t.avgLatencyMs + 'ms · cache ' + t.cacheSize +
-                 ' · false-route ' + t.falseRouteRate + '%' +
-                 (t.accuracyRate != null ? ' · accuracy ' + t.accuracyRate + '%' : '')
-               : ' (no data yet)');
-         }
-         syncTelemetry();
-         return row('AI telemetry', U.el('div', { style: 'display:flex;gap:6px;align-items:center' }, teText, resetBtn, clearCacheBtn),
-           'On-device stats only — never leaves this browser');
-       })(),
-
-      row('Planning: cap / break after / break', planWrap,
-        'Minutes per day · rest threshold · rest length (0 cap = unlimited)'),
-      row('Display timezone', tzDisplaySel, 'Travel mode: show events in this zone'),
-      row('Secondary axis', tzSecSel, 'Week/Day second time column'),
-      row('Calendar sync', U.el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end' }, syncBtn, syncSel),
-        'Optional two-way Google / Outlook sync — off until connected · background pull/push interval'),
-      row('Data health', healthBtn, 'Quarantined/damaged records found on load — detect, isolate, recover'),
-      row('Routines', routinesBtn, 'Flexible intent like "Gym 3x/week" — sessions adapt to reality'),
-      row('Calibration', calBtn, 'How your plans hold up against reality (on-device)'),
-      row('Subscriptions', subBtn, 'Read-only .ics feeds — refresh on interval'),
-      accountRow,
-      actions);
-
-    const content = U.el('div', null,
-      U.el('div', { class: 'modal-head' }, U.el('h2', null, 'Settings')),
-      body,
-      U.el('div', { class: 'modal-foot' }, U.el('button', { class: 'btn primary', onclick: () => m.close() }, 'Done')));
-    const m = openModal(content);
+    if (globalThis["SettingsUI"]) { SettingsUI.openSettings(); return; }
+    toast('Settings unavailable');
   }
 
   /* ---------------- help ---------------- */
@@ -930,9 +635,12 @@ const UI = (() => {
     for (const [k, d] of SHORTCUTS) grid.append(U.el('div', { class: 'kbd-row' }, U.el('span', null, d), U.el('kbd', null, k)));
     const tips = U.el('div', { style: 'margin-top:14px;font-size:12.5px;color:var(--text-dim);line-height:1.6' },
       U.el('b', null, 'Drag & drop: '), 'drag empty grid to create · drag events to move · drag edges to resize · drag a month chip to another day · drop an event on a sidebar calendar to move it · drop a .ics file anywhere to import.');
+    const promise = U.el('div', { style: 'margin-bottom:12px;font-size:12.5px;color:var(--text-dim);line-height:1.6' },
+      U.el('b', null, 'What Solstice does: '),
+      'traditional calendars store your plan; Solstice helps the plan survive reality — planning, execution, adaptation and learning from what actually happened.');
     const content = U.el('div', null,
       U.el('div', { class: 'modal-head' }, U.el('h2', null, 'Keyboard shortcuts')),
-      U.el('div', { class: 'modal-body' }, grid, tips),
+      U.el('div', { class: 'modal-body' }, promise, grid, tips),
       U.el('div', { class: 'modal-foot' }, U.el('button', { class: 'btn primary', onclick: () => m.close() }, 'Close')));
     const m = openModal(content, { small: true });
   }
@@ -1943,7 +1651,7 @@ const UI = (() => {
     toast, openModal, confirmModal, scopeDialog,
     openEventPopover, closePopover, openDayPopover, openEventModal, openCalModal,
     openSettings, openHelp, recurText, occWhenText,
-    openSyncManager, openRoutineManager, openCalibration, openDataHealth,
+    openSyncManager, openRoutineManager, openCalibration, openDataHealth, openSubManager,
     renderSidebar, renderMinical, renderCalList, renderUpcoming,
     init, closeTop, highlight,
     get currentOcc() { return currentOcc; }

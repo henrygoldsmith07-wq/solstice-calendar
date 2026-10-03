@@ -5,8 +5,12 @@ const { test, expect } = require('@playwright/test');
 
 test.describe('proposal flow', () => {
   test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+    try { localStorage.setItem('solstice.prefs', JSON.stringify({ onboardingDone: true })); } catch (e) { /* private mode */ }
+    });
     await page.goto('/');
     await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
     // The plan/proposal controls live in the sidebar, which starts off-canvas
     // on mobile; reveal it so the same flow is exercised at every viewport.
     await page.evaluate(() => {

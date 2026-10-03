@@ -9,7 +9,7 @@ require('../js/util.js');
 require('../js/tz.js');
 require('../js/recurrence.js');
 require('../js/holidays.js');
-require('../js/store.js');
+require('../js/store-events.js'); require('../js/store.js');
 require('../js/nlp.js');
 require('../js/ai.js');
 const U = globalThis.U, NLP = globalThis.NLP, AI = globalThis.AI;

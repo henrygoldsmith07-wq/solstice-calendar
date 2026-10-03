@@ -10,7 +10,7 @@ globalThis.localStorage = {
 };
 const ROOT = __dirname + '/..';
 for (const f of ['util.js','tz.js','recurrence.js','scheduler.js','analytics.js','learning.js',
-  'idb.js','holidays.js', 'store.js','planning.js','ledger.js','recovery.js','monitor.js']) require(ROOT+'/js/'+f);
+  'idb.js','holidays.js', 'store-events.js', 'store.js','planning.js','ledger.js','recovery.js','monitor.js']) require(ROOT+'/js/'+f);
 const U = globalThis.U, Store = globalThis.Store;
 U.nowMin = () => 8 * 60;
 

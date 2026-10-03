@@ -15,7 +15,7 @@ require('../js/scheduler.js');
 require('../js/planning.js');
 require('../js/idb.js');
 require('../js/holidays.js');
-require('../js/store.js');
+require('../js/store-events.js'); require('../js/store.js');
 require('../js/nlp.js');
 require('../js/ai.js');
 const U = globalThis.U, Scheduler = globalThis.Scheduler, Store = globalThis.Store,

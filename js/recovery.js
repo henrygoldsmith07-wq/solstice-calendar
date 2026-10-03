@@ -410,7 +410,18 @@ const Recovery = (() => {
     if (ctx.validate) { try { const r = ctx.validate(moves); return r && r.valid !== false; } catch (_) { return false; } }
     const layout = layoutFromCtx(ctx);
     for (const m of moves) applyToLayout(layout, m);
-    return !collideWithinLayout(ctx, layout);
+    if (collideWithinLayout(ctx, layout)) return false;
+    /* The fallback validator must enforce the SAME working-hours bound the
+       authoritative applyChanges() validates, or a cascade can present a
+       repair that is rejected on apply. Only the blocks this repair moves
+       are judged — pre-existing out-of-window data is not this move's fault. */
+    const win = ctx.dayWindow || { start: 480, end: 1260 };
+    for (const m of moves) {
+      const to = m.kind === 'add' ? m.block : (m.kind === 'move' || m.kind === 'resize') ? m.to : null;
+      if (!to || to.start == null || to.end == null) continue;
+      if (to.start < win.start || to.end > win.end) return false;
+    }
+    return true;
   }
   /* ---- proactive repair: fix a forward-infeasibility before it bites ---- */
   function proactiveRepair(ctx, risk, profIn) {

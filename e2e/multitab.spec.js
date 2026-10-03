@@ -7,8 +7,12 @@ const { test, expect } = require('@playwright/test');
 
 async function openTab(context) {
   const page = await context.newPage();
+  await page.addInitScript(() => {
+  try { localStorage.setItem('solstice.prefs', JSON.stringify({ onboardingDone: true })); } catch (e) { /* private mode */ }
+  });
   await page.goto('/');
   await page.waitForSelector('html[data-app-ready="true"]');
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
   await page.evaluate(async () => { await window.Store.ready; });
   return page;
 }

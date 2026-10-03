@@ -46,19 +46,37 @@ const TaskUI = (() => {
     const sec = U.el('div', { class: 'sb-section', id: 'tasks-panel' },
       U.el('div', { class: 'sb-section-head' },
         U.el('span', null, 'Tasks'),
+        U.el('button', { class: 'icon-btn', id: 'btn-projects', title: 'Projects' }, '☰'),
+        U.el('button', { class: 'icon-btn', id: 'btn-weekly-review', title: 'Weekly review' }, '🗓'),
         U.el('button', { class: 'icon-btn', id: 'btn-insights', title: 'Planning insights' }, '📈'),
         U.el('button', { class: 'icon-btn', id: 'btn-add-task', title: 'New task' }, '+')),
       U.el('div', { class: 'plan-row' },
         U.el('button', { class: 'btn plan-btn', id: 'btn-plan-day', title: 'Fill today with the most pressing work (P)' }, 'Plan my day'),
-        U.el('button', { class: 'btn plan-btn', id: 'btn-plan-week', title: 'Spread tasks across the next 7 days (Shift+P)' }, 'Plan my week')),
+        U.el('button', { class: 'btn plan-btn', id: 'btn-plan-week', title: 'Spread tasks across the next 7 days (Shift+P)' }, 'Plan my week'),
+        U.el('button', { class: 'btn plan-btn', id: 'btn-inbox', title: 'Inbox — capture things to remember without planning them' }, 'Inbox')),
       U.el('div', { id: 'task-list' }));
     const up = U.$('#upcoming');
     if (up && up.closest('.sb-section')) up.closest('.sb-section').before(sec);
     else calSection.after(sec);
     $('#btn-add-task').addEventListener('click', () => openTaskModal());
     $('#btn-insights').addEventListener('click', () => openInsights());
+    const wrBtn = $('#btn-weekly-review');
+    if (wrBtn) wrBtn.addEventListener('click', () => {
+      if (globalThis.WeeklyReview && WeeklyReview.open) WeeklyReview.open();
+      else UI.toast('Weekly review is unavailable');
+    });
     $('#btn-plan-day').addEventListener('click', () => runPlan('day'));
     $('#btn-plan-week').addEventListener('click', () => runPlan('week'));
+    const inboxBtn = $('#btn-inbox');
+    if (inboxBtn) {
+      if (globalThis["Inbox"]) inboxBtn.addEventListener('click', () => Inbox.open());
+      else inboxBtn.style.display = 'none';
+    }
+    const projBtn = $('#btn-projects');
+    if (projBtn) {
+      if (globalThis["Projects"] && Projects.openIndex) projBtn.addEventListener('click', () => Projects.openIndex());
+      else projBtn.style.display = 'none';
+    }
     render();
   }
 
@@ -455,15 +473,12 @@ function openTaskModal(opts = {}) {
     renderDeps();
     depWrap.append(U.el('label', null, 'Depends on'), depBox);
 
-    const body = U.el('div', { class: 'modal-body' },
-      U.el('div', { class: 'frow' }, field('Title', titleIn, 'full')),
-      U.el('div', { class: 'frow c2' },
-        field('Project', wrapFn(projIn, dl)),
-        field('Deadline', deadlineIn)),
-      U.el('div', { class: 'frow c3' },
-        field('Total minutes', estIn),
-        field('Priority', prioSel),
-        field('Energy', energySel)),
+    /* Progressive disclosure: the everyday fields first (title, project,
+       deadline, effort, importance, notes). Power-user controls — energy,
+       gating, preferred windows, block splitting, dependencies, location —
+       sit behind one "More options" toggle so the default editor stays calm
+       without removing any capability. */
+    const moreWrap = U.el('div', { class: 'task-more', hidden: true },
       U.el('div', { class: 'frow c3' },
         field('Earliest start', earliestIn),
         field('Preferred time', prefSel),
@@ -472,10 +487,33 @@ function openTaskModal(opts = {}) {
         field('Split into blocks', U.el('label', { class: 'check-row' }, splitIn, '')),
         field('Minimum block', minIn),
         field('Maximum block', maxIn)),
+      U.el('div', { class: 'frow c3' },
+        field('Energy', energySel)),
       depWrap,
       U.el('div', { class: 'frow' },
-        field('Location', locIn, 'full')),
-      U.el('div', { class: 'frow' }, field('Notes', notesIn, 'full')));
+        field('Location', locIn, 'full')));
+    const moreBtn = U.el('button', {
+      type: 'button', class: 'btn ghost task-more-btn',
+      'aria-expanded': 'false'
+    }, 'More options');
+    moreBtn.addEventListener('click', () => {
+      const shown = !moreWrap.hidden;
+      moreWrap.hidden = shown;
+      moreBtn.setAttribute('aria-expanded', String(!shown));
+      moreBtn.textContent = shown ? 'More options' : 'Fewer options';
+    });
+
+    const body = U.el('div', { class: 'modal-body' },
+      U.el('div', { class: 'frow' }, field('Title', titleIn, 'full')),
+      U.el('div', { class: 'frow c2' },
+        field('Project', wrapFn(projIn, dl)),
+        field('Deadline', deadlineIn)),
+      U.el('div', { class: 'frow c2' },
+        field('Total minutes', estIn),
+        field('Priority', prioSel)),
+      U.el('div', { class: 'frow' }, field('Notes', notesIn, 'full')),
+      U.el('div', { class: 'frow' }, moreBtn),
+      moreWrap);
 
     const foot = U.el('div', { class: 'modal-foot' });
     if (t) {

@@ -40,9 +40,9 @@ const window = dom.window, document = window.document;
    jsdom no longer runs for us, because the inline script it replaced is now a
    file (so the Content-Security-Policy can forbid inline script outright). */
 for (const f of ['boot.js', 'credentials.js', 'util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'planning.js', 'analytics.js', 'learning.js',
-                 'idb.js', 'holidays.js', 'store.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'ai.js', 'intent.js', 'subscriptions.js',
-                 'ics.js', 'pressure.js', 'views.js', 'ui.js', 'ui-tasks.js', 'reminders.js',
-                 'assistant.js', 'today.js', 'app.js']) {
+                 'idb.js', 'holidays.js', 'store-events.js', 'store.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'ai.js', 'intent.js', 'subscriptions.js',
+                 'ics.js', 'pressure.js', 'views.js', 'ui.js', 'ui-settings.js', 'ui-tasks.js', 'reminders.js',
+                 'assistant.js', 'plan-status.js', 'repair-explain.js', 'today.js', 'app.js']) {
   window.eval(fs.readFileSync(path.join(ROOT, 'js', f), 'utf8'));
 }
 

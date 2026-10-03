@@ -2,13 +2,13 @@
    Deployed copies keep working with no connection; the app also registers
    it on localhost so the offline path stays verifiable (never file://). */
 'use strict';
-const CACHE = 'solstice-v23';
+const CACHE = 'solstice-v24';
 const CACHE_PREFIX = 'solstice-v';
 const NAVIGATION_TIMEOUT_MS = 8000;
 const SHELL = [
   './', './index.html', './css/styles.css', './css/simulator.css', './css/health.css', './manifest.webmanifest', './icon.svg',
-  './js/boot.js', './js/credentials.js', './js/util.js', './js/tz.js', './js/recurrence.js', './js/scheduler.js', './js/analytics.js', './js/learning.js', './js/idb.js', './js/holidays.js', './js/store.js', './js/planning.js', './js/ledger.js', './js/recovery.js', './js/monitor.js', './js/nlp.js', './js/ai.js', './js/intent.js', './js/subscriptions.js', './js/ics.js',
-  './js/public-config.js', './js/oauth.js', './js/sync-dates.js', './js/sync-recurrence.js', './js/sync.js', './js/routines.js', './js/calibration.js', './js/account.js', './js/pressure.js', './js/views.js', './js/ui.js', './js/ui-tasks.js', './js/reminders.js', './js/assistant.js', './js/today.js', './js/simulator.js', './js/health.js', './js/app.js'
+  './js/boot.js', './js/credentials.js', './js/util.js', './js/tz.js', './js/recurrence.js', './js/scheduler.js', './js/analytics.js', './js/learning.js', './js/idb.js', './js/holidays.js', './js/store-events.js', './js/store.js', './js/planning.js', './js/ledger.js', './js/recovery.js', './js/monitor.js', './js/nlp.js', './js/ai.js', './js/intent.js', './js/subscriptions.js', './js/ics.js',
+  './js/public-config.js', './js/oauth.js', './js/sync-dates.js', './js/sync-recurrence.js', './js/sync.js', './js/routines.js', './js/calibration.js', './js/account.js', './js/pressure.js', './js/views.js', './js/ui.js', './js/ui-settings.js', './js/ui-tasks.js', './js/reminders.js', './js/assistant.js', './js/inbox.js', './js/projects.js', './js/onboarding.js', './js/plan-status.js', './js/repair-explain.js', './js/explain.js', './js/weekly-review.js', './js/today.js', './js/simulator.js', './js/health.js', './js/app.js'
 ];
 const SHELL_URLS = new Set(SHELL.map(path => new URL(path, self.location.origin + '/').href));
 

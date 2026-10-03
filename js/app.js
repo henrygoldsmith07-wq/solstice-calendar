@@ -308,10 +308,23 @@ const App = (() => {
     // (esp. Today) is fully tappable and one-handed; the menu button opens it.
     if (Views.isMobile()) { const app = document.querySelector('.app'); if (app) app.classList.add('side-collapsed'); }
     // Today is the home surface on first run; returning users keep their pref.
+    // A brand-new workspace also gets the guided onboarding flow, which ends by
+    // landing on Today with a first plan.
     const s = Store.settings();
     if (!s.firstRunDone) {
       Views.setView('today');
       Store.setSetting('firstRunDone', true);
+      try {
+        if (globalThis["Onboarding"] && Onboarding.shouldRun && Onboarding.shouldRun()) {
+          /* re-check at fire time: if anything produced data meanwhile (a
+             restored workspace, a fast first capture), never hijack it */
+          setTimeout(() => {
+            try {
+              if (Onboarding.shouldRun && Onboarding.shouldRun()) Onboarding.run();
+            } catch (e) { console.error(e); }
+          }, 300);
+        }
+      } catch (e) { /* onboarding must never block the app */ }
     } else {
       let start = s.defaultView || 'week';
       if (Views.isMobile() && start === 'week') start = 'mday';

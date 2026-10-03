@@ -16,10 +16,21 @@ const MODULES = {
   ledger: 'Ledger', recovery: 'Recovery', monitor: 'Monitor', planning: 'Planning',   nlp: 'NLP', ai: 'AI', intent: 'Intent',
   ics: 'ICS', subscriptions: 'Subs', oauth: 'OAuth', 'sync-dates': 'SyncDates', 'sync-recurrence': 'SyncRecurrence', sync: 'Sync', routines: 'Routines', calibration: 'Calibration', views: 'Views', ui: 'UI',
   holidays: 'Holidays', pressure: 'Pressure',
+  'store-events': 'StoreEvents',
+  health: 'HealthUI',
+  simulator: 'SimUI',
+  inbox: 'Inbox',
+  projects: 'Projects',
+  onboarding: 'Onboarding',
   'ui-tasks': 'TaskUI', reminders: 'Reminders', assistant: 'Assistant',
   account: 'Account',
   credentials: 'Cred',
   today: 'Today',
+  'plan-status': 'PlanStatus',
+  'repair-explain': 'RepairExplain',
+  'ui-settings': 'SettingsUI',
+  explain: 'Explain',
+  'weekly-review': 'WeeklyReview',
   // boot.js attaches to window rather than defining a global singleton.
   boot: null
 };
@@ -37,7 +48,7 @@ function buildStub(excludeGlobal) {
   for (const v of ['document', 'window', 'navigator', 'location',
     'localStorage', 'fetch', 'indexedDB', 'matchMedia', 'Notification',
     'requestAnimationFrame', 'AbortController', 'AbortSignal', 'console', 'setTimeout',
-    'clearTimeout', 'setInterval', 'clearInterval', 'Blob', 'URL',
+    'clearTimeout', 'setInterval', 'clearInterval', 'Blob', 'URL', 'MutationObserver',
     'FileReader', 'innerWidth', 'innerHeight', 'CSS', 'BroadcastChannel', 'URLSearchParams', 'crypto', 'TextEncoder', 'sessionStorage', 'btoa']) {
     if (!declared.has(v)) { lines.push(`declare var ${v}: any;`); declared.add(v); }
   }

@@ -10,11 +10,15 @@ test('post-deploy smoke: app shell, storage, Today, create, plan, no fatal error
   page.on('pageerror', e => errors.push(String(e && e.message || e)));
 
   // 1. app shell loads
+  await page.addInitScript(() => {
+  try { localStorage.setItem('solstice.prefs', JSON.stringify({ onboardingDone: true })); } catch (e) { /* private mode */ }
+  });
   await page.goto('/');
   await expect(page.locator('#app')).toBeVisible();
 
   // 2. boot completes (html[data-app-ready]) with no uncaught errors
   await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
 
   // 3. IndexedDB initialised and the store is usable
   const hydrated = await page.evaluate(async () => {
@@ -48,8 +52,12 @@ test('post-deploy smoke: app shell, storage, Today, create, plan, no fatal error
 });
 
 test('persistence status: pill reads Saved and error banner is hidden on boot', async ({ page }) => {
+  await page.addInitScript(() => {
+  try { localStorage.setItem('solstice.prefs', JSON.stringify({ onboardingDone: true })); } catch (e) { /* private mode */ }
+  });
   await page.goto('/');
   await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
   await expect(page.locator('#persist-pill')).toHaveText('Saved');
   await expect(page.locator('#persist-banner')).toBeHidden();
   // a normal edit keeps the store at (or returning to) Saved — never stuck unsaved
@@ -61,8 +69,12 @@ test('persistence status: pill reads Saved and error banner is hidden on boot', 
 test('deployed smoke: version served, SW registers, reload preserves, offline shell', async ({ page, context }) => {
   const errors = [];
   page.on('pageerror', e => errors.push(String(e && e.message || e)));
+  await page.addInitScript(() => {
+  try { localStorage.setItem('solstice.prefs', JSON.stringify({ onboardingDone: true })); } catch (e) { /* private mode */ }
+  });
   await page.goto('/');
   await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
 
   // a version marker is served and non-empty (sw cache name matches the repo's sw.js)
   const swSrc = await page.evaluate(async () => (await fetch('/sw.js')).text());
@@ -81,6 +93,7 @@ test('deployed smoke: version served, SW registers, reload preserves, offline sh
   await expect(page.locator('#persist-pill')).toHaveText('Saved', { timeout: 10000 });
   await page.reload();
   await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
   const kept = await page.evaluate(() => window.Store.tasks().some(t => t.title === 'Reload keeper'));
   expect(kept).toBe(true);
 
@@ -92,6 +105,7 @@ test('deployed smoke: version served, SW registers, reload preserves, offline sh
     });
     if (!controlled) await page.reload();          // first registration controls only after a reload
     await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
     await context.setOffline(true);
     await page.reload();
     await page.waitForSelector('html[data-app-ready="true"]', { timeout: 20000 });
@@ -106,8 +120,12 @@ test('§31 deployed OAuth surface: callback route boots, connect flows initiated
   const errors = [];
   page.on('pageerror', e => errors.push(String(e && e.message || e)));
   // OAuth callback route: app must boot normally even with code+state present
+  await page.addInitScript(() => {
+  try { localStorage.setItem('solstice.prefs', JSON.stringify({ onboardingDone: true })); } catch (e) { /* private mode */ }
+  });
   await page.goto('/?code=abc&state=xyz');
   await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
   await expect(page.locator('#app')).toBeVisible();
 
   // sync manager exposes Connect buttons for both providers (GIS/PKCE flows)

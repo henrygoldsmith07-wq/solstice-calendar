@@ -20,7 +20,7 @@ const fakeStorage = () => ({
 });
 globalThis.localStorage = fakeStorage();
 globalThis.sessionStorage = fakeStorage();
-for (const f of ['credentials.js', 'util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js', 'idb.js', 'holidays.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'oauth.js', 'sync-dates.js', 'sync-recurrence.js', 'sync.js']) require(__dirname + '/../js/' + f);
+for (const f of ['credentials.js', 'util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js', 'idb.js', 'holidays.js', 'store-events.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'oauth.js', 'sync-dates.js', 'sync-recurrence.js', 'sync.js']) require(__dirname + '/../js/' + f);
 const OAuth = globalThis.OAuth;
 /* Seed through the public API — the vault is what decides WHERE a credential
    lives, and a test that pokes storage directly bypasses the policy it should

@@ -7,8 +7,12 @@ const { test, expect } = require('@playwright/test');
 
 test('update waits, defers around active work, applies after Finish + persist', async ({ page }) => {
   test.setTimeout(180000);   // SW install + adoption can be slow on cold CI runners
+  await page.addInitScript(() => {
+  try { localStorage.setItem('solstice.prefs', JSON.stringify({ onboardingDone: true })); } catch (e) { /* private mode */ }
+  });
   await page.goto('/');
   await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
 
   // get the first worker controlling the page
   await page.evaluate(async () => {
@@ -16,6 +20,7 @@ test('update waits, defers around active work, applies after Finish + persist', 
     if (!navigator.serviceWorker.controller) { location.reload(); }
   });
   await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
   await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 10000 });
 
   // start real work on a block

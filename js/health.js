@@ -1,120 +1,106 @@
 'use strict';
 
 /* ------------------------------------------------------------------ *
- * Live Plan Health — keeps the calendar honest after a plan is created.
- * It is intentionally read-only: the pulse observes tasks, blocks,
- * conflicts, and simulator confidence, then offers a review path.
+ * Plan status — the ONE place the user meets the scheduling intelligence.
+ *
+ * Level 1: the topbar chip — "On track / Tight / Needs adjustment / At risk"
+ * Level 2: this panel's plain-English reason and what to do about it
+ * Level 3: "Show details" — the metrics, simulator and diagnostics power
+ *          users expect, hidden until asked for.
+ *
+ * Robustness, pressure, feasibility, recovery and the simulator all keep
+ * their own calculations; this surface is the single vocabulary on top.
+ * It is intentionally read-only: it observes, explains, and offers paths
+ * to the review surfaces. Nothing here mutates the plan.
  * ------------------------------------------------------------------ */
 const HealthUI = (() => {
-  const state = { button: null, health: null, modal: null, root: null, observer: null, timer: null };
+  const state = { button: null, status: null, modal: null, root: null, observer: null, timer: null };
   const $ = (selector, root = document) => root.querySelector(selector);
   const esc = value => (globalThis.U && U.escapeHtml)
     ? U.escapeHtml(String(value ?? ''))
-    : String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
+    : String(value ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 
   function fmtDur(minutes) {
-    const m = Math.max(0, Math.round(minutes || 0));
-    if (m < 60) return `${m}m`;
-    const h = Math.floor(m / 60), r = m % 60;
-    return r ? `${h}h ${String(r).padStart(2, '0')}m` : `${h}h`;
+    return (globalThis.U && U.fmtDur) ? U.fmtDur(Math.round(minutes || 0)) : Math.round(minutes || 0) + 'm';
   }
 
-  function safe(fn, fallback) {
-    try { return fn(); } catch (_) { return fallback; }
+  function colorFor(stateId) {
+    return stateId === 'on-track' ? 'var(--ok)'
+      : stateId === 'tight' ? 'var(--accent)'
+      : stateId === 'needs-adjustment' ? '#f08c00'
+      : stateId === 'at-risk' ? 'var(--danger)'
+      : 'var(--accent)';
   }
 
-  function colorFor(id) {
-    return id === 'on-track' ? 'var(--ok)' : id === 'watch' ? '#f08c00' : id === 'risk' ? 'var(--danger)' : 'var(--accent)';
-  }
+  /* One vocabulary. State ids double as the chip's data-state. */
+  const CHIP_ALIAS = { 'on-track': 'on-track', 'tight': 'watch', 'needs-adjustment': 'risk', 'at-risk': 'risk' };
 
   function collect() {
-    const today = safe(() => U.today(), new Date().toISOString().slice(0, 10));
-    const now = safe(() => U.nowMin(), 0);
-    const tomorrow = safe(() => U.addDays(today, 1), today);
-    const tasks = safe(() => (globalThis.Store && Store.tasks ? Store.tasks() : []) || [], []);
-    const openTasks = tasks.filter(t => !t.completed);
-    const overdue = [], deadlineSoon = [], unscheduled = [];
-    let overdueMinutes = 0, unscheduledMinutes = 0;
-    for (const task of openTasks) {
-      const blocks = (task.blocks || []).filter(b => b && !b.done);
-      const allBlocks = task.blocks || [];
-      const covered = allBlocks.reduce((sum, b) => sum + Math.max(0, (+b.end || 0) - (+b.start || 0)), 0);
-      const estimate = Math.max(5, +task.estimatedDuration || 60);
-      const owed = Math.max(0, Number.isFinite(+task.unscheduled) ? +task.unscheduled : estimate - covered);
-      if (owed > 0) {
-        unscheduled.push({ task, minutes: owed });
-        unscheduledMinutes += owed;
-      }
-      for (const block of blocks) {
-        const isPast = block.date < today || (block.date === today && (+block.end || 0) <= now);
-        if (isPast) {
-          const minutes = Math.max(5, (+block.end || 0) - (+block.start || 0));
-          overdue.push({ task, block, minutes });
-          overdueMinutes += minutes;
-        }
-      }
-      if (task.deadline && task.deadline <= tomorrow) deadlineSoon.push(task);
+    if (globalThis.PlanStatus) {
+      const s = PlanStatus.compute();
+      return Object.assign(s, {
+        id: s.state, color: colorFor(s.state),
+        label: s.label, insight: s.headline,
+        openTasks: s.collected.openTasks,
+        overdue: [], overdueMin: s.collected.overdueMin,
+        conflicts: new Array(s.collected.conflicts),
+        unscheduledMin: s.collected.unscheduledMin,
+        deadlineSoon: s.collected.deadlineSoon,
+        next: s.recommendation || s.headline
+      });
     }
-    const conflicts = safe(() => (globalThis.Store && Store.findConflicts ? Store.findConflicts() : []) || [], []);
-    let probability = null;
-    try {
-      if (globalThis.SimUI && SimUI.buildModel && SimUI.runScenario && SimUI.SCENARIOS) {
-        const model = SimUI.buildModel();
-        const balanced = SimUI.SCENARIOS.find(s => s.id === 'balanced') || SimUI.SCENARIOS[1];
-        probability = SimUI.runScenario(model, balanced).probability;
-      }
-    } catch (_) { probability = null; }
-
-    if (!openTasks.length) {
-      return {
-        id: 'idle', label: 'No plan yet', score: null, color: colorFor('idle'),
-        openTasks: 0, overdue, overdueMinutes, conflicts, deadlineSoon, unscheduled,
-        unscheduledMinutes, insight: 'Add a task and Solstice will start tracking whether the plan is holding.'
-      };
-    }
-
-    let score = Number.isFinite(probability) ? probability : 72;
-    score -= Math.min(28, overdue.length * 11 + Math.round(overdueMinutes / 45) * 4);
-    score -= Math.min(22, conflicts.length * 8);
-    score -= Math.min(20, Math.round(unscheduledMinutes / 45) * 3);
-    score -= Math.min(12, deadlineSoon.length * 4);
-    score = clamp(Math.round(score), 0, 99);
-    const id = score >= 82 && overdue.length === 0 && conflicts.length === 0 ? 'on-track'
-      : score >= 64 ? 'watch' : 'risk';
-    let insight;
-    if (id === 'risk') {
-      const reasons = [];
-      if (overdue.length) reasons.push(`${overdue.length} missed block${overdue.length === 1 ? '' : 's'}`);
-      if (conflicts.length) reasons.push(`${conflicts.length} conflict${conflicts.length === 1 ? '' : 's'}`);
-      if (unscheduledMinutes) reasons.push(`${fmtDur(unscheduledMinutes)} unscheduled`);
-      insight = reasons.length ? `${reasons.join(' · ')} are pulling the deadline off course.` : 'The current plan has less room than the work needs.';
-    } else if (id === 'watch') {
-      insight = overdue.length ? `Recover ${fmtDur(overdueMinutes)} before adding anything new.`
-        : `Protect ${fmtDur(Math.max(30, unscheduledMinutes))} of open time before the deadline.`;
-    } else {
-      insight = 'Your current plan has enough room for normal variance.';
-    }
-    const next = overdue.length ? `Recover ${fmtDur(overdueMinutes)} of missed work first.`
-      : conflicts.length ? `Resolve ${conflicts.length} schedule conflict${conflicts.length === 1 ? '' : 's'} before the next block.`
-        : unscheduledMinutes ? `Find a home for ${fmtDur(unscheduledMinutes)} of unscheduled work.`
-          : 'Keep the protected buffer intact — that is what makes the plan resilient.';
-    return {
-      id, label: id === 'on-track' ? 'On track' : id === 'watch' ? 'Watch' : 'At risk', score,
-      color: colorFor(id), openTasks: openTasks.length, overdue, overdueMinutes,
-      conflicts, deadlineSoon, unscheduled, unscheduledMinutes, probability, insight, next
-    };
+    /* fallback (module missing): the pre-unification pulse */
+    return { id: 'on-track', label: 'On track', score: null, color: colorFor('on-track'), insight: '', next: '', openTasks: 0 };
   }
 
   function issueRow(icon, label, value, tone, note) {
     return `<div class="health-issue"><span class="health-issue-icon ${tone}">${icon}</span><div><strong>${esc(label)}</strong><span>${esc(note)}</span></div><b class="health-issue-value ${tone}">${esc(value)}</b></div>`;
   }
 
+  /* ---------------- Level 2 + 3 markup ---------------- */
+
   function markup(h) {
-    const score = h.score == null ? '—' : `${h.score}%`;
-    const pressure = h.overdueMinutes + h.unscheduledMinutes;
-    const next = h.next || h.insight;
-    return `<div class="health-sheet" role="dialog" aria-modal="true" aria-labelledby="health-title"><header class="health-head"><div><span class="health-brand"><span>✦</span> Solstice / Live plan health</span><h1 id="health-title">Is your plan still holding?</h1><p>This pulse updates as the day changes — before a small slip becomes a missed deadline.</p></div><button class="icon-btn health-close" aria-label="Close plan health">×</button></header><section class="health-hero"><div class="health-state ${h.id}"><div class="health-score"><strong>${score}</strong><span>health</span></div><div><span class="health-state-label">${esc(h.label)}</span><p>${esc(h.insight)}</p></div></div><div class="health-stat-grid"><div><span>Open tasks</span><strong>${h.openTasks}</strong><small>still in motion</small></div><div><span>Pressure</span><strong>${pressure ? fmtDur(pressure) : 'None'}</strong><small>overdue + unscheduled</small></div><div><span>Due soon</span><strong>${h.deadlineSoon.length}</strong><small>within 24 hours</small></div></div></section><div class="health-grid"><section class="health-card"><div class="health-card-head"><div><span class="health-section-label">Signal check</span><h2>What is moving the score</h2></div><span class="health-card-note">updates live</span></div><div class="health-issues">${issueRow('↗', 'Missed blocks', h.overdue.length ? fmtDur(h.overdueMinutes) : 'Clear', h.overdue.length ? 'risk' : 'good', h.overdue.length ? `${h.overdue.length} pending block${h.overdue.length === 1 ? '' : 's'} past its time` : 'No overdue work detected')}${issueRow('×', 'Schedule conflicts', h.conflicts.length ? String(h.conflicts.length) : 'Clear', h.conflicts.length ? 'risk' : 'good', h.conflicts.length ? 'Task blocks overlap fixed commitments' : 'No collisions in the current plan')}${issueRow('＋', 'Unscheduled work', h.unscheduledMinutes ? fmtDur(h.unscheduledMinutes) : 'Clear', h.unscheduledMinutes ? 'watch' : 'good', h.unscheduledMinutes ? 'Estimated work still has no protected home' : 'Every open estimate has a place')}${issueRow('◷', 'Deadline pressure', h.deadlineSoon.length ? String(h.deadlineSoon.length) : 'Low', h.deadlineSoon.length > 1 ? 'risk' : h.deadlineSoon.length ? 'watch' : 'good', h.deadlineSoon.length ? 'Open tasks are due within 24 hours' : 'No immediate deadline squeeze')}</div></section><section class="health-card health-next"><div class="health-card-head"><div><span class="health-section-label">Next best move</span><h2>Keep the plan alive</h2></div><span class="health-card-note">review-only</span></div><div class="health-next-callout"><span class="health-next-icon">✦</span><div><strong>${esc(next)}</strong><p>Solstice will suggest the smallest move first. Nothing changes until you review it.</p></div></div><div class="health-next-meter"><div><span>Current confidence</span><strong>${h.probability == null ? 'Local pulse' : `${h.probability}% balanced lens`}</strong></div><div class="health-meter"><span data-var="width:${h.probability == null ? 55 : clamp(h.probability, 5, 99)}%"></span></div></div></section></div><footer class="health-foot"><span class="health-foot-note">Private on this device · task and calendar data never leaves Solstice</span><div><button class="btn health-simulator" type="button">Open simulator</button><button class="btn primary health-planner" type="button">Review recovery</button></div></footer></div>`;
+    const m = h.metrics || {};
+    const score = m.score == null ? '—' : `${m.score}`;
+    const reasons = (h.reasons && h.reasons.length)
+      ? h.reasons.map(r => `<li>${esc(r)}</li>`).join('')
+      : '<li>Nothing is pulling the plan off course.</li>';
+    return `<div class="health-sheet" role="dialog" aria-modal="true" aria-labelledby="health-title">` +
+      `<header class="health-head"><div>` +
+        `<span class="health-brand"><span>✦</span> Solstice / Plan status</span>` +
+        `<h1 id="health-title">${esc(h.label)}</h1>` +
+        `<p>${esc(h.headline || '')}</p>` +
+      `</div><button class="icon-btn health-close" aria-label="Close plan status">×</button></header>` +
+      `<section class="health-hero"><div class="health-state ${esc(h.id)}">` +
+        `<div class="health-score"><strong>${esc(score)}</strong><span>robustness</span></div>` +
+        `<div><span class="health-state-label">${esc(h.label)}</span><p>${esc(h.headline || '')}</p></div>` +
+      `</div><div class="health-stat-grid">` +
+        `<div><span>Open tasks</span><strong>${h.openTasks}</strong><small>still in motion</small></div>` +
+        `<div><span>Unscheduled</span><strong>${m.unscheduledMin ? fmtDur(m.unscheduledMin) : 'None'}</strong><small>estimates without a home</small></div>` +
+        `<div><span>Conflicts</span><strong>${m.conflicts || 0}</strong><small>vs fixed commitments</small></div>` +
+      `</div></section>` +
+      `<div class="health-grid">` +
+        `<section class="health-card"><div class="health-card-head"><div>` +
+          `<span class="health-section-label">What this means</span><h2>Why the plan looks like this</h2></div>` +
+        `</div><div class="health-issues"><ul class="health-reasons">${reasons}</ul></div></section>` +
+        `<section class="health-card health-next"><div class="health-card-head"><div>` +
+          `<span class="health-section-label">Next best move</span><h2>What to do</h2></div>` +
+          `<span class="health-card-note">review-only</span></div>` +
+        `<div class="health-next-callout"><span class="health-next-icon">✦</span><div><strong>${esc(h.next || '')}</strong>` +
+          `<p>Nothing changes until you review and confirm it.</p></div></div>` +
+        `<div class="health-details" hidden>` +
+          `<div class="health-detail-toggle-wrap"><button class="btn health-details-btn" type="button" aria-expanded="false">Show details</button></div>` +
+          `<div class="health-detail-body">` +
+            issueRow('◷', 'Robustness', m.score == null ? '—' : String(m.score), m.score >= 76 ? 'good' : 'watch', esc(h.estimateLine || 'A robustness index (0–100).')) +
+            issueRow('×', 'Overdue blocks', m.overdueCount ? fmtDur(m.overdueMin) : 'Clear', m.overdueCount ? 'risk' : 'good', m.overdueCount ? 'Blocks that passed their slot unfinished' : 'Nothing is overdue') +
+            issueRow('＋', 'Forward feasibility', m.feasibilityOk ? 'Fits' : 'At risk', m.feasibilityOk ? 'good' : 'risk', esc(m.feasibilityHeadline || 'Remaining work still fits its deadlines')) +
+            `<div class="health-detail-actions"><button class="btn health-simulator" type="button">Open simulator</button>` +
+            ` <button class="btn" type="button" data-open-diagnostics>Full diagnostics</button></div>` +
+          `</div>` +
+        `</div>` +
+      `</section></div>` +
+      `<footer class="health-foot"><span class="health-foot-note">Private on this device · task and calendar data never leaves Solstice</span>` +
+      `<div><button class="btn primary health-planner" type="button">Review plan</button></div></footer></div>`;
   }
 
   function close() {
@@ -127,10 +113,9 @@ const HealthUI = (() => {
     if (!globalThis.UI || !globalThis.U) return;
     if (state.modal && !document.body.contains(state.modal.scrim)) close();
     if (state.modal) { close(); return; }
-    const h = state.health || collect();
+    const h = state.status || collect();
     const root = U.el('div', { class: 'health-wrap' });
     root.innerHTML = markup(h);
-    // data-var markers -> real CSSOM custom properties (CSP forbids style attrs).
     U.applyVars(root);
     const modal = UI.openModal(root);
     modal.modal.classList.add('health-modal');
@@ -142,28 +127,46 @@ const HealthUI = (() => {
     state.observer.observe(document.body, { childList: true });
     root.addEventListener('click', event => {
       if (event.target.closest('.health-close')) { close(); return; }
+      const detailsBtn = event.target.closest('.health-details-btn');
+      if (detailsBtn) {
+        /* Level 3 progressive disclosure: metrics only when asked for */
+        const wrap = detailsBtn.closest('.health-details');
+        const body = wrap && wrap.querySelector('.health-detail-body');
+        const shown = body && !body.hidden;
+        if (body) body.hidden = shown;
+        detailsBtn.setAttribute('aria-expanded', String(!shown));
+        detailsBtn.textContent = shown ? 'Show details' : 'Hide details';
+        return;
+      }
+      if (event.target.closest('[data-open-diagnostics]')) {
+        close();
+        if (globalThis.UI && UI.openCalibration) UI.openCalibration();
+        return;
+      }
       if (event.target.closest('.health-simulator')) { close(); if (globalThis.SimUI) SimUI.open(); return; }
       if (event.target.closest('.health-planner')) {
         close();
         if (globalThis.TaskUI && TaskUI.runPlan) TaskUI.runPlan('week');
-        else if (globalThis.UI && UI.toast) UI.toast('Open the Tasks panel to review recovery options.');
+        else if (globalThis.UI && UI.toast) UI.toast('Open the Tasks panel to review the plan.');
       }
     });
     setTimeout(() => $('.health-close', root)?.focus(), 30);
   }
 
+  /* ---------------- Level 1: the chip ---------------- */
+
   function renderPulse() {
-    state.health = collect();
+    state.status = collect();
     if (!state.button) state.button = U.$('#btn-health');
     if (!state.button) return;
-    const h = state.health;
-    state.button.dataset.state = h.id;
+    const h = state.status;
+    state.button.dataset.state = CHIP_ALIAS[h.id] || h.id;
     state.button.style.setProperty('--health-color', h.color);
     const label = $('.health-chip-label', state.button);
     const score = $('.health-chip-score', state.button);
-    if (label) label.textContent = h.label;
-    if (score) score.textContent = h.score == null ? '' : `${h.score}%`;
-    state.button.title = h.score == null ? h.insight : `${h.label} · ${h.score}% health — click for details`;
+    if (label) label.textContent = 'Plan: ' + h.label;
+    if (score) score.textContent = h.metrics && h.metrics.score != null ? `${h.metrics.score}%` : '';
+    state.button.title = `${h.label} — ${h.headline || ''} (click for details)`.trim();
   }
 
   function init() {
@@ -183,4 +186,3 @@ const HealthUI = (() => {
 })();
 
 if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["HealthUI"] = HealthUI; }
-

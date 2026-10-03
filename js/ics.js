@@ -115,8 +115,13 @@ const ICS = (() => {
     if (ev.title) L.push('SUMMARY:' + esc(ev.title));
     if (ev.location) L.push('LOCATION:' + esc(ev.location));
     if (ev.notes) L.push('DESCRIPTION:' + esc(ev.notes));
-    if (ev.reminder != null) {
-      L.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT' + ev.reminder + 'M',
+    /* one VALARM per reminder offset — round-trips multi-offset reminders */
+    const alarmOffsets = [
+      ...(ev.reminder != null ? [ev.reminder] : []),
+      ...((Array.isArray(ev.reminders) ? ev.reminders : []).filter(v => v != null))
+    ];
+    for (const off of [...new Set(alarmOffsets.map(v => Number(v)).filter(v => Number.isFinite(v) && v >= 0))].sort((a, b) => b - a)) {
+      L.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT' + off + 'M',
         'DESCRIPTION:Reminder', 'END:VALARM');
     }
     L.push('END:VEVENT');
@@ -291,12 +296,16 @@ const ICS = (() => {
       }
       const slotOf = e => resolveDt(e.dt, TZ.isValidZone(e.params.TZID) ? e.params.TZID : baseZone).ymd;
       const recur = r.RRULE ? parseRRule(r.RRULE) : null;
-      const alarm = r.alarms.find(a => a.name === 'TRIGGER' && /-P/.test(a.value));
-      let reminder = null;
-      if (alarm) {
-        const dm = parseDuration(alarm.value);
-        if (dm != null) reminder = Math.min(7 * 24 * 60, Math.max(0, -dm));
-      }
+      /* every VALARM TRIGGER is a reminder offset; the first (largest) stays
+         the legacy single `reminder` so old consumers keep working */
+      const alarmOffsets = r.alarms
+        .filter(a => a.name === 'TRIGGER' && /-P/.test(a.value))
+        .map(a => parseDuration(a.value))
+        .filter(dm => dm != null)
+        .map(dm => Math.min(7 * 24 * 60, Math.max(0, -dm)));
+      const uniqOffsets = [...new Set(alarmOffsets)].sort((a, b) => b - a);
+      const reminder = uniqOffsets.length ? uniqOffsets[0] : null;
+      const reminders = uniqOffsets.length > 1 ? uniqOffsets.slice(1) : null;
 
       const model = {
         uid, id: U.uid(),
@@ -312,6 +321,7 @@ const ICS = (() => {
         overrides: {},
         reminder
       };
+      if (reminders) model.reminders = reminders;
       if (evTz) model.tz = evTz;
 
       if (ds.dateOnly) {

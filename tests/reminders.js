@@ -128,5 +128,49 @@ const base = [occ(TODAY, 540, 15)];
 
 ok(Reminders._tauriAvailable() === false, 'no Tauri → web notification channel');
 
+/* ---------------- multi-offset reminders ----------------
+   An occurrence may carry a LIST of offsets (minutes before start), each
+   schedulable independently. The legacy single `reminder` remains the
+   first-class fallback so old rows and imports keep working. */
+{
+  eq(Reminders.offsetsOf({ reminder: 15 }), [15], 'offsetsOf falls back to the legacy single reminder');
+  eq(Reminders.offsetsOf({ reminders: [10, 30, 10] }), [30, 10], 'offsetsOf dedupes, sorts desc and drops junk');
+  eq(Reminders.offsetsOf({ reminders: ['15', 'bad', -5] }), [15], 'offsetsOf ignores non-numeric and negative entries');
+  eq(Reminders.offsetsOf({}), [], 'an occurrence without reminders has no offsets');
+  eq(Reminders.offsetsOf({ reminders: [1, 2, 3, 4, 5, 6, 7] }).length, 5, 'at most 5 offsets per occurrence');
+}
+{
+  const multi = [{ key: 'm1', title: 'Exam', date: TODAY, start: 540,
+    reminders: [30, 10], enddate: TODAY }];
+  const r = Reminders.computeDue(multi, new Date(TODAY + 'T08:59:00'), new Set());
+  eq(r.due.map(d => d.offset).sort((a, b) => a - b), [10, 30],
+    'each offset becomes its own due reminder');
+  eq(new Set(r.due.map(d => d.key)).size, 2, 'multi-offset reminders have distinct fire keys');
+}
+{
+  /* firing one offset must not suppress the others */
+  const multi = [{ key: 'm2', title: 'Exam', date: TODAY, start: 540,
+    reminders: [30, 10], enddate: TODAY }];
+  const first = Reminders.computeDue(multi, new Date(TODAY + 'T08:59:00'), new Set());
+  const fired = new Set([first.due.find(d => d.offset === 30).key]);
+  const second = Reminders.computeDue(multi, new Date(TODAY + 'T08:59:00'), fired);
+  eq(second.due.map(d => d.offset), [10], 'already-fired offset is suppressed; the rest still fire');
+}
+{
+  /* nextAt is the earliest pending offset, whichever list it came from */
+  const multi = [{ key: 'm3', title: 'Exam', date: TODAY, start: 18 * 60,
+    reminders: [60, 15], enddate: TODAY }];
+  const r = Reminders.computeDue(multi, new Date(TODAY + 'T10:00:00'), new Set());
+  const want = new Date(TODAY + 'T17:00:00').getTime();
+  ok(r.nextAt && r.nextAt.getTime() === want, 'nextAt picks the earliest pending offset');
+}
+{
+  /* honesty: capability() never claims closed-app delivery on plain web */
+  const cap = Reminders.capability();
+  ok(typeof cap === 'object' && 'closedApp' in cap && 'note' in cap, 'capability exposes the delivery boundary');
+  eq(cap.closedApp, false, 'web build never claims closed-app reminders');
+  ok(/open|missed/i.test(cap.note), 'capability note states the honest limitation');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

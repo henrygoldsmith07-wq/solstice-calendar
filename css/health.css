@@ -90,3 +90,8 @@
   .health-foot .btn { width: 100%; }
 }
 
+
+/* plan-status progressive disclosure (markup must carry no inline style: the
+   CSP guard requires dynamic styling to go through CSSOM) */
+.health-reasons { margin: 0; padding-left: 18px; line-height: 1.9; font-size: 12.5px; color: var(--text-dim); }
+.health-detail-actions { margin-top: 10px; }

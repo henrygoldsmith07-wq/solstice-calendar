@@ -6,8 +6,12 @@
 const { test, expect } = require('@playwright/test');
 
 async function ready(page) {
+  await page.addInitScript(() => {
+  try { localStorage.setItem('solstice.prefs', JSON.stringify({ onboardingDone: true })); } catch (e) { /* private mode */ }
+  });
   await page.goto('/');
   await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
 }
 // Open Today the way the app actually exposes it (works at any viewport;
 // #btn-today is hidden on narrow screens and `.today` also marks day cells).

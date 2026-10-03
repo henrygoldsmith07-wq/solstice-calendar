@@ -6,7 +6,7 @@ require('fake-indexeddb/auto');
    sync → monitor detects → smallest repair → applied → schedule valid. */
 globalThis.localStorage = { s: {}, getItem(k) { return k in this.s ? this.s[k] : null }, setItem(k, v) { this.s[k] = String(v) }, removeItem(k) { delete this.s[k] }, clear() { this.s = {} } };
 for (const f of ['credentials.js', 'util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
-  'idb.js', 'holidays.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js',
+  'idb.js', 'holidays.js', 'store-events.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js',
   'sync-dates.js', 'sync-recurrence.js', 'sync.js', 'routines.js']) require(__dirname + '/../js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Sync = globalThis.Sync, Recovery = globalThis.Recovery;
 U.nowMin = () => 8 * 60;

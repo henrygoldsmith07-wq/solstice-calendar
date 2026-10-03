@@ -182,6 +182,7 @@ const SimUI = (() => {
     const demo = raw.length === 0;
     const fallbackDeadline = defaultDeadline(raw, today);
     const deadline = state.controls.deadline || fallbackDeadline;
+    /** @type {any[]} */
     const sourceTasks = demo
       ? DEMO_TASKS.map(t => ({
         id: t.id, title: t.title, project: t.project, estimatedDuration: t.estimatedDuration,

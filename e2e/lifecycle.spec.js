@@ -6,8 +6,12 @@
 const { test, expect } = require('@playwright/test');
 
 async function ready(page) {
+  await page.addInitScript(() => {
+  try { localStorage.setItem('solstice.prefs', JSON.stringify({ onboardingDone: true })); } catch (e) { /* private mode */ }
+  });
   await page.goto('/');
   await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
 }
 // viewport-independent helpers (sidebar controls are off-canvas on mobile)
 async function planWeek(page) {
@@ -74,18 +78,25 @@ test.describe('scheduling lifecycle', () => {
     await expect(actualModal).toBeVisible();
     await actualModal.locator('.actual-btn', { hasText: '90m' }).click();
 
-    // 6. the overrun must surface a reviewable repair (resize + cascade)
+    // 6. the overrun must surface a reviewable repair: the before/after
+    //    proposal with the reasons it was chosen (Apply / Modify / Dismiss)
     const repairModal = page.locator('.modal');
     await expect(repairModal).toBeVisible();
-    await expect(repairModal.locator('h2')).toContainText('proposed change');
-    const rows = await repairModal.locator('.prop-row:not(.note)').count();
-    expect(rows).toBeGreaterThanOrEqual(1);
+    await expect(repairModal.locator('h2')).toContainText('Suggested repair');
+    await expect(repairModal.locator('.rr-problem')).toBeVisible();
+    const rrRows = await repairModal.locator('.rr-row').count();
+    expect(rrRows).toBeGreaterThanOrEqual(1);
+    const changedRows = await repairModal.locator('.rr-row.changed').count();
+    expect(changedRows).toBeGreaterThanOrEqual(1);
+    // the why-section names the reasons, never engine vocabulary
+    const whyText = (await repairModal.textContent()) || '';
+    expect(whyText).toMatch(/Why this repair/);
 
     // 7. review is the modal itself; Apply commits the smallest repair (undoable)
     const primary = repairModal.locator('.modal-foot .btn.primary');
     await expect(primary).toBeVisible();
     await primary.click();
-    await expect(page.locator('.toast').filter({ hasText: /Applied \d+ change/ }).last()).toBeVisible();
+    await expect(page.locator('.toast').filter({ hasText: /Repair applied|Applied \d+ change/ }).last()).toBeVisible();
     // the repair toast is not enough: the applied state must actually settle
     const repaired = await page.evaluate(() => {
       const S = window.Store;
@@ -113,6 +124,7 @@ test.describe('scheduling lifecycle', () => {
     // 9. reload: the outcome and the repaired schedule survive
     await page.reload();
     await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
     const retained = await page.evaluate(({ id, outcomes }) => {
       const t = window.Store.tasks().find(x => x.id === id);
       return {

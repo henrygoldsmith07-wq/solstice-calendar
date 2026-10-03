@@ -30,14 +30,22 @@ test.describe('performance @perf', () => {
 
   test('app shell is interactive within budget @perf', async ({ page }) => {
     const t0 = Date.now();
+    await page.addInitScript(() => {
+    try { localStorage.setItem('solstice.prefs', JSON.stringify({ onboardingDone: true })); } catch (e) { /* private mode */ }
+    });
     await page.goto('/');
     await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
     expect(Date.now() - t0).toBeLessThan(10000);
   });
 
   test('week plan computes within budget @perf', async ({ page }) => {
+    await page.addInitScript(() => {
+    try { localStorage.setItem('solstice.prefs', JSON.stringify({ onboardingDone: true })); } catch (e) { /* private mode */ }
+    });
     await page.goto('/');
     await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
     await seedWorkload(page);
     const ms = await page.evaluate(() => {
       const t0 = performance.now();
@@ -49,8 +57,12 @@ test.describe('performance @perf', () => {
   });
 
   test('Today renders within budget @perf', async ({ page }) => {
+    await page.addInitScript(() => {
+    try { localStorage.setItem('solstice.prefs', JSON.stringify({ onboardingDone: true })); } catch (e) { /* private mode */ }
+    });
     await page.goto('/');
     await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
     await seedWorkload(page);
     const t0 = Date.now();
     await page.keyboard.press('t');

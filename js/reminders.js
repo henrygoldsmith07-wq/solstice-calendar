@@ -1,11 +1,60 @@
 'use strict';
 /* ------------------------------------------------------------------ *
  * Reminders — reliable local reminder scheduling.
+ *
+ * Reminder honesty (web platform): reminders fire while Solstice is open
+ * in a tab or installed as a PWA — they are NOT OS-level alarms. A future
+ * native/Tauri shell can add true closed-app scheduling through
+ * Reminders.capability() + the notification channels below without
+ * changing the offset model: an occurrence carries a LIST of offsets
+ * (minutes before start), each offset is one schedulable reminder.
  * ------------------------------------------------------------------ */
 const Reminders = (() => {
   const GRACE_MS = 60 * 60 * 1000;
   const MAX_TICK_MS = 60000;
   const MIN_TICK_MS = 250;
+  const MAX_OFFSETS = 5;
+
+  /* Every occurrence carries zero or more reminder offsets (minutes before
+     its start). The legacy single `reminder` number remains the first-class
+     fallback so old rows, ICS imports and pinned tests all keep working. */
+  function offsetsOf(o) {
+    if (!o) return [];
+    const list = [];
+    if (Array.isArray(o.reminders)) {
+      for (const v of o.reminders) {
+        const n = Number(v);
+        if (Number.isFinite(n) && n >= 0) list.push(n);
+      }
+    }
+    if (!list.length && o.reminder != null) {
+      const n = Number(o.reminder);
+      if (Number.isFinite(n) && n >= 0) list.push(n);
+    }
+    return [...new Set(list)].sort((a, b) => b - a).slice(0, MAX_OFFSETS);
+  }
+
+  /* What the web build can and cannot do — surfaced verbatim in Settings so
+     limitations are obvious and nothing is faked. */
+  function capability() {
+    const hasWindow = typeof window !== 'undefined';
+    const notif = (hasWindow && 'Notification' in window) ? Notification.permission : 'unsupported';
+    const tauri = tauriAvailable();
+    const standalone = hasWindow && !!(
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+      window.navigator.standalone === true);
+    return {
+      channel: tauri ? 'tauri' : 'web',
+      notificationPermission: notif,   // 'granted' | 'denied' | 'default' | 'unsupported'
+      pwaInstalled: standalone,
+      /* Honest statement of the delivery boundary — never claim more. */
+      whileOpen: true,
+      closedApp: tauri,
+      note: tauri
+        ? 'Native notifications can fire even when Solstice is closed (Tauri shell).'
+        : 'Reminders fire while Solstice is open in a browser tab. When it is closed, missed ones appear when you come back — browsers do not let a website schedule true background alarms.'
+    };
+  }
 
   function reminderKey(o, reminder, start, zone) {
     // `o.key` identifies the logical occurrence and intentionally remains
@@ -20,13 +69,12 @@ const Reminders = (() => {
     const seen = new Set(fired);
     let nextAt = null;
     for (const o of occs) {
-      if (!o || o.reminder == null || o.start == null) continue;
+      const offsets = offsetsOf(o);
+      if (!offsets.length || o.start == null) continue;
       // Persisted/imported data can predate current validation. Never let a
       // malformed reminder poison date arithmetic or get marked as fired.
-      const reminder = Number(o.reminder);
       const start = Number(o.start);
-      if (!Number.isFinite(reminder) || reminder < 0 ||
-          !Number.isFinite(start) || start < 0 || start >= 24 * 60) continue;
+      if (!Number.isFinite(start) || start < 0 || start >= 24 * 60) continue;
 
       let startMs;
       const zone = o.ev && o.ev.tz;
@@ -44,20 +92,22 @@ const Reminders = (() => {
       }
       if (!Number.isFinite(startMs)) continue;
       const startDT = new Date(startMs);
-      const fireAt = new Date(startMs - reminder * 60000);
-      if (!Number.isFinite(fireAt.getTime())) continue;
-      const key = reminderKey(o, reminder, start, zone);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      if (now < fireAt) {
-        if (!nextAt || fireAt < nextAt) nextAt = fireAt;
-        continue;
+      for (const reminder of offsets) {
+        const fireAt = new Date(startMs - reminder * 60000);
+        if (!Number.isFinite(fireAt.getTime())) continue;
+        const key = reminderKey(o, reminder, start, zone);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (now < fireAt) {
+          if (!nextAt || fireAt < nextAt) nextAt = fireAt;
+          continue;
+        }
+        if (now < startDT) { due.push({ occ: o, key, offset: reminder }); continue; }
+        if (now.getTime() - startDT.getTime() <= GRACE_MS) {
+          missed.push({ occ: o, key, offset: reminder }); continue;
+        }
+        stale.push(key);
       }
-      if (now < startDT) { due.push({ occ: o, key }); continue; }
-      if (now.getTime() - startDT.getTime() <= GRACE_MS) {
-        missed.push({ occ: o, key }); continue;
-      }
-      stale.push(key);
     }
     return { due, missed, stale, nextAt };
   }
@@ -136,19 +186,20 @@ const Reminders = (() => {
   function runOnce(occs) {
     const firedSet = (_deps || { fired: () => new Set() }).fired();
     const { due, missed, stale } = computeDue(occs, new Date(), firedSet);
-    for (const { occ, key } of due) fire(occ, key, '', firedSet);
-    for (const { occ, key } of missed) fire(occ, key, ' (missed)', firedSet);
+    for (const { occ, key, offset } of due) fire(occ, key, '', firedSet, offset);
+    for (const { occ, key, offset } of missed) fire(occ, key, ' (missed)', firedSet, offset);
     for (const key of stale) if (_deps) _deps.markFired(key);
   }
 
-  function fire(occ, key, suffix, firedSet) {
+  function fire(occ, key, suffix, firedSet, offset) {
     _deps.markFired(key);
-    const when = `${U.fmtDayMed(occ.date)} ${U.fmtTime(occ.start)} · ${U.fmtDur(occ.reminder)} reminder`;
+    const off = Number.isFinite(+offset) ? +offset : offsetsOf(occ)[0];
+    const when = `${U.fmtDayMed(occ.date)} ${U.fmtTime(occ.start)} · ${off ? U.fmtDur(off) + ' before' : 'at start'} · reminder while Solstice is open`;
     _deps.toast(`⏰ ${occ.title}${suffix} — ${U.fmtTime(occ.start)}`);
     notifyDesktop(`${occ.title}${suffix}`, when, key);
   }
 
-  return { computeDue, init, stop, runOnce,
+  return { computeDue, init, stop, runOnce, offsetsOf, capability,
     _notifyDesktop: notifyDesktop, _tauriAvailable: tauriAvailable, _graceMs: GRACE_MS };
 })();
 

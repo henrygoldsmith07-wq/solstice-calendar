@@ -7,7 +7,7 @@ require('../js/util.js');
 require('../js/holidays.js');
 const Holidays = globalThis.Holidays;
 require('../js/idb.js');
-require('../js/store.js');
+require('../js/store-events.js'); require('../js/store.js');
 const Store = globalThis.Store;
 
 let pass = 0, fail = 0;

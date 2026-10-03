@@ -4,8 +4,12 @@
 const { test, expect } = require('@playwright/test');
 
 async function openSettings(page) {
+  await page.addInitScript(() => {
+  try { localStorage.setItem('solstice.prefs', JSON.stringify({ onboardingDone: true })); } catch (e) { /* private mode */ }
+  });
   await page.goto('/');
   await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
   await page.locator('#btn-settings').click();
   await expect(page.locator('.modal h2')).toHaveText('Settings');
 }
@@ -59,8 +63,12 @@ test('calibration panel refuses to over-claim without history', async ({ page })
 });
 
 test('crashed-owner session claim expires and the block can be reclaimed', async ({ page }) => {
+  await page.addInitScript(() => {
+  try { localStorage.setItem('solstice.prefs', JSON.stringify({ onboardingDone: true })); } catch (e) { /* private mode */ }
+  });
   await page.goto('/');
   await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
   const res = await page.evaluate(async () => {
     const S = window.Store, U = window.U;
     const t = S.addTask({ title: 'Claim expiry', estimatedDuration: 60, minimumBlock: 60, maximumBlock: 60, deadline: U.addDays(U.today(), 5) });
@@ -87,8 +95,12 @@ test('crashed-owner session claim expires and the block can be reclaimed', async
 
 test('sync/routine/calibration modals are accessible @a11y', async ({ page }) => {
   test.setTimeout(30000);
+  await page.addInitScript(() => {
+  try { localStorage.setItem('solstice.prefs', JSON.stringify({ onboardingDone: true })); } catch (e) { /* private mode */ }
+  });
   await page.goto('/');
   await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await page.evaluate(() => { try { window.Store.setSetting('onboardingDone', true); } catch (e) { /* older context */ } });
   for (const [rowText, heading] of [['Calendar sync', 'Calendar sync'], ['Routines', 'Routines'], ['Calibration', 'Calibration']]) {
     await page.locator('#btn-settings').click();
     await page.locator('.modal .set-row', { hasText: rowText }).locator('button').click();

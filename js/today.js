@@ -1,17 +1,24 @@
 'use strict';
 /* ------------------------------------------------------------------ *
- * Today — the execution surface. Where every other view plans and
- * reviews, Today runs the plan and closes the learning loop in real time:
+ * Today — the execution surface and the heart of Solstice.
  *
- *   • schedule robustness (0–100), with a calibrated success probability
- *     only once enough outcomes have settled in the backtest ledger
- *   • the next task + a Start action that measures REAL elapsed effort
- *   • today's timeline (events + task blocks, done/overdue marked)
- *   • detected risks (late / colliding / infeasible / unscheduled)
- *   • the smallest safe repair, reviewable before it is applied
+ * It answers, in this order:
+ *   1. What should I be doing now?  (primary card: task, duration, elapsed,
+ *      Start/Pause/Resume/Finish, and why this is the current priority)
+ *   2. What comes next, and how is the rest of the day laid out?
+ *   3. Is the rest of today still realistic?  (ONE plan-status concept —
+ *      On track / Tight / Needs adjustment / At risk — never a dashboard of
+ *      competing scores)
+ *   4. Does anything need my attention?  (ONE clear intervention with
+ *      Apply repair / Review changes / Ignore)
  *
- * It reads from Store / Learning / Ledger and writes only through the
- * same undoable, validated paths as everywhere else (Store.startBlock,
+ * When everything is healthy Today stays calm and minimal. The scheduling
+ * intelligence (robustness, feasibility, recovery) stays behind the plan
+ * status and its progressive disclosure — the user never has to understand
+ * the engine to benefit from it.
+ *
+ * It reads from Store / Learning / Ledger and writes only through the same
+ * undoable, validated paths as everywhere else (Store.startBlock,
  * Store.completeBlock, Store.applyChanges). Nothing here mutates the
  * calendar directly.
  * ------------------------------------------------------------------ */
@@ -19,11 +26,17 @@ const Today = (() => {
 
   function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 
+  /* session-level intervention dismissal — never persisted, so a genuinely
+     new problem always resurfaces */
+  const dismissed = new Set();
+
   function bandLabel(score) {
-    return score >= 90 ? 'Resilient' : score >= 76 ? 'Fair' : score >= 55 ? 'Fragile' : 'At risk';
+    return globalThis.PlanStatus ? PlanStatus.bandLabel(score)
+      : score >= 90 ? 'Resilient' : score >= 76 ? 'Fair' : score >= 55 ? 'Fragile' : 'At risk';
   }
   function bandClass(score) {
-    return score >= 90 ? 'low' : score >= 76 ? 'ok' : score >= 55 ? 'warn' : 'danger';
+    return globalThis.PlanStatus ? PlanStatus.bandClass(score)
+      : score >= 90 ? 'low' : score >= 76 ? 'ok' : score >= 55 ? 'warn' : 'danger';
   }
 
   /* Honest wording follows estimateFor(): the word "probability" is used
@@ -31,6 +44,7 @@ const Today = (() => {
      (>= 30 outcomes near it). Sparse data is a WIDE estimate, never a
      probability — regardless of how many total outcomes exist. */
   function estimateLine(rb) {
+    if (globalThis.PlanStatus) return PlanStatus.estimateLine(rb);
     const settled = ((Store.predictions && Store.predictions()) || []).filter(p => p.settled).length;
     if (rb.probability == null || !rb.calibrated)
       return 'A robustness index (0–100), not a probability yet — keep logging outcomes.';
@@ -137,6 +151,29 @@ const Today = (() => {
     return out;
   }
 
+  /* why the current block is the current priority — one plain sentence,
+     grounded in real signals only */
+  function whyNow(item, task) {
+    if (!item) return '';
+    if (item.running) return 'You are on this now — the timer is measuring real work.';
+    if (item.paused) return 'Paused with time banked — pick it back up when you are ready.';
+    const bits = [];
+    const today = U.today();
+    if (task.deadline) {
+      const d = U.diffDays(today, task.deadline);
+      if (d <= 0) bits.push('it is due today');
+      else if (d === 1) bits.push('it is due tomorrow');
+      else if (d <= 3) bits.push(`it is due ${U.fmtDayShort(task.deadline)}`);
+    }
+    if (task.priority === 'high') bits.push('you marked it high priority');
+    if (!bits.length) {
+      bits.push(item.block.date === today
+        ? 'it is the next block scheduled to start'
+        : `it is the earliest thing on the plan (${U.fmtDayShort(item.block.date)})`);
+    }
+    return 'This is next because ' + bits.join(' and ') + '.';
+  }
+
   /* ---------------- the surface -------------------------------------- */
 
   function render(host) {
@@ -162,16 +199,29 @@ const Today = (() => {
 
     const wrap = U.el('div', { class: 'today' });
 
-    /* The first viewport must answer "what should I do now?" before it answers
-       "how robust is the day?". The active task and its controls therefore
-       lead, and the robustness meter follows as supporting context — the deep
-       calibration wording stays available further down / in Settings rather
-       than competing with the thing you are about to do. */
+    /* header: date + the ONE plan-status concept */
+    const planState = globalThis.PlanStatus ? PlanStatus.compute({
+      collected: PlanStatus.collect(), status, repair, proactive
+    }) : null;
+
     const header = U.el('div', { class: 'today-head' });
     header.append(U.el('div', { class: 'today-date' }, U.fmtDayLong(day)));
+    if (planState) {
+      const chip = U.el('button', {
+        class: 'today-plan-chip ' + planState.state,
+        title: 'What Solstice thinks of your plan — click for details',
+        'aria-label': `Plan status: ${planState.label}. ${planState.headline}`
+      },
+        U.el('span', { class: 'tpc-dot', 'aria-hidden': 'true' }),
+        U.el('span', { class: 'tpc-label' }, 'Plan: ' + planState.label));
+      chip.addEventListener('click', () => {
+        if (globalThis.HealthUI && HealthUI.open) HealthUI.open();
+      });
+      header.append(chip);
+    }
     wrap.append(header);
 
-    /* current / next session + controls */
+    /* ---- 1. the primary card: what to do now ---------------------- */
     const next = U.el('div', { class: 'today-next' });
     if (nxt) {
       const t = Store.findTask(nxt.taskId);
@@ -179,13 +229,19 @@ const Today = (() => {
       const running = !!(sess && sess.running);
       const started = !!(sess && sess.started);
       const planned = (nxt.block.end - nxt.block.start);
+      const elapsed = started ? sess.totalMin : 0;
       next.append(U.el('div', { class: 'tn-label' },
-        running ? 'In progress' : started ? 'Paused' : (nxt.block.date === U.today() ? 'Up next' : 'Coming up')));
+        running ? 'Now · in progress' : started ? 'Now · paused' : (nxt.block.date === U.today() ? 'Now · up next' : 'Coming up')));
       next.append(U.el('div', { class: 'tn-title' }, t.title));
-      next.append(U.el('div', { class: 'tn-meta' },
-        `${U.fmtTimeShort(nxt.block.start)}–${U.fmtTimeShort(nxt.block.end)} · ${planned}m planned` +
-        (started ? ` · ${sess.totalMin}m elapsed` : '') +
-        (t.deadline ? ` · due ${U.fmtDayShort(t.deadline)}` : '')));
+      /* project/context first — the most useful label after the name itself */
+      const metaBits = [];
+      if (t.project) metaBits.push(t.project);
+      metaBits.push(`${U.fmtTimeShort(nxt.block.start)}–${U.fmtTimeShort(nxt.block.end)}`);
+      metaBits.push(`${planned}m planned`);
+      if (started) metaBits.push(`${elapsed}m elapsed`);
+      if (t.deadline) metaBits.push(`due ${U.fmtDayShort(t.deadline)}`);
+      next.append(U.el('div', { class: 'tn-meta' }, metaBits.join(' · ')));
+      next.append(U.el('div', { class: 'tn-why' }, whyNow(nxt, t)));
       const controls = U.el('div', { class: 'tn-controls' });
       if (running) {
         const pause = U.el('button', { class: 'btn' }, 'Pause');
@@ -216,65 +272,33 @@ const Today = (() => {
     } else {
       next.append(U.el('div', { class: 'tn-label' }, 'Up next'));
       next.append(U.el('div', { class: 'tn-empty' }, 'Nothing scheduled to start — plan your day (P) or add a task.'));
+      /* positioning: the product promise, stated once where a new user
+         meets an empty plan, then out of the way */
+      if (!Store.tasks().length) {
+        next.append(U.el('div', { class: 'tn-why' },
+          'Solstice fits your tasks around your calendar and repairs your plan when the day changes.'));
+      }
     }
     wrap.append(next);
 
-    /* Robustness as supporting context, directly under the active task: it is
-       still in the first viewport, but it no longer pushes the thing you are
-       doing right now below the fold. */
+    /* ---- 2. ONE intervention, only when something needs attention -- */
+    const intervention = pickIntervention(risk, proactive, repair, rsks, planState);
+    if (intervention) wrap.append(intervention.card);
+
+    /* ---- 3. plan status (supporting context, calm when healthy) ---- */
     const meter = U.el('div', { class: 'today-robust ' + bandClass(score) });
     meter.append(
       U.el('div', { class: 'tr-score' }, U.el('b', null, String(score)), U.el('span', null, '/100')),
       U.el('div', { class: 'tr-meta' },
-        U.el('strong', null, 'Schedule robustness: ' + bandLabel(score)),
+        U.el('strong', null, 'Plan ' + (planState ? planState.label.toLowerCase() : bandLabel(score).toLowerCase())
+          + ' · robustness ' + bandLabel(score).toLowerCase()),
         U.el('small', { class: 'tr-est' }, estimateLine(rb))),
       U.el('div', { class: 'tr-bar' }, U.el('span', { style: `width:${clamp(score, 2, 100)}%` })));
     wrap.append(meter);
 
     wrap.append(endOfDayReview(day));
 
-    /* forward feasibility risk + proactive repair */
-    if (risk) {
-      const card = U.el('div', { class: 'today-feas ' + (risk.severity === 'high' ? 'danger' : 'warn') });
-      card.append(U.el('div', { class: 'tf-label' }, 'Feasibility watch'));
-      card.append(U.el('pre', { class: 'tf-summary' }, (proactive && proactive.summary) || (status && status.analysis.headline) || ''));
-      if (proactive && proactive.changes && proactive.changes.length) {
-        const btns = U.el('div', { class: 'tf-actions' });
-        const apply = U.el('button', { class: 'btn primary' }, 'Apply repair');
-        apply.addEventListener('click', () => { applyRepair(proactive.changes); });
-        const review = U.el('button', { class: 'btn' }, 'Review');
-        review.addEventListener('click', () => TaskUI.openProposalModal(proactive.summary, proactive.changes));
-        btns.append(apply, review);
-        card.append(btns);
-      }
-      wrap.append(card);
-    }
-
-    /* repair suggestion */
-    if (repair && repair.changes && repair.changes.length) {
-      const card = U.el('div', { class: 'today-repair' });
-      card.append(U.el('div', { class: 'trp-label' }, 'Suggested repair'));
-      card.append(U.el('pre', { class: 'trp-summary' }, repair.summary));
-      const btns = U.el('div', { class: 'trp-actions' });
-      const apply = U.el('button', { class: 'btn primary' }, 'Apply repair');
-      apply.addEventListener('click', () => { applyRepair(repair.changes); });
-      const review = U.el('button', { class: 'btn' }, 'Review');
-      review.addEventListener('click', () => openRepairReview(repair));
-      btns.append(apply, review);
-      card.append(btns);
-      wrap.append(card);
-    }
-
-    /* risks */
-    if (rsks.length) {
-      const rk = U.el('div', { class: 'today-risks' });
-      rk.append(U.el('div', { class: 'trk-label' }, 'Detected risks'));
-      for (const r of rsks)
-        rk.append(U.el('div', { class: 'trk-row ' + r.level }, U.el('span', null, r.icon), U.el('span', null, r.text)));
-      wrap.append(rk);
-    }
-
-    /* timeline */
+    /* ---- 4. compact remaining-day timeline ------------------------ */
     const list = U.el('div', { class: 'today-timeline' });
     list.append(U.el('div', { class: 'ttl-label' }, "Today's timeline"));
     if (!tl.length) list.append(U.el('div', { class: 'ttl-empty' }, 'No timed items today.'));
@@ -296,7 +320,102 @@ const Today = (() => {
     }
     wrap.append(list);
 
+    /* secondary risks stay collapsed under the plan status when the single
+       intervention already covers the headline problem */
+    if (rsks.length && !intervention) {
+      const rk = U.el('div', { class: 'today-risks' });
+      rk.append(U.el('div', { class: 'trk-label' }, 'Needs attention'));
+      for (const r of rsks)
+        rk.append(U.el('div', { class: 'trk-row ' + r.level }, U.el('span', null, r.icon), U.el('span', null, r.text)));
+      wrap.append(rk);
+    } else if (rsks.length && intervention && intervention.kind !== 'risk') {
+      const rk = U.el('div', { class: 'today-risks' });
+      rk.append(U.el('div', { class: 'trk-label' }, 'Also worth knowing'));
+      for (const r of rsks.slice(0, 3))
+        rk.append(U.el('div', { class: 'trk-row ' + r.level }, U.el('span', null, r.icon), U.el('span', null, r.text)));
+      wrap.append(rk);
+    }
+
     host.append(wrap);
+  }
+
+  /* ---------------- one clear intervention -------------------------- */
+
+  function interventionKey(kind, summary) {
+    return kind + '|' + String(summary || '').split('\n')[0];
+  }
+
+  /**
+   * The single most actionable problem, presented as one card:
+   *   Apply repair · Review changes · Ignore
+   * A feasibility risk outranks a generic repair; healthy days show nothing.
+   */
+  function pickIntervention(risk, proactive, repair, rsks, planState) {
+    const proactiveReady = proactive && proactive.changes && proactive.changes.length;
+    const repairReady = repair && repair.changes && repair.changes.length;
+
+    if (risk) {
+      const key = interventionKey('feasibility', (proactive && proactive.summary) || risk.deadline + risk.deficitMin);
+      if (dismissed.has(key)) return null;
+      const card = U.el('div', { class: 'today-feas ' + (risk.severity === 'high' ? 'danger' : 'warn') });
+      card.append(U.el('div', { class: 'tf-label' }, 'Needs adjustment'));
+      card.append(U.el('pre', { class: 'tf-summary' },
+        (proactive && proactive.summary) || (globalThis.Monitor ? Monitor.headline(risk) : '') || ''));
+      const btns = U.el('div', { class: 'tf-actions' });
+      if (proactiveReady) {
+        const apply = U.el('button', { class: 'btn primary' }, 'Apply repair');
+        apply.addEventListener('click', () => { applyRepair(proactive.changes); });
+        const review = U.el('button', { class: 'btn' }, 'Review changes');
+        review.addEventListener('click', () => openRepairReview(proactive, risk));
+        btns.append(apply, review);
+      }
+      btns.append(ignoreBtn(key, card));
+      card.append(btns);
+      return { card, kind: 'risk' };
+    }
+
+    if (repairReady) {
+      const key = interventionKey('repair', repair.summary);
+      if (dismissed.has(key)) return null;
+      const card = U.el('div', { class: 'today-repair' });
+      card.append(U.el('div', { class: 'trp-label' }, 'Suggested repair'));
+      card.append(U.el('pre', { class: 'trp-summary' }, repair.summary));
+      const btns = U.el('div', { class: 'trp-actions' });
+      const apply = U.el('button', { class: 'btn primary' }, 'Apply repair');
+      apply.addEventListener('click', () => { applyRepair(repair.changes); });
+      const review = U.el('button', { class: 'btn' }, 'Review changes');
+      review.addEventListener('click', () => openRepairReview(repair));
+      btns.append(apply, review, ignoreBtn(key, card));
+      card.append(btns);
+      return { card, kind: 'repair' };
+    }
+
+    /* no repair available but real problems remain → surface them as the
+       single attention card (keeps .today-risks contract for assistive tech) */
+    if (rsks.length) {
+      const key = interventionKey('risks', rsks[0].text);
+      if (dismissed.has(key)) return null;
+      const card = U.el('div', { class: 'today-risks' });
+      card.append(U.el('div', { class: 'trk-label' }, 'Needs attention'));
+      for (const r of rsks.slice(0, 3))
+        card.append(U.el('div', { class: 'trk-row ' + r.level }, U.el('span', null, r.icon), U.el('span', null, r.text)));
+      const btns = U.el('div', { class: 'trp-actions' });
+      btns.append(ignoreBtn(key, card));
+      card.append(btns);
+      return { card, kind: 'risk' };
+    }
+    void planState;
+    return null;
+  }
+
+  function ignoreBtn(key, card) {
+    const ignore = U.el('button', { class: 'btn ghost', title: 'Hide this suggestion for now' }, 'Ignore');
+    ignore.addEventListener('click', () => {
+      dismissed.add(key);
+      card.remove();
+      UI.toast('Suggestion hidden — it reappears if the problem changes');
+    });
+    return ignore;
   }
 
   /* ---------------- actions ------------------------------------------ */
@@ -384,26 +503,81 @@ const Today = (() => {
         });
       }
       const rep = globalThis.Recovery ? Recovery.smallestSafeRepair(ctx, { overrun: { taskId: t.id, idx, overrun: res.overrun, title: t.title } }) : null;
-      if (rep && rep.changes && rep.changes.length) { openRepairReview(rep); return; }
+      if (rep && rep.changes && rep.changes.length) { openRepairReview(rep, null, ctx); return; }
     }
     if (res.taskCompleted) UI.toast(`“${t.title}” complete 🎉`, { label: 'Undo', onClick: () => Store.undo() });
     else UI.toast(res.overrun ? `Logged ${res.actualDur}m (${res.overrun}m over)` : 'Block done', { label: 'Undo', onClick: () => Store.undo() });
     Views.render();
   }
 
-  function openRepairReview(repair) {
-    if (globalThis.TaskUI && TaskUI.openProposalModal)
-      TaskUI.openProposalModal(repair.summary, repair.changes);
+  /* ---------------- the repair experience --------------------------- *
+   * A repair is shown as a clear before/after proposal with the reasons it
+   * was chosen, and the three actions the user always has: Apply, Modify,
+   * Dismiss. Applying is undoable. Nothing is ever applied silently.        */
+
+  function openRepairReview(repair, risk, ctxIn) {
+    const ctx = ctxIn || recoveryCtx(U.today());
+    const view = globalThis.RepairExplain ? RepairExplain.render(repair, ctx) : null;
+
+    const body = U.el('div', { class: 'modal-body repair-review' });
+    if (view) {
+      body.append(U.el('div', { class: 'rr-problem' }, 'Problem: ' + view.problem));
+
+      const cols = U.el('div', { class: 'rr-cols' });
+      const cur = U.el('div', { class: 'rr-col' }, U.el('div', { class: 'rr-col-label' }, 'Current'));
+      for (const row of view.before) cur.append(U.el('div', { class: 'rr-row' }, row.text));
+      const sug = U.el('div', { class: 'rr-col' }, U.el('div', { class: 'rr-col-label' }, 'Suggested'));
+      for (const row of view.after)
+        sug.append(U.el('div', { class: 'rr-row' + (row.changed ? ' changed' : '') }, row.text + (row.changed ? '  ← moves' : '')));
+      cols.append(cur, sug);
+      body.append(cols);
+
+      if (view.reasons.length) {
+        const why = U.el('div', { class: 'rr-why' }, U.el('div', { class: 'rr-col-label' }, 'Why this repair'));
+        for (const r of view.reasons) why.append(U.el('div', { class: 'rr-reason' }, '✓ ' + r));
+        body.append(why);
+      }
+    } else {
+      body.append(U.el('pre', { class: 'trp-summary' }, (repair && repair.summary) || ''));
+    }
+
+    const applyBtn = U.el('button', { class: 'btn primary' }, 'Apply');
+    const modifyBtn = U.el('button', { class: 'btn' }, 'Modify');
+    const dismissBtn = U.el('button', { class: 'btn ghost' }, 'Dismiss');
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' }, U.el('h2', null, 'Suggested repair')),
+      body,
+      U.el('div', { class: 'modal-foot' }, dismissBtn, modifyBtn, applyBtn));
+    const m = UI.openModal(content);
+
+    applyBtn.addEventListener('click', () => {
+      m.close();
+      applyRepair(repair.changes, repair.summary);
+    });
+    modifyBtn.addEventListener('click', () => {
+      m.close();
+      // the existing proposal modal lets the user toggle individual changes —
+      // full control, no new workflow to learn
+      if (globalThis.TaskUI && TaskUI.openProposalModal) {
+        TaskUI.openProposalModal(repair.summary || 'Suggested repair', repair.changes);
+      }
+    });
+    dismissBtn.addEventListener('click', () => {
+      m.close();
+      dismissed.add(interventionKey('repair', repair.summary));
+      UI.toast('Repair dismissed — Solstice keeps watching');
+      Views.render();
+    });
   }
 
-  function applyRepair(changes) {
+  function applyRepair(changes, label) {
     const n = Store.applyChanges(changes);
     if (n < 0) { UI.toast('Repair failed validation — nothing changed'); return; }
-    UI.toast('Repair applied', { label: 'Undo', onClick: () => Store.undo() });
+    UI.toast(label ? 'Repair applied' : 'Repair applied', { label: 'Undo', onClick: () => Store.undo() });
     Views.render();
   }
 
-  return { render, recoveryCtx, nextUp, timeline, risks, fixedByDate };
+  return { render, recoveryCtx, nextUp, timeline, risks, fixedByDate, openRepairReview, estimateLine };
 })();
 
 if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Today"] = Today; }

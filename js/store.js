@@ -837,6 +837,22 @@ const Store = (() => {
     ev.location = ev.location || '';
     ev.notes = ev.notes || '';
     if (!TZ.isValidZone(ev.tz)) delete ev.tz; // '' / undefined = floating local
+    /* reminder offsets: the legacy single `reminder` stays first-class;
+       `reminders` is an optional list of extra offsets (minutes before
+       start), each of which the scheduler fires separately. */
+    if (ev.reminder != null) {
+      ev.reminder = Number(ev.reminder);
+      if (!Number.isFinite(ev.reminder) || ev.reminder < 0) ev.reminder = null;
+    }
+    if (Array.isArray(ev.reminders)) {
+      ev.reminders = [...new Set(ev.reminders
+        .map(v => Number(v))
+        .filter(v => Number.isFinite(v) && v >= 0))]
+        .sort((a, b) => b - a).slice(0, 5);
+      if (!ev.reminders.length) delete ev.reminders;
+    } else if (ev.reminders != null) {
+      delete ev.reminders;
+    }
     ev.exdates = [...new Set((ev.exdates || []).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort();
     ev.rdates = [...new Set((ev.rdates || []).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort();
     ev.overrides = ev.overrides || {};
@@ -2440,60 +2456,15 @@ const Store = (() => {
     return out;
   }
 
-  /* ---------------- recurrence expansion ---------------- */
+  /* ---------------- recurrence expansion ----------------
+     The pure occurrence/recurrence domain lives in js/store-events.js
+     (StoreEvents): spanDays, makeOcc, recurSlots, effectiveOccEnd and the
+     per-event scan. Store composes it and the public API is unchanged; the
+     global is read lazily so a Node suite may load either file first.
+     expand() and occurrenceOf() stay here because they join store state
+     (events, tasks, calendars, holidays) with that pure domain. */
 
-  /* effective span (in days, ≥0) of an event occurrence */
-  function spanDays(ev) {
-    return ev.enddate ? Math.max(0, U.diffDays(ev.date, ev.enddate)) : 0;
-  }
-
-  function makeOcc(ev, date, isRec) {
-    const occ = {
-      key: ev.id + '|' + date,
-      id: ev.id, ev,
-      title: ev.title || '(untitled)',
-      location: ev.location, notes: ev.notes,
-      calId: ev.calId, reminder: ev.reminder,
-      date,
-      enddate: ev.enddate ? U.addDays(date, spanDays(ev)) : date,
-      start: ev.start, end: ev.end,
-      recur: ev.recur || null,
-      isRec, isHoliday: ev.calId === 'holidays',
-      baseDate: date, isOverride: false
-    };
-    const ov = ev.overrides && ev.overrides[date];
-    if (ov) {
-      const has = key => Object.prototype.hasOwnProperty.call(ov, key);
-      occ.isOverride = true;
-      if (ov.date && ov.date !== date) occ.date = ov.date;
-      if (has('start')) occ.start = ov.start;
-      if (has('end')) occ.end = ov.end;
-      if (ov.title != null) occ.title = ov.title;
-      if (ov.location != null) occ.location = ov.location;
-      if (ov.notes != null) occ.notes = ov.notes;
-      if (has('reminder')) occ.reminder = ov.reminder;
-
-      // Missing fields inherit from the series. Explicit null is meaningful:
-      // start:null converts this occurrence to all-day, while an omitted start
-      // must never do so for title/location-only edits.
-      if (occ.start == null) {
-        occ.start = null;
-        occ.end = null;
-        if (has('enddate')) {
-          occ.enddate = ov.enddate && ov.enddate >= occ.date ? ov.enddate : occ.date;
-        } else {
-          occ.enddate = ev.enddate ? U.addDays(occ.date, spanDays(ev)) : occ.date;
-        }
-      } else if (has('enddate')) {
-        occ.enddate = ov.enddate && ov.enddate >= occ.date ? ov.enddate : occ.date;
-      } else {
-        const spills = occ.end <= occ.start;
-        const natural = U.diffDays(date, ev.enddate || date); // day offset of stored end
-        occ.enddate = U.addDays(occ.date, spills ? 1 : Math.max(0, natural));
-      }
-    }
-    return occ;
-  }
+  const SE = () => globalThis["StoreEvents"];
 
   /* Expand events overlapping [fromYmd, toYmd] (inclusive). */
   function expand(fromYmd, toYmd, opts = {}) {
@@ -2506,7 +2477,7 @@ const Store = (() => {
         const hay = `${ev.title} ${ev.location} ${ev.notes}`.toLowerCase();
         if (!hay.includes(t)) continue;
       }
-      expandOne(ev, fromYmd, toYmd, null, out);
+      SE().expandOne(ev, fromYmd, toYmd, out);
     }
     if (db.settings.tasks !== false) {
       for (const t of db.tasks) {
@@ -2555,70 +2526,10 @@ const Store = (() => {
     return out;
   }
 
-  /* Occurrence dates of a recurring event overlapping the scan window,
-     computed by the hardened engine. Returns slot dates ascending,
-     EXDATEs removed, RDATEs merged in, COUNT/UNTIL honored. */
-  function recurSlots(ev, scanFrom, toYmd) {
-    const dates = Recur.expand(ev.recur, ev.date, scanFrom, toYmd, { tz: TZ.zoneOf(ev), startMin: ev.start });
-    const set = new Set(dates);
-    for (const rd of ev.rdates || []) if (rd >= scanFrom && rd <= toYmd) set.add(rd);
-    for (const ex of ev.exdates || []) set.delete(ex);
-    return [...set].sort(U.cmp);
-  }
-
-  function effectiveOccEnd(occ) {
-    // makeOcc already folds an override's own overnight/spanning semantics
-    // into enddate. Base occurrences still need the legacy spill adjustment.
-    if (occ.isOverride) return occ.enddate;
-    if (occ.start != null && occ.end != null && occ.end <= occ.start) {
-      return U.addDays(occ.enddate, 1);
-    }
-    return occ.enddate;
-  }
-
-  function recurringScanMargins(ev) {
-    let back = spanDays(ev) + (ev.start != null && ev.end != null && ev.end <= ev.start ? 1 : 0);
-    let forward = 0;
-    for (const slot of Object.keys(ev.overrides || {})) {
-      const occ = makeOcc(ev, slot, true);
-      const occEnd = effectiveOccEnd(occ);
-      // Slot before the visible window but moved/extended into it.
-      back = Math.max(back, Math.max(0, U.diffDays(slot, occEnd)));
-      // Slot after the visible window but moved backwards into it.
-      forward = Math.max(forward, Math.max(0, U.diffDays(occ.date, slot)));
-    }
-    return { back, forward };
-  }
-
-  function expandOne(ev, fromYmd, toYmd, horizon, out) {
-    if (!ev.recur) {
-      const occ = makeOcc(ev, ev.date, false);
-      const occEnd = effectiveOccEnd(occ);
-      if (occEnd >= fromYmd && occ.date <= toYmd) out.push(occ);
-      return;
-    }
-    // The recurrence engine works on ORIGINAL slot dates. Detached overrides
-    // can move those slots across the requested window in either direction,
-    // so widen both scan edges enough to recover every overlapping override.
-    const { back, forward } = recurringScanMargins(ev);
-    const scanFrom = U.addDays(fromYmd, -back);
-    const scanTo = U.addDays(toYmd, forward);
-    for (const d of recurSlots(ev, scanFrom, scanTo)) {
-      const occ = makeOcc(ev, d, true);
-      const occEnd = effectiveOccEnd(occ);
-      if (occEnd >= fromYmd && occ.date <= toYmd) out.push(occ);
-    }
-  }
-
   /* Find a single occurrence by base event id + occurrence slot date. */
   function occurrenceOf(evId, date) {
     const ev = findEvent(evId);
-    if (!ev || !date) return null;
-    if (!ev.recur) return date === ev.date ? makeOcc(ev, ev.date, false) : null;
-    // date is a recurrence slot, not an arbitrary display date. Verify it
-    // belongs to the series (and is not excluded) before constructing it.
-    if (!recurSlots(ev, date, date).includes(date)) return null;
-    return makeOcc(ev, date, true);
+    return SE().occurrenceOf(ev, date);
   }
 
   /* ---------------- US federal holidays (computed, any year) ----------------
@@ -2640,7 +2551,11 @@ const Store = (() => {
       }
       return [];
     }
-    return H.holidaysFor(year);
+    /* locale-aware holidays: the user picks a region explicitly (settings);
+       an unset region keeps the historical US default, and an unknown one
+       falls back inside the Holidays module. */
+    const region = (db && db.settings && db.settings.holidayRegion) || undefined;
+    return region ? H.holidaysFor(year, region) : H.holidaysFor(year);
   };
 
   /* ---------------- prediction ledger (backtest) -------------------- */
