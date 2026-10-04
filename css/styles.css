@@ -876,6 +876,7 @@ kbd {
 .today-robust.danger .tr-bar span { background: var(--danger); }
 .today-next { border: 1px solid var(--border); border-radius: 16px; padding: 16px 18px; background: linear-gradient(135deg, var(--accent-soft), transparent 60%), var(--surface); display: grid; grid-template-columns: 1fr auto; gap: 4px 14px; align-items: center; }
 .tn-label { grid-column: 1 / -1; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); }
+.tn-label.warn { color: var(--danger); }   /* overdue work — severity by colour, like .ti-label.warn */
 .tn-title { font-size: 18px; font-weight: 700; }
 .tn-meta { grid-column: 1; font-size: 12.5px; color: var(--text-dim); }
 .tn-empty { grid-column: 1 / -1; font-size: 13px; color: var(--text-faint); }

@@ -336,10 +336,14 @@ const Today = (() => {
     const planned = (nxt.block.end - nxt.block.start);
     const elapsed = started ? Store.measuredMinutes(nxt.taskId, nxt.idx) : 0;
 
-    card.append(U.el('div', { class: 'tn-label' },
-      running ? 'In progress' : started ? 'Paused'
-        : nxt.startedLate ? 'Already late — pick it up or skip it'
-        : (nxt.block.date === U.today() ? 'Up next' : 'Coming up')));
+    /* The label is a short uppercase STATE, matching 'In progress' / 'Paused' /
+       'Up next' / 'Coming up'. Severity is carried by the .warn modifier
+       (danger colour), exactly as .ti-label does — never by padding the badge
+       with a sentence. The explanation stays in .tn-why below. */
+    const label = running ? 'In progress' : started ? 'Paused'
+      : nxt.startedLate ? 'Overdue'
+      : (nxt.block.date === U.today() ? 'Up next' : 'Coming up');
+    card.append(U.el('div', { class: 'tn-label' + (nxt.startedLate && !started ? ' warn' : '') }, label));
     card.append(U.el('div', { class: 'tn-title' }, t.title));
     const metaBits = [];
     if (t.project) metaBits.push(t.project);

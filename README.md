@@ -124,9 +124,9 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   risk** with a one-tap **repair**, and an **end-of-day review** (done vs
   logged actual, what's still owed). Press `T` or tap *Today*.
   **Missed work is the next action** — a block whose slot has started but is
-  still unfinished outranks every future block and is labelled *Already late*,
-  so an overdue item is never quietly dropped off the focus card in favour of
-  something that has not started yet.
+  still unfinished outranks every future block and is labelled *Overdue* on the
+  focus-card badge, so an overdue item is never quietly dropped off the card in
+  favour of something that has not started yet.
 - **Adaptive learning loop** — Plan → Monitor → Predict failure → Repair →
   Execute → Learn → Better plan. Every plan is recorded as a *prediction*,
   every completion *settles* it against what really happened, and the gap

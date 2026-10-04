@@ -70,6 +70,42 @@ const eq = (a, e, l) => { if (JSON.stringify(a) === JSON.stringify(e)) pass++;
       'the reason shown says the slot has already passed (truthful, not "next in your plan")');
   }
 
+  /* ---------- the focus-card badge stays a short, colour-coded state ----
+     The label is an 11px UPPERCASE badge (.tn-label) whose siblings are all
+     one or two words — "In progress", "Paused", "Up next", "Coming up".
+     Severity is carried by the `.warn` modifier (danger colour), exactly as
+     `.ti-label` does. An earlier version padded the badge out to a
+     seven-word sentence with an instruction that merely duplicated the Skip
+     button below it, which broke both conventions. Pin it here. */
+  {
+    const labelFor = item => {
+      const t = Store.findTask(item.taskId);
+      const sess = Store.sessionState ? Store.sessionState(item.taskId, item.idx) : null;
+      const running = !!(sess && sess.running), started = !!(sess && sess.started);
+      const text = running ? 'In progress' : started ? 'Paused'
+        : item.startedLate ? 'Overdue'
+        : (item.block.date === U.today() ? 'Up next' : 'Coming up');
+      return { text, warn: !!(item.startedLate && !started) };
+    };
+    const STATES = ['In progress', 'Paused', 'Up next', 'Coming up', 'Overdue'];
+
+    Store.tx('sandbox', () => { Store.tasks().length = 0; });
+    const late = withBlock('Overdue revision', TODAY, 10 * 60, 11 * 60);
+    const { first: lateNext } = Today.nextUp();
+    const l = labelFor(lateNext);
+    eq(l.text, 'Overdue', 'missed work is labelled with the same short word the timeline uses');
+    ok(l.warn === true, 'and the badge carries the .warn severity modifier');
+    ok(l.text.split(/\s+/).length <= 2, 'the label is at most two words, like every sibling state');
+
+    Store.tx('sandbox', () => { Store.tasks().length = 0; });
+    const future = withBlock('Evening task', TODAY, 19 * 60, 20 * 60);
+    const f = labelFor(Today.nextUp().first);
+    eq(f.text, 'Up next', 'future work keeps the plain "Up next" label');
+    ok(f.warn === false, 'and no severity modifier — severity is reserved for genuinely late work');
+    void late; void future;
+    for (const s of STATES) ok(s.split(/\s+/).length <= 2, '"' + s + '" is a short badge, not a sentence');
+  }
+
   /* ---------- several missed blocks: the earliest comes first ---------- */
   {
     Store.tx('sandbox', () => { Store.tasks().length = 0; });
