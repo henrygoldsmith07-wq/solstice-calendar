@@ -186,6 +186,15 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   hold the work. Six 20-minute gaps is six hours of "capacity" that can host
   nothing; Solstice now says so instead of booking into a day that cannot take
   the block.
+- **A repair is always a repair the validator accepts** — recovery simulates
+  every candidate through `Planning` and re-derives feasibility before showing
+  it. The push-forward cascade is additionally **bounded by the task window**:
+  a late-evening overrun used to resize a block (and push its successor) past
+  the evening cut-off, producing a move `validateSchedule` rejects, so a
+  perfectly recoverable repair surfaced as *"Repair failed validation — nothing
+  changed"*. The extension is now capped at the window end, and anything that
+  no longer fits today is moved to the earliest later day that does,
+  respecting its deadline (`tests/repair-window.js`).
 - **Honest numbers** — the old "survival probability" is now a 0–100
   **Schedule robustness** index. A calibrated figure is a **Historical success
   estimate** (with a WIDE range, tagged *· limited evidence* when local data is

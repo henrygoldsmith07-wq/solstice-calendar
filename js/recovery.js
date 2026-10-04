@@ -131,10 +131,22 @@ const Recovery = (() => {
   }
 
   /* push-forward cascade: keep each block's length, shift only what the
-     disruption forces to collide. Returns array of move changes. */
+     disruption forces to collide. Returns array of move changes.
+
+     WINDOW-BOUNDED (§21): the cascade may only place a block inside the task
+     window. It used to shift blocks forward with no upper bound, so a repair
+     late in the evening could push a successor past the window end — a move
+     `validateSchedule` then rejects ("block lies outside the task window"),
+     turning a valid repair into "Repair failed validation — nothing changed".
+     A block that no longer fits today is relocated to the earliest later day
+     that does (respecting its deadline), which is exactly what the rest of
+     the engine already does. If even that is impossible the block is left
+     untouched and the caller's validation honestly rejects the whole repair
+     rather than shipping an illegal move. */
   function cascadeDay(ctx, date) {
     const immov = immovableOn(ctx, date);
     const movs = movableOn(ctx, date);
+    const win = ctx.dayWindow || { start: 480, end: 1260 };
     const changes = [];
     let cursor = -Infinity;
     const placed = [];
@@ -147,13 +159,20 @@ const Recovery = (() => {
       const clash = () => blockers().find(s => overlaps(st, st + dur, s.s, s.e));
       let c = clash();
       while (c && guard++ < 200) { st = Math.max(st, c.e); c = clash(); }
-      if (st !== m.start) {
+      if (st === m.start) { placed.push({ start: st, end: st + dur }); cursor = st + dur; continue; }
+      if (st + dur <= win.end) {
         changes.push({ kind: 'move', taskId: m.taskId, idx: m.idx, _title: m.title,
           from: { date: m.date || date, start: m.start, end: m.end },
           to: { date, start: st, end: st + dur } });
+        placed.push({ start: st, end: st + dur });
+        cursor = st + dur;
+        continue;
       }
-      placed.push({ start: st, end: st + dur });
-      cursor = st + dur;
+      /* §21 no room left inside today's window → try the next days, bounded
+         by this block's deadline. */
+      const later = relocateToWindow(ctx, { ...m, date }, U.addDays(date, 1), m.deadline || U.addDays(date, 14));
+      if (later) { changes.push(later); }
+      // else: leave it; caller validation rejects the repair honestly
     }
     return changes;
   }
@@ -257,12 +276,23 @@ const Recovery = (() => {
   }
 
   /* Overrun repair: a just-finished block ran `overrun` minutes long.
-     Extend it, then push the smallest downstream set that now collides. */
+     Extend it, then push the smallest downstream set that now collides.
+
+     §21 WINDOW-BOUNDED: the extension is capped at the task-window end. A
+     block cannot legally be resized past `taskWindowEnd`, so resizing it
+     there produced a change `validateSchedule` rejects ("block lies outside
+     the task window") and the whole repair collapsed to "nothing changed".
+     Capping keeps the repair legal and honest: the in-plan block records as
+     much of the overrun as the evening allows, and the measured overrun is
+     still recorded separately in the outcome (which is what feeds learning). */
   function repairOverrun(ctx, taskId, idx, overrun, prof) {
     const t = ctx.tasks.find(x => x.id === taskId);
     if (!t || !t.blocks[idx] || overrun <= 0) return null;
+    const win = ctx.dayWindow || { start: 480, end: 1260 };
     const b = t.blocks[idx];
-    const newEnd = b.start + (b.end - b.start) + overrun;
+    const wantedEnd = b.start + (b.end - b.start) + overrun;
+    const newEnd = Math.min(wantedEnd, win.end);
+    if (newEnd <= b.start) return null;                    // no legal room to extend
     const changes = [{ kind: 'resize', taskId, idx, _title: t.title,
       from: clone(b), to: { date: b.date, start: b.start, end: newEnd } }];
     // temporarily treat the extended block as immovable and cascade after it
