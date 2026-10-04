@@ -87,7 +87,25 @@ const Today = (() => {
         if (b.done) continue;
         if (b.active) { list.unshift({ taskId: t.id, idx: i, block: b, rank: -1, running: true }); continue; }
         if (b.date < today) continue;
-        if (b.date === today && b.end <= now) continue; // already past
+        /* MISSED WORK IS THE NEXT ACTION. A block whose slot has started but
+           that is still unfinished is work the plan has moved past. It used to
+           be dropped here (`b.end <= now`), so an overdue 10:00 block silently
+           vanished from the focus card and the user was pointed at a *future*
+           block instead — the single worst answer to "what should I do now".
+           Any started-but-unfinished block now outranks every not-yet-started
+           one and is flagged (`startedLate`) so the card can say it is already
+           late; a paused session is surfaced as paused. A block that is fully
+           in the past and never started is genuinely missed, and surfacing it
+           here is the recovery choice: do it now, or skip it explicitly —
+           never silently drop it off the plan. */
+        const started = b.date === today && b.start <= now;
+        if (started) {
+          const sess = Store.sessionState ? Store.sessionState(t.id, i) : null;
+          list.push({ taskId: t.id, idx: i, block: b, rank: -0.6, startedLate: true,
+            paused: !!(sess && sess.paused) });
+          continue;
+        }
+        if (b.date === today && b.end <= now) continue; // fully past, never started
         const sess = Store.sessionState ? Store.sessionState(t.id, i) : null;
         if (sess && sess.paused) {
           list.push({ taskId: t.id, idx: i, block: b, rank: -0.5, paused: true });
@@ -137,7 +155,7 @@ const Today = (() => {
 
   /* ---------------- "why this is the current priority" -------------- */
 
-  function whyThis(t, blk) {
+  function whyThis(t, item) {
     if (!t) return '';
     const today = U.today();
     const parts = [];
@@ -153,7 +171,13 @@ const Today = (() => {
       return p && !p.completed;
     });
     if (deps.length) parts.push(`unblocks ${Store.findTask(deps[0]).title}`);
-    if (blk && blk.date === today && blk.start <= U.nowMin()) parts.push('its slot has started');
+    /* Truthful for the missed-work case: `item` is the nextUp() entry, which
+       carries `startedLate` alongside its `block`. A started-but-unfinished
+       block is first because it is already late, not just "started". */
+    const blk = item && item.block ? item.block : item;
+    const startedLate = !!(item && item.startedLate);
+    if (blk && blk.date === today && blk.start <= U.nowMin())
+      parts.push(startedLate ? 'its slot has already passed' : 'its slot has started');
     if (!parts.length) parts.push('next in your plan');
     return 'This is first because ' + parts.slice(0, 2).join(' and ') + '.';
   }
@@ -313,7 +337,9 @@ const Today = (() => {
     const elapsed = started ? Store.measuredMinutes(nxt.taskId, nxt.idx) : 0;
 
     card.append(U.el('div', { class: 'tn-label' },
-      running ? 'In progress' : started ? 'Paused' : (nxt.block.date === U.today() ? 'Up next' : 'Coming up')));
+      running ? 'In progress' : started ? 'Paused'
+        : nxt.startedLate ? 'Already late — pick it up or skip it'
+        : (nxt.block.date === U.today() ? 'Up next' : 'Coming up')));
     card.append(U.el('div', { class: 'tn-title' }, t.title));
     const metaBits = [];
     if (t.project) metaBits.push(t.project);
@@ -323,7 +349,7 @@ const Today = (() => {
     card.append(U.el('div', { class: 'tn-meta' }, metaBits.join(' · ')));
 
     /* why this is the priority — lightweight, never engine language */
-    const why = whyThis(t, nxt.block);
+    const why = whyThis(t, nxt);
     if (why) card.append(U.el('div', { class: 'tn-why' }, why));
 
     const controls = U.el('div', { class: 'tn-controls' });

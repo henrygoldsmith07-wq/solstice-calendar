@@ -31,6 +31,7 @@ const Scheduler = (() => {
   const H = m => Math.floor((((m % 1440) + 1440) % 1440) / 60);
 
   const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(v) || 0)));
 
   /* ---------------- interval helpers ([start,end] minutes) ---------------- */
   /* One scheduling truth: interval arithmetic belongs to Planning, which owns
@@ -145,6 +146,13 @@ const Scheduler = (() => {
       return Math.max(0, base - (placedEff.get(d) || 0));
     };
     const firstDayMin = (d) => (now && now.date === d) ? Math.max(dayWindow.start, now.minute) : dayWindow.start;
+    /* §19 just-in-time: how early a task should FINISH before its deadline so
+       the overrun history says is likely still fits. Supplied by Store as
+       Learning.deadlineBufferFor once the profile has genuine evidence; 0 when
+       unlearned, which reproduces the previous earliest-first behaviour
+       exactly. Kept as a hook (not a Learning import) so this engine stays
+       dependency-free and unit-testable. */
+    const deadlineBufferFor = (typeof opts.deadlineBufferFor === 'function') ? opts.deadlineBufferFor : () => 0;
 
     // ---- mutable plan state -----------------------------------------
     const busyByDate = new Map();
@@ -355,7 +363,12 @@ const Scheduler = (() => {
         const gateDate = depInfo.satisfied ? depInfo.gateDate : null;
         const gateMin = depInfo.satisfied ? depInfo.gateMin : null;
 
-        const cand = allowedDaysFor(t).filter(d => {
+        /* eligible = a day can host at least ONE minimum block as a SINGLE
+           contiguous run. Total free minutes are not enough: a day split into
+           six 20-minute gaps has hours of "free" time but no gap that can hold
+           a 30-minute block, so booking into it produces work that cannot
+           actually be placed. The longest-run test below is that check. */
+        const eligible = d => {
           if (holidays && holidays.has(d)) return false;
           if (effLeft(d) < Math.min(minB, res.unscheduled)) return false;   // §3 reliability-adjusted room
           // §2: on today, the free window starts at `now` — never in the past.
@@ -363,39 +376,83 @@ const Scheduler = (() => {
           const frees = subtractWindows(allowed, busyByDate.get(d) || [])
             .map(([f, g]) => [Math.max(f, floor), g]).filter(([f, g]) => g > f);
           if (!frees.length) return false;
-          const room = frees.reduce((n, [f, t2]) => n + (t2 - f), 0);
-          return room >= Math.min(minB, res.unscheduled);
-        }).sort((d1, d2) =>
+          const longest = frees.reduce((n, [f, g]) => Math.max(n, g - f), 0);
+          return longest >= Math.min(minB, res.unscheduled);
+        };
+        const lightestFirst = (d1, d2) =>
           taskLoad(d1) - taskLoad(d2) ||
           committedLoad(d1) - committedLoad(d2) ||
-          cmpStr(d1, d2));
+          cmpStr(d1, d2);
+        /* just-in-time: equally-loaded days are tried LATEST first, so the work
+           lands as close to its buffered target as free time allows and the
+           near-term days stay free for shorter deadlines and for recovery. */
+        const latestFirst = (d1, d2) =>
+          taskLoad(d1) - taskLoad(d2) ||
+          committedLoad(d1) - committedLoad(d2) ||
+          cmpStr(d2, d1);
+
+        const hardDeadline = t.deadline || null;
+        const bufferMin = clampInt(deadlineBufferFor(t), 0, 480);
+        /* The buffered target day: the task should be DONE by here, leaving a
+           tail of slack before the real deadline. Only meaningful when the
+           deadline is far enough out that finishing a day early is possible
+           without colliding with the task's own window (a same-day deadline
+           simply has no buffer to give). */
+        const softDeadline = (hardDeadline && bufferMin > 0)
+          ? U.addDays(hardDeadline, -Math.ceil(bufferMin / 1440)) : hardDeadline;
+        const hasBuffer = !!(hardDeadline && softDeadline < hardDeadline);
+
+        /* One placement pass over an ordered day list. Returns placed minutes. */
+        const placeOver = (dayList, reasonSuffix) => {
+          for (const day of dayList) {
+            if (res.unscheduled <= 0) break;
+            if (caps.dailyCap !== Infinity && taskLoad(day) >= caps.dailyCap) continue;
+            if (effLeft(day) < Math.min(minB, res.unscheduled)) continue;     // §3 effective room
+            const dayReason = baseReason + ' \u00b7 ' + reasonSuffix;
+            /* §2 now-floor + dependency instant: clamp windows on today/dep date */
+            const depClampMin = Math.max(firstDayMin(day), (gateDate === day && gateMin != null) ? gateMin : 0);
+            const placed = placeOnDay(t, day, allowed, {
+              owed: res.unscheduled, minB, maxB, splittable,
+              reasonPrefix: dayReason,
+              minStartMinute: depClampMin
+            });
+            if (placed.length) {
+              const mins = placed.reduce((n, b) => n + (b.end - b.start), 0);
+              res.blocks.push(...placed);
+              res.unscheduled -= mins;
+              placedEff.set(day, (placedEff.get(day) || 0) + mins);           // consume effective cap
+            }
+          }
+        };
+
+        const legal = allowedDaysFor(t).filter(eligible);
 
         /* propagate dependency blockers (set by allowedDaysFor) */
         for (const db2 of (t._depBlockers || [])) {
           res._blockers.push(db2);
         }
 
-        if (!cand.length && !res._blockers.length)
+        if (!legal.length && !res._blockers.length)
           res._blockers.push(t.title + ': no free ' + minB + 'm block before deadline');
 
-        for (const day of cand) {
-          if (res.unscheduled <= 0) break;
-          if (caps.dailyCap !== Infinity && taskLoad(day) >= caps.dailyCap) continue;
-          if (effLeft(day) < Math.min(minB, res.unscheduled)) continue;     // §3 effective room
-          const dayReason = baseReason + ' \u00b7 lightest available day';
-          /* §2 now-floor + dependency instant: clamp windows on today/dep date */
-          const depClampMin = Math.max(firstDayMin(day), (gateDate === day && gateMin != null) ? gateMin : 0);
-          const placed = placeOnDay(t, day, allowed, {
-            owed: res.unscheduled, minB, maxB, splittable,
-            reasonPrefix: dayReason,
-            minStartMinute: depClampMin
-          });
-          if (placed.length) {
-            const mins = placed.reduce((n, b) => n + (b.end - b.start), 0);
-            res.blocks.push(...placed);
-            res.unscheduled -= mins;
-            placedEff.set(day, (placedEff.get(day) || 0) + mins);           // consume effective cap
-          }
+        if (hasBuffer) {
+          /* §19 with a learned deadline buffer: finish by the buffered day,
+             trying the latest eligible days first so near-term days stay free
+             for shorter deadlines and for recovery. Three ordered attempts:
+             buffered-latest → buffered-balanced → full-deadline-balanced. Each
+             is a strict relaxation of the last, so this never places less than
+             the original plan could. */
+          const bufferDays = legal.filter(d => d <= softDeadline);
+          if (bufferDays.length) placeOver(bufferDays.slice().sort(latestFirst),
+            'scheduled early to leave slack before the deadline');
+          if (res.unscheduled > 0 && bufferDays.length) placeOver(bufferDays.slice().sort(lightestFirst),
+            'lightest available day');
+          if (res.unscheduled > 0) placeOver(legal.filter(d => d <= hardDeadline).slice().sort(lightestFirst),
+            'lightest available day');
+        } else {
+          /* No learned buffer (or no deadline): the established as-soon-as-
+             possible, least-loaded-day behaviour, unchanged. */
+          placeOver(legal.slice().sort(lightestFirst), 'lightest available day');
         }
         if (res.unscheduled > 0 && !res._blockers.length) {
           res._blockers.push(t.title + ': ' + res.unscheduled + 'm could not fit in scope');

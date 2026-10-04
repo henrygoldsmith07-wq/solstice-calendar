@@ -1611,7 +1611,10 @@ const Store = (() => {
         effectiveDailyCap: effDaily,
         // only fed when the profile is `ready`; otherwise null = unchanged behavior
         hourReliability: fb ? fb.hourReliability : null,
-        prefChunk: fb ? fb.prefChunk : null
+        prefChunk: fb ? fb.prefChunk : null,
+        // §19 just-in-time: deadline tail buffer, also gated on a `ready`
+        // profile so an unlearned app keeps scheduling to the deadline itself.
+        deadlineBufferFor: fb ? (t => Learning.deadlineBufferMin(t, learned)) : null
       });
 
     return { planIn, res, days, profile: learned, preplan };

@@ -250,6 +250,42 @@ await Store.ready;
   }
 }
 
+/* ============ 6. fragmented free time is not usable capacity ==========
+   A day can hold a large total of free minutes split into scraps, none of
+   which is long enough to host a minimum block. Summing free minutes is blind
+   to that, so `usable` reads as a full afternoon while in reality no work can
+   be placed at all. `longestFree` exposes the shape of the free time so the
+   planner can tell "lots of free time" from "usable free time". */
+{
+  const window = { start: 480, end: 1260 };
+  // 25-minute meetings every 50 minutes, continuing right to the end of the
+  // window, so there is no large trailing gap either: every free run is 25m.
+  const chop = { fixed: [], protected: [], movable: [], done: [] };
+  let cur = 480;
+  while (cur + 25 <= window.end) { chop.fixed.push({ s: cur, e: cur + 25 }); cur += 50; }
+  const st = Planning.dayCapacity(chop, window, Infinity, 1, 480);
+  ok(st.remainingClock >= 300, 'the day reports a large total of free minutes (' + st.remainingClock + ')');
+  eq(st.longestFree, 25, 'every free run is only 25m — none can host a 30m block');
+  ok(st.freeSegmentCount > 5, 'the free time is reported as several separate segments');
+  // a clean open day still reports one long run
+  const open = Planning.dayCapacity({ fixed: [{ s: 480, e: 540 }] }, window, Infinity, 1, 480);
+  eq(open.longestFree, 720, 'an otherwise-open day reports its full contiguous run');
+  eq(open.freeSegmentCount, 1, 'and it is a single segment');
+
+  // the Scheduler agrees: it cannot place a 60m block (min 30) into the
+  // chopped day even though 300+ free minutes exist, and reports it honestly
+  // as unscheduled rather than inventing a placement.
+  const res = Scheduler.buildPlan(
+    [{ id: 'frag', title: 'frag', estimatedDuration: 60, minimumBlock: 30, maximumBlock: 60,
+      splittable: true, schedulingMode: 'auto', dependencies: [], priority: 'med',
+      deadline: TODAY, flexibility: 'movable' }],
+    chop.fixed.map(f => ({ date: TODAY, s: f.s, e: f.e })),
+    { today: TODAY, days: [TODAY], dayWindow: window, caps: { dailyCap: Infinity },
+      now: { date: TODAY, minute: 480 } });
+  ok(res.get('frag').unscheduled > 0,
+    'a fragmented day yields no placement and an honest unscheduled remainder');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
