@@ -264,6 +264,35 @@ const Learning = (() => {
     return Math.round(clamp(est * f, 5, est * 2.5));
   }
 
+  /* How early should a task FINISH, relative to its own deadline?
+     Scheduling work right up against the deadline leaves no room for the
+     overrun that history says is likely, so a single late meeting converts
+     into a missed deadline. This is the one signal that lets the scheduler
+     place a deadline EARLY (leaving a tail of slack) instead of merely
+     detecting the miss afterwards.
+
+     It is deliberately conservative and never shrinks a task's booked time:
+        buffer = expected overrun (learned) + one spread (uncertainty),
+     floored at 0 and capped at DEADLINE_BUFFER_MAX so a noisy or skewed
+     history can never push a task weeks early (which would defeat the point).
+     With no genuine evidence it returns 0 — unlearned tasks keep the
+     scheduler's existing deadline-as-latest-start behaviour. */
+  const DEADLINE_BUFFER_MAX = 240;   // never reserve more than 4 hours of tail
+  function deadlineBufferMin(task, P) {
+    /* Only ever act on GENUINE evidence. A profile that has not reached the
+       learning threshold returns 0, so an unlearned account keeps the plain
+       deadline-as-latest-start behaviour. This mirrors the `ready` gate the
+       Store applies before it supplies this hook, so the helper is safe to
+       call directly as well. */
+    if (!P || !P.ready) return 0;
+    const est = Math.max(0, +(task && (task.estimate ?? task.estimatedDuration)) || 0);
+    if (!(est > 0)) return 0;          // nothing that can overrun
+    const expectOverrun = expectedDurationMin(task, P) - est;
+    const spreadMin = est * clamp(P.spread, 0, 0.45);
+    const raw = Math.max(0, expectOverrun) + Math.max(0, spreadMin);
+    return Math.round(clamp(raw, 0, DEADLINE_BUFFER_MAX));
+  }
+
   /* §4 — the ONE authoritative duration Scheduler AND Planning plan to.
      Explicit conservative policy: strong evidence a task runs FASTER does
      NOT shrink the scheduled time below the user's own estimate (we never
@@ -481,7 +510,7 @@ const Learning = (() => {
 
   return {
     profile, safeProfile, robustnessOf, buildDayModel, expectedDurationMin, plannedDurationMin,
-    reliabilityContext, dayReliability,
+    reliabilityContext, dayReliability, deadlineBufferMin,
     keyFor, shrink, clamp, lenBucket,
     MIN_ACTUALS, MIN_BUCKET, CALIB_SETTLE
   };

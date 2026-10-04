@@ -111,11 +111,21 @@ const Planning = (() => {
     const remainingClock = total(freeIntervals);                          // empty time still ahead
     const usable = Math.max(0, taskCapRemaining === Infinity ? remainingClock : Math.min(remainingClock, taskCapRemaining));
     const relF = clamp(reliability != null ? reliability : 1, 0, 1);
+    /* Fragmentation: the longest CONTIGUOUS free run still ahead. A day can
+       hold hundreds of free minutes split into scraps smaller than any
+       task's minimum block — 6×20-minute gaps is six hours of "capacity"
+       that can host no work at all. Summing free minutes (remainingClock /
+       usable) is blind to that, so the scheduler will happily "fit" work into
+       a day where none of it can actually be placed. `longestFree` lets the
+       planner and the monitor tell those two situations apart; it changes no
+       existing number, it only makes the shape of the free time visible. */
+    let longestFree = 0;
+    for (const [s, e] of freeIntervals) { const len = e - s; if (len > longestFree) longestFree = len; }
     return {
       winMin, fixedMin, protectedMin: protMin, movableMin: movMin, doneMin,
       startClamp, remainingClock, clockCapacity, taskWork, taskCapRemaining, taskBudget,
       usable, reliable: Math.round(usable * relF),   // integer safe-booking minutes (no FP dust)
-      freeIntervals
+      freeIntervals, longestFree, freeSegmentCount: freeIntervals.length
     };
   }
 

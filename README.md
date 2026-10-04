@@ -123,6 +123,10 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   reason, **"Next after this"**, remaining-day timeline, **upcoming feasibility
   risk** with a one-tap **repair**, and an **end-of-day review** (done vs
   logged actual, what's still owed). Press `T` or tap *Today*.
+  **Missed work is the next action** — a block whose slot has started but is
+  still unfinished outranks every future block and is labelled *Already late*,
+  so an overdue item is never quietly dropped off the focus card in favour of
+  something that has not started yet.
 - **Adaptive learning loop** — Plan → Monitor → Predict failure → Repair →
   Execute → Learn → Better plan. Every plan is recorded as a *prediction*,
   every completion *settles* it against what really happened, and the gap
@@ -163,6 +167,25 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   own estimate — never shortened by "faster" evidence) drives both the
   scheduler and the monitor, with a *why* shown on the block — so a plan the
   scheduler makes is never instantly "infeasible" to the monitor.
+- **Just-in-time deadlines** — a deadline is only real if the work still
+  finishes when things go wrong. From your own overrun history Solstice learns
+  how early each task must land (`expected overrun + a margin of uncertainty`,
+  bounded so a noisy history can never over-reserve) and the scheduler spends
+  that slack by finishing buffered work on an earlier day, trying the latest
+  eligible day first — so a task due in two weeks stops occupying the morning
+  that something due tomorrow needs. Three properties keep this safe and are
+  pinned by `tests/deadline-buffer.js`: with **no learned history nothing
+  changes** (buffer = 0 reproduces the previous plan exactly); a buffered plan
+  **never places work after the deadline** and never schedules *less* than the
+  plan it replaces; and `earliestStart`, dependency gates, the daily cap and
+  determinism all still hold.
+- **Fragmented free time is not capacity** — a day can report hundreds of free
+  minutes split into scraps, none long enough to host a single block. Planning
+  reports the **longest contiguous free run** (`longestFree`) alongside the
+  total, and a day is only offered to the scheduler when one gap can actually
+  hold the work. Six 20-minute gaps is six hours of "capacity" that can host
+  nothing; Solstice now says so instead of booking into a day that cannot take
+  the block.
 - **Honest numbers** — the old "survival probability" is now a 0–100
   **Schedule robustness** index. A calibrated figure is a **Historical success
   estimate** (with a WIDE range, tagged *· limited evidence* when local data is
