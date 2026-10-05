@@ -67,6 +67,17 @@ const ProjectsUI = (() => {
       U.el('p', { class: 'pj-verdict-text ' + s.verdict.state }, s.verdict.text));
 
     const secs = [
+      /* §25 the date the CURRENT PLAN predicts this finishes, next to the
+         date it has to beat. Both come from the shared engine, so this row
+         can never disagree with the schedule shown above it. */
+      ['Likely finish', s.projection && s.projection.finish
+        ? U.fmtDayLong(s.projection.finish)
+          + (s.projection.due
+            ? ` · ${s.projection.marginDays >= 0
+              ? s.projection.marginDays + ' day' + (s.projection.marginDays === 1 ? '' : 's') + ' to spare'
+              : Math.abs(s.projection.marginDays) + ' day' + (Math.abs(s.projection.marginDays) === 1 ? '' : 's') + ' late'}`
+            : '')
+        : 'Not enough of it is scheduled to predict a finish yet'],
       ['Remaining work', s.remainingMin ? U.fmtDur(s.remainingMin) + ' of work left' : 'Nothing left to plan'],
       ['Upcoming deadlines', s.upcoming.length
         ? s.upcoming.slice(0, 4).map(u => `${u.title} — ${U.fmtDayShort(u.deadline)}`).join('; ')

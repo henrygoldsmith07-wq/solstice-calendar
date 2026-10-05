@@ -14,9 +14,9 @@ globalThis.localStorage = {
 const ROOT = __dirname + '/../js/';
 for (const f of ['util.js','tz.js','recurrence.js','analytics.js','learning.js','explain.js',
   'scheduler.js','idb.js','holidays.js','store.js','planning.js','ledger.js','recovery.js',
-  'monitor.js','plan-status.js','advisor.js'])
+  'monitor.js','plan-status.js','projects.js','advisor.js'])
   require(ROOT + f);
-const U = globalThis.U, Store = globalThis.Store, Advisor = globalThis.Advisor, Explain = globalThis.Explain;
+const U = globalThis.U, Store = globalThis.Store, Advisor = globalThis.Advisor, Explain = globalThis.Explain, Projects = globalThis.Projects;
 
 let pass = 0, fail = 0;
 const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); } };
@@ -165,6 +165,42 @@ function addTask(o) {
       'an imperative falls through to the model path rather than being guessed at');
   }
 
-  console.log(pass + ' passed, ' + fail + ' failed');
+  /* ---------- §25 project projection: the engine's own completion date ---------- */
+{
+  reset();
+  addTask({ title: 'Essay', project: 'Thesis', estimatedDuration: 120, deadline: D(4) });
+  addTask({ title: 'Reading', project: 'Thesis', estimatedDuration: 90, deadline: D(5) });
+  Store.scheduleTasks(null);
+  const s = Projects.summary('Thesis');
+  ok(s.projection != null, 'a scheduled project gets a predicted finish date');
+  if (s.projection) {
+    ok(/^\d{4}-\d{2}-\d{2}$/.test(s.projection.finish), 'the finish is a real date: ' + s.projection.finish);
+    ok(s.projection.finish >= TODAY, 'the finish is not in the past');
+    ok(typeof s.projection.marginDays === 'number', 'a margin against the deadline is computed');
+  }
+  ok(/finish|deadline|realistically/i.test(s.verdict.text),
+    'the verdict still speaks plainly: ' + s.verdict.text);
+
+  /* an unscheduled project must not invent a finish date */
+  reset();
+  addTask({ title: 'Nothing planned', project: 'Ghost', estimatedDuration: 60, deadline: D(3) });
+  const g = Projects.summary('Ghost');
+  ok(g.projection === null || typeof g.projection.finish === 'string',
+    'an unscheduled project yields no invented finish date');
+
+  /* routing: a named project + a completion question */
+  reset();
+  addTask({ title: 'Chapter 2', project: 'Dissertation', estimatedDuration: 120, deadline: D(4) });
+  Store.scheduleTasks(null);
+  eq(Advisor.matchProject('will I finish dissertation on time?'), 'Dissertation',
+    'a named project is matched from free text');
+  eq(Advisor.classify('will I finish dissertation on time?'), 'project', 'project questions route');
+  const a = Advisor.answer('will I finish dissertation on time?');
+  ok(a && a.kind === 'project' && a.answer.length > 0, 'and answer from the projection');
+  eq(Advisor.matchProject('will I finish something unknown on time?'), null,
+    'an unknown project name does not match anything');
+}
+
+console.log(pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
