@@ -504,7 +504,20 @@ const Learning = (() => {
       score, drivers, probability, calibrated,
       estimateLabel: est.label, mature: est.mature, intervalLow: est.low, intervalHigh: est.high,
       confidence: est.confidence, coverage: Math.round(coverageFinal * 100),
-      need: Math.round(need), capacity: Math.round(capacityFinal)
+      need: Math.round(need), capacity: Math.round(capacityFinal),
+      /* §23 HEADROOM — the numbers behind the plain-language safety line.
+         `need` is the plan's realistic demand (learned expected durations +
+         spread contingency + context cost); `capacityFinal` is the reliable
+         room the shared day states actually offer. Their difference is the
+         slack the plan can spend on anything unexpected: a late meeting, a
+         task that overruns, a conversation that runs long.
+
+         These are the SAME quantities `score` is built from — exposed rather
+         than recomputed, so the UI can never quote a buffer that disagrees
+         with the number driving the index. Additive only: no existing value
+         changes, and `bufferMin` may be negative when the plan is genuinely
+         over-committed, which is exactly what we want to say out loud. */
+      bufferMin: Math.round(capacityFinal - need)
     };
   }
 

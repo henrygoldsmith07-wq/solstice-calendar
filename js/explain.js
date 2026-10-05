@@ -147,10 +147,126 @@ const Explain = (() => {
     return out;
   }
 
+  /* ------------------------------------------------------------------ *
+   * §23 SAFETY VOICE — Robustness in the words a person would use.
+   *
+   * The index (0–100) is a real signal but nobody plans their week around a
+   * percentage. These helpers translate the SAME authoritative numbers into
+   * the questions people actually ask: "how much slack do I have?", "how much
+   * trouble can this day take?", "which day is the fragile one?".
+   *
+   * Every figure here is read from the model that produced the score — never
+   * recomputed, never estimated. A missing value yields no sentence at all
+   * rather than a vague one, and the calibrated success range is only ever
+   * described in the terms Ledger already agreed on (see robustnessBand).
+   * ------------------------------------------------------------------ */
+
+  /* One word for the band. Chosen to match how the simulator already speaks
+     ("Looks resilient" / "Worth protecting" / "Needs more room") so the app
+     uses one vocabulary for one idea. */
+  function bandWord(score) {
+    const s = +score;
+    if (!Number.isFinite(s)) return '';
+    return s >= 90 ? 'Looks resilient'
+      : s >= 76 ? 'Worth protecting'
+      : s >= 55 ? 'Tight'
+      : 'Needs more room';
+  }
+
+  /* How long a typical block is, used to express slack as "one 20-minute
+     delay" rather than "42 minutes". Median-ish, and rounded to a size a
+     person would recognise. */
+  function typicalBlockMin(model) {
+    const lens = [];
+    for (const d of (model && model.days) || []) {
+      const st = model.dayState && model.dayState[d];
+      if (st && st.longestFree > 0) lens.push(st.longestFree);
+    }
+    if (!lens.length) return 0;
+    lens.sort((a, b) => a - b);
+    const m = lens[Math.floor(lens.length / 2)] || 0;
+    return m >= 45 ? 30 : m >= 25 ? 20 : 15;
+  }
+
+  /* The single most useful sentence about the plan's headroom:
+       "Today's plan can absorb about one 20-minute delay."
+       "There is no room for a delay — the plan is over-committed."
+     Uses only `bufferMin` from the authoritative model. */
+  function absorbSentence(rb) {
+    const buf = rb && rb.bufferMin;
+    if (buf == null || !Number.isFinite(+buf)) return '';
+    const m = Math.round(+buf);
+    if (m <= 0) return 'There is no room for a delay — this plan is already over-committed.';
+    const unit = typicalBlockMin(rb.model);
+    if (!unit) return `There is about ${m} min of spare capacity.`;
+    const n = Math.floor(m / unit);
+    if (n <= 0) return `There is only ${m} min of spare capacity — not enough for a delay.`;
+    const word = n === 1 ? 'one' : n === 2 ? 'two' : n === 3 ? 'three' : String(n);
+    return `This plan can absorb about ${word} ${unit}-minute delay${n === 1 ? '' : 's'}.`;
+  }
+
+  /* "You have 42 min of buffer" / "You are 18 min over capacity". */
+  function bufferPhrase(rb) {
+    const buf = rb && rb.bufferMin;
+    if (buf == null || !Number.isFinite(+buf)) return '';
+    const m = Math.round(+buf);
+    return m >= 0 ? `You have ${m} min of buffer` : `You are ${-m} min over capacity`;
+  }
+
+  /* The day most worth warning about, chosen from the SHARED day states:
+     the day that is closest to full but still carries unscheduled work —
+     i.e. where one slip has nowhere to go. Returns null when nothing is
+     tight, so this never becomes noise. */
+  function fragileDay(rb) {
+    const model = rb && rb.model;
+    const U = globalThis.U;
+    if (!U || !model || !model.dayState || !model.days || !model.days.length) return null;
+    const today = U.today();
+    const rows = [];
+    for (const d of model.days) {
+      if (d < today) continue;                       // the past cannot be fragile
+      const st = model.dayState[d];
+      if (!st) continue;
+      const spare = Math.max(0, st.reliable || 0);
+      const stillAhead = Math.max(0, st.remainingClock || 0);
+      if (!stillAhead) continue;                     // fully booked, nothing pending
+      if (spare > 45) continue;                      // comfortable; stay quiet
+      rows.push({ day: d, spare });
+    }
+    if (!rows.length) return null;
+    rows.sort((a, b) => a.spare - b.spare || (a.day < b.day ? -1 : 1));
+    const w = rows[0];
+    return {
+      date: w.day,
+      spareMin: w.spare,
+      text: `${U.fmtDayShort(w.day)} is fragile — only ${w.spare} min of spare capacity${w.spare === 0 ? '' : ' left'}.`
+    };
+  }
+
+  /* Why the scheduler chose this placement, in a full sentence. The Scheduler
+     already records a deterministic reason per block (deadline, learned
+     duration, window, buffer policy); this only re-voices it, so the UI never
+     needs its own second opinion about why work sits where it does. */
+  function whySentence(reason) {
+    const r = String(reason || '').trim();
+    if (!r) return '';
+    const parts = r.split('·').map(s => s.trim()).filter(Boolean);
+    if (!parts.length) return '';
+    const head = cap(parts[0]);
+    const rest = parts.slice(1);
+    if (!rest.length) return head + '.';
+    const joined = rest.length > 1
+      ? rest.slice(0, -1).join(', ') + ' and ' + rest[rest.length - 1]
+      : rest[0];
+    return `${head} — ${joined}.`;
+  }
+
   return {
     evidence, evidencePhrase, pct, cap,
     durationSentence, reliabilitySentence, densitySentence,
-    durationInsight, keyInsights, hourInsights, densityInsight, profile
+    durationInsight, keyInsights, hourInsights, densityInsight, profile,
+    /* §23 safety voice */
+    bandWord, typicalBlockMin, absorbSentence, bufferPhrase, fragileDay, whySentence
   };
 })();
 
