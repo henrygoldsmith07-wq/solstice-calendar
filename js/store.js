@@ -2854,7 +2854,11 @@ const Store = (() => {
     const r = Learning.robustnessOf(model, prof, calib);
     return { score: r.score, probability: r.probability, calibrated: r.calibrated,
       estimateLabel: r.estimateLabel, mature: r.mature, intervalLow: r.intervalLow,
-      intervalHigh: r.intervalHigh, confidence: r.confidence, drivers: r.drivers, model, profile: prof };
+      intervalHigh: r.intervalHigh, confidence: r.confidence, drivers: r.drivers,
+      /* §23 headroom, straight from the authoritative model — the UI quotes
+         these instead of inventing a buffer of its own. */
+      need: r.need, capacity: r.capacity, bufferMin: r.bufferMin, coverage: r.coverage,
+      model, profile: prof };
   }
 
   /* learned reliability discount for a day (neutral 1 when no data). */

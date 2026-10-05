@@ -863,6 +863,37 @@ kbd {
 .today-robust.ok { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
 .today-robust.warn { border-color: color-mix(in srgb, #f08c00 50%, var(--border)); }
 .today-robust.danger { border-color: color-mix(in srgb, var(--danger) 50%, var(--border)); }
+
+/* §23 Safety card — Robustness promoted from a footnote to a first-class
+   answer. Keeps the established grid/score/meta, adds the plain-language
+   sentences below it and a disclosure for the arithmetic. Progressively
+   disclosed so the card stays one glance, not a dashboard. */
+.today-safety { align-items: start; row-gap: 2px; }
+.today-safety .tr-score b { font-size: 34px; }
+.today-safety .tsf-line { grid-column: 1 / -1; margin: 2px 0 0; font-size: 13.5px; color: var(--text); line-height: 1.45; }
+.today-safety .tsf-details { grid-column: 1 / -1; margin-top: 8px; }
+.today-safety .tsf-details > summary { cursor: pointer; font-size: 12px; color: var(--text-dim); list-style: none; display: inline-flex; align-items: center; gap: 6px; }
+.today-safety .tsf-details > summary::-webkit-details-marker { display: none; }
+.today-safety .tsf-details > summary::before { content: '›'; display: inline-block; transition: transform .15s ease; }
+.today-safety .tsf-details[open] > summary::before { transform: rotate(90deg); }
+.today-safety .tsf-details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+.today-safety .tsf-drivers { display: grid; gap: 6px; margin-top: 10px; }
+.today-safety .tsf-driver { display: grid; grid-template-columns: 11ch 1fr 3ch; align-items: center; gap: 10px; font-size: 12px; color: var(--text-dim); }
+.today-safety .tsf-bar { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--border) 70%, transparent); overflow: hidden; }
+.today-safety .tsf-fill { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+.today-safety.warn .tsf-fill { background: #f08c00; }
+.today-safety.danger .tsf-fill { background: var(--danger); }
+.today-safety .tsf-dv { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* "Why this time?" — the Scheduler's recorded placement reason, revealed on
+   demand so the focus card keeps exactly one primary action. */
+.tn-placed { grid-column: 1 / -1; margin-top: 4px; }
+.tn-placed > summary { cursor: pointer; font-size: 12px; color: var(--text-dim); list-style: none; display: inline-flex; align-items: center; gap: 6px; }
+.tn-placed > summary::-webkit-details-marker { display: none; }
+.tn-placed > summary::before { content: '›'; display: inline-block; transition: transform .15s ease; }
+.tn-placed[open] > summary::before { transform: rotate(90deg); }
+.tn-placed > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+.tn-placed-text { margin: 6px 0 0; padding-left: 8px; border-left: 3px solid var(--border); font-size: 12.5px; color: var(--text-dim); line-height: 1.45; }
 .tr-score { grid-row: span 2; display: flex; align-items: baseline; gap: 2px; }
 .tr-score b { font-size: 40px; font-weight: 800; letter-spacing: -1px; }
 .tr-score span { font-size: 14px; color: var(--text-faint); font-weight: 700; }
@@ -893,6 +924,14 @@ kbd {
 .trk-row.danger > span:first-child { color: var(--danger); }
 .today-timeline { border: 1px solid var(--border-weak); border-radius: 14px; padding: 8px 6px; background: var(--surface); }
 .ttl-label { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--text-faint); padding: 4px 10px 6px; }
+
+/* §23 "realistic room left" — answers the question the timeline cannot:
+   how much usable time is actually still open today. Sits on the strip's own
+   header row rather than in a card of its own, so it informs the list below
+   instead of competing with it. */
+.ttl-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.ttl-head .ttl-label { padding-bottom: 0; }
+.ttl-room { font-size: 12px; color: var(--text-dim); padding: 4px 10px 6px; text-align: right; flex: 1 1 auto; }
 .ttl-empty { padding: 10px; font-size: 13px; color: var(--text-faint); }
 .ttl-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; cursor: pointer; font-size: 13px; }
 .ttl-item:hover { background: var(--surface-2); }

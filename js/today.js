@@ -249,9 +249,9 @@ const Today = (() => {
       wrap.append(riskList(rsks));
     }
 
-    /* supporting detail: the robustness line under the status (this keeps
-       its historical `.today-robust strong` hook for the contrast check) */
-    wrap.append(robustnessLine());
+    /* supporting detail: the safety readout in plain words (this keeps its
+       historical `.today-robust strong` hook for the contrast check) */
+    wrap.append(safetyCard());
 
     /* end-of-day summary stays, collapsed and calm */
     wrap.append(endOfDayReview(day));
@@ -356,6 +356,19 @@ const Today = (() => {
     const why = whyThis(t, nxt);
     if (why) card.append(U.el('div', { class: 'tn-why' }, why));
 
+    /* §23 WHY THIS SLOT — the Scheduler already records a deterministic reason
+       for every block it places ("due Thu Oct 9 · learned ~68m (you average
+       longer than 40m) · scheduled early to leave slack before the deadline").
+       It was persisted for months and never rendered. Disclosure keeps the
+       card calm: the headline is the work itself, the reasoning is one tap. */
+    const placedWhy = globalThis.Explain ? Explain.whySentence(nxt.block && nxt.block.reason) : '';
+    if (placedWhy) {
+      const det = U.el('details', { class: 'tn-placed' });
+      det.append(U.el('summary', null, 'Why this time?'));
+      det.append(U.el('p', { class: 'tn-placed-text' }, placedWhy));
+      card.append(det);
+    }
+
     const controls = U.el('div', { class: 'tn-controls' });
     if (running) {
       const pause = U.el('button', { class: 'btn' }, 'Pause');
@@ -387,11 +400,47 @@ const Today = (() => {
     return card;
   }
 
+  /* ---------------- realistic room left today ------------------------- */
+
+  /* How much genuinely usable time is left today, straight from the shared
+     day state (Planning.dayCapacity) that the scheduler, monitor and
+     robustness all consume. `reliable` is safe-booking minutes after
+     meetings, placed work and learned reliability; `longestFree` is the
+     longest CONTIGUOUS gap still open, which is what actually decides
+     whether another block fits. A day can have hours "free" and no gap big
+     enough for the smallest task, and saying so is more useful than a
+     number that flatters a day nobody can work in.
+
+     Returns null when there is no room to comment on, so the surface stays
+     quiet on a full or empty day rather than always showing a figure. */
+  function roomLeftToday(day) {
+    let st = null;
+    if (globalThis.Planning && Store.planningNow) {
+      const model = Store.planRobustness();
+      const ds = model && model.model && model.model.dayState;
+      st = (ds && ds[day]) || null;
+    }
+    if (!st) return null;
+    const room = Math.max(0, st.reliable || 0);
+    const longest = Math.max(0, st.longestFree || 0);
+    if (room <= 0) return { room: 0, longest, text: 'No realistic room left today.' };
+    let text = `${U.fmtDur(room)} of realistic room left`;
+    /* Fragmented day: the total flatters the plan — name the real constraint. */
+    if (longest > 0 && longest < Math.min(30, room) && st.freeSegmentCount > 1) {
+      text += ` — but only in ${U.fmtDur(longest)} pieces, too short to place more work`;
+    }
+    return { room, longest, text };
+  }
+
   /* ---------------- remaining-day timeline --------------------------- */
 
   function dayStrip(day, tl, nxt) {
     const list = U.el('div', { class: 'today-timeline' });
-    list.append(U.el('div', { class: 'ttl-label' }, 'The rest of today'));
+    const head = U.el('div', { class: 'ttl-head' });
+    head.append(U.el('div', { class: 'ttl-label' }, 'The rest of today'));
+    const room = roomLeftToday(day);
+    if (room) head.append(U.el('div', { class: 'ttl-room' }, room.text));
+    list.append(head);
     const now = U.nowMin();
     const upcoming = tl.filter(it => !it.done && (it.end > now || it.active));
     if (!upcoming.length) {
@@ -491,17 +540,73 @@ const Today = (() => {
     return rk;
   }
 
-  /* Supporting detail under the status: the robustness index in plain
-     words. Keeps the established `.today-robust` meter structure (score +
-     honest framing) but stays visually secondary to the status chip. */
-  function robustnessLine() {
+  /* §23 SAFETY — the headline question, answered in a person's words.
+
+     Three layers, in the order a person actually wants them:
+       1. the verdict          "Worth protecting" + the score
+       2. the useful sentence  "This plan can absorb about two 20-minute delays."
+       3. the honest estimate  the calibrated range, or why there isn't one
+
+     Everything is read from the authoritative robustness model — the buffer
+     is `capacity - need` as computed by Learning, not a number invented for
+     display. When the model cannot supply one we say nothing rather than
+     inventing a reassuring sentence. */
+  function safetyCard() {
     const rb = Store.planRobustness();
     const score = rb && rb.score != null ? rb.score : 50;
-    return U.el('div', { class: 'today-robust today-robust-lite' },
-      U.el('div', { class: 'tr-score' }, U.el('b', null, String(score)), U.el('span', null, '/100')),
-      U.el('div', { class: 'tr-meta' },
-        U.el('strong', null, 'Schedule robustness'),
-        U.el('small', { class: 'tr-est' }, estimateLine(rb))));
+    const word = (globalThis.Explain ? Explain.bandWord(score) : '') || '';
+    const state = score >= 90 ? 'ok' : score >= 76 ? 'ok' : score >= 55 ? 'warn' : 'danger';
+
+    /* The established `.today-robust` / `.tr-score b` / `.tr-meta` hooks are
+       deliberately KEPT: the a11y contrast check and the integration suite read
+       them, and the "not a probability" framing inside `.tr-meta` is a product
+       invariant rather than incidental markup. Robustness stops being a
+       demoted footnote and becomes a first-class answer — the same element,
+       promoted and given a plain-language voice. */
+    const card = U.el('div', { class: 'today-robust today-safety ' + state });
+
+    /* layer 1 — the score, in its historical markup */
+    card.append(U.el('div', { class: 'tr-score' },
+      U.el('b', null, String(score)), U.el('span', null, '/100')));
+
+    const meta = U.el('div', { class: 'tr-meta' },
+      U.el('strong', null, word ? 'Robustness — ' + word.toLowerCase() : 'Robustness'),
+      U.el('small', { class: 'tr-est' }, estimateLine(rb)));
+    card.append(meta);
+
+    /* layer 2 — what that means for the days ahead, in plain words */
+    const lines = [];
+    if (globalThis.Explain) {
+      const abs = Explain.absorbSentence(rb);
+      const buf = Explain.bufferPhrase(rb);
+      if (abs) lines.push(abs);
+      else if (buf) lines.push(buf + '.');
+      const frag = Explain.fragileDay(rb);
+      if (frag) lines.push(frag.text);
+    }
+    for (const l of lines) card.append(U.el('p', { class: 'tsf-line' }, l));
+
+    /* layer 3 — the arithmetic and the drivers, disclosed only on request */
+    const details = U.el('details', { class: 'tsf-details' });
+    details.append(U.el('summary', null, 'How this is worked out'));
+    details.append(U.el('p', { class: 'tsf-line' },
+      `This plan needs about ${rb && rb.need != null ? rb.need + ' min' : 'its full allocation'} `
+      + `and has about ${rb && rb.capacity != null ? rb.capacity + ' min' : 'its remaining room'} `
+      + 'of reliable capacity, after your calendar and your usual overruns.'));
+    const rows = rb && rb.drivers ? rb.drivers : [];
+    if (rows.length) {
+      const list = U.el('div', { class: 'tsf-drivers' });
+      for (const d of rows) {
+        list.append(U.el('div', { class: 'tsf-driver' },
+          U.el('span', { class: 'tsf-dk' }, d.label),
+          U.el('span', { class: 'tsf-bar' },
+            U.el('span', { class: 'tsf-fill', style: 'width:' + d.pct + '%' })),
+          U.el('span', { class: 'tsf-dv' }, d.pct + '%')));
+      }
+      details.append(list);
+    }
+    card.append(details);
+    return card;
   }
 
   /* First-run welcome: the product promise plus the two fastest ways in. */
@@ -673,7 +778,8 @@ const Today = (() => {
     Views.render();
   }
 
-  return { render, recoveryCtx, nextUp, timeline, risks, fixedByDate, whyThis, interventionSentence };
+  return { render, recoveryCtx, nextUp, timeline, risks, fixedByDate, whyThis, interventionSentence,
+    roomLeftToday, safetyCard };
 })();
 
 if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Today"] = Today; }
