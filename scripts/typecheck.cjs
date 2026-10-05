@@ -20,7 +20,7 @@ const MODULES = {
   account: 'Account',
   credentials: 'Cred',
   today: 'Today',
-  explain: 'Explain', 'plan-status': 'PlanStatus', onboarding: 'Onboarding',
+  explain: 'Explain', 'plan-status': 'PlanStatus', advisor: 'Advisor', onboarding: 'Onboarding',
   'weekly-review': 'WeeklyReview', inbox: 'Inbox', 'inbox-ui': 'InboxUI',
   projects: 'Projects', 'projects-ui': 'ProjectsUI', 'reminder-status': 'ReminderStatus', 'repair-ui': 'RepairUI',
   simulator: 'SimUI', health: 'HealthUI',

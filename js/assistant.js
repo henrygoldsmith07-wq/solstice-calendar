@@ -19,6 +19,13 @@
  *   options       "Three possible times for a 2-hour bike ride this weekend"
  *   distribute    "Plan 5 hours of revision across the next four days"
  *
+ * §24 — questions ABOUT the plan ("is my week realistic?", "what is most
+ * likely to derail this?") are answered FIRST by Advisor, locally and
+ * deterministically, with no model call at all. Only an unrecognised question
+ * reaches the interpretation step below. The safety architecture is unchanged
+ * and in fact tightened: a question about your plan no longer leaves the
+ * device.
+ *
  * Privacy: the request sentence + today's date go to the enabled cloud
  * provider; nothing else. Local mode → assistant unavailable (throws).
  * ------------------------------------------------------------------ */
@@ -430,7 +437,18 @@ const Assistant = (() => {
 
   /* ---------------- entry point ---------------- */
 
+  /* §24 Questions ABOUT the plan are answered locally, before any model is
+     consulted. Advisor is a pure function of state the engine already
+     computed, so "is my week realistic?" is answered with no network call at
+     all — a strictly better privacy posture than routing the question to a
+     cloud model, and deterministic enough to assert in a test.
+
+     Only an unrecognised question falls through to the LLM path, which is
+     the one that can genuinely need a model's judgement. */
   async function ask(text, ctx) {
+    const local = globalThis["Advisor"] ? Advisor.answer(text) : null;
+    if (local) return localReply(local);
+
     const cmd = await interpret(text, ctx);
     let r;
     switch (cmd.operation) {
@@ -451,6 +469,27 @@ const Assistant = (() => {
       (cmd.extraMinutes ? ` · +${cmd.extraMinutes}m` : '') +
       (cmd.days ? ` · ${cmd.days}d` : '');
     return { command: interpreted, changes: r.changes, notes: r.notes };
+  }
+
+  /* Shape a local Advisor answer into the proposal-modal contract the caller
+     already understands: an answer line, the observed facts behind it, the
+     evidence quality, and any reviewable change records. Observed facts and
+     recommendations stay visibly separate — the whole point of answering
+     from real state rather than from a model's imagination. */
+  function localReply(a) {
+    const notes = [];
+    if (a.answer) notes.push(a.answer);
+    for (const f of (a.facts || [])) notes.push('• ' + f);
+    for (const s of (a.suggestions || [])) {
+      if (s && s.text) notes.push('→ ' + s.text);
+      else if (typeof s === 'string') notes.push('→ ' + s);
+    }
+    if (a.evidence) notes.push(a.evidence);
+    return {
+      command: 'ask · ' + (a.kind || 'insight'),
+      changes: a.changes || [],
+      notes
+    };
   }
 
   return { ask, dayToYmd, _slotSearch: slotSearch };

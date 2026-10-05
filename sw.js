@@ -7,7 +7,7 @@ const CACHE_PREFIX = 'solstice-v';
 const NAVIGATION_TIMEOUT_MS = 8000;
 const SHELL = [
   './', './index.html', './css/styles.css', './css/simulator.css', './css/health.css', './css/product.css', './manifest.webmanifest', './icon.svg',
-  './js/boot.js', './js/credentials.js', './js/util.js', './js/tz.js', './js/recurrence.js', './js/scheduler.js', './js/analytics.js', './js/learning.js', './js/explain.js', './js/idb.js', './js/holidays.js', './js/store.js', './js/planning.js', './js/ledger.js', './js/recovery.js', './js/monitor.js', './js/plan-status.js', './js/nlp.js', './js/ai.js', './js/intent.js', './js/subscriptions.js', './js/ics.js',
+  './js/boot.js', './js/credentials.js', './js/util.js', './js/tz.js', './js/recurrence.js', './js/scheduler.js', './js/analytics.js', './js/learning.js', './js/explain.js', './js/idb.js', './js/holidays.js', './js/store.js', './js/planning.js', './js/ledger.js', './js/recovery.js', './js/monitor.js', './js/plan-status.js', './js/advisor.js', './js/nlp.js', './js/ai.js', './js/intent.js', './js/subscriptions.js', './js/ics.js',
   './js/public-config.js', './js/oauth.js', './js/sync-dates.js', './js/sync-recurrence.js', './js/sync.js', './js/routines.js', './js/inbox.js', './js/projects.js', './js/calibration.js', './js/account.js', './js/pressure.js', './js/views.js', './js/ui.js', './js/ui-tasks.js', './js/weekly-review.js', './js/onboarding.js', './js/inbox-ui.js', './js/repair-ui.js', './js/projects-ui.js', './js/reminders.js', './js/reminder-status.js', './js/assistant.js', './js/today.js', './js/simulator.js', './js/health.js', './js/app.js'
 ];
 const SHELL_URLS = new Set(SHELL.map(path => new URL(path, self.location.origin + '/').href));
