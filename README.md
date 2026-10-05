@@ -154,6 +154,20 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   late** (the plan completes after the deadline even though no single task is
   flagged unsafe) and **tight** — so *"how close is this?"* is answerable
   without reading the schedule.
+- **The simulator answers about the week you actually have** — the what-if
+  engine (three volatility scenarios plus a *what if today goes sideways?*
+  recovery mode) used to re-derive its own capacity by walking the task window
+  and subtracting each event's overlap. That was a **second** implementation
+  of what `Planning.dayCapacity` already does, and it disagreed with the
+  scheduler in four ways that matter to a what-if tool: it ignored learned
+  per-day reliability, the now floor on today, the task budget already consumed
+  by placed blocks, and fragmentation. A simulator that disagrees with the plan
+  it is simulating is worse than no simulator. Capacity now comes from the same
+  shared day states, and the old `total + 30` floor — which padded an
+  over-committed plan into looking healthy — no longer applies to real
+  workloads. The local arithmetic survives only as a fallback for the demo
+  workload, and `capacitySource` reports which was used
+  (`tests/simulator-truth.js`).
 - **Today (your home screen)** — the default first-run view and the place work
   *happens*. Answers *"what should I do now?"*: current **schedule robustness**
   (0–100) with an honest historical-success estimate, the **current/next task**
