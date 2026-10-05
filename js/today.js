@@ -400,11 +400,47 @@ const Today = (() => {
     return card;
   }
 
+  /* ---------------- realistic room left today ------------------------- */
+
+  /* How much genuinely usable time is left today, straight from the shared
+     day state (Planning.dayCapacity) that the scheduler, monitor and
+     robustness all consume. `reliable` is safe-booking minutes after
+     meetings, placed work and learned reliability; `longestFree` is the
+     longest CONTIGUOUS gap still open, which is what actually decides
+     whether another block fits. A day can have hours "free" and no gap big
+     enough for the smallest task, and saying so is more useful than a
+     number that flatters a day nobody can work in.
+
+     Returns null when there is no room to comment on, so the surface stays
+     quiet on a full or empty day rather than always showing a figure. */
+  function roomLeftToday(day) {
+    let st = null;
+    if (globalThis.Planning && Store.planningNow) {
+      const model = Store.planRobustness();
+      const ds = model && model.model && model.model.dayState;
+      st = (ds && ds[day]) || null;
+    }
+    if (!st) return null;
+    const room = Math.max(0, st.reliable || 0);
+    const longest = Math.max(0, st.longestFree || 0);
+    if (room <= 0) return { room: 0, longest, text: 'No realistic room left today.' };
+    let text = `${U.fmtDur(room)} of realistic room left`;
+    /* Fragmented day: the total flatters the plan — name the real constraint. */
+    if (longest > 0 && longest < Math.min(30, room) && st.freeSegmentCount > 1) {
+      text += ` — but only in ${U.fmtDur(longest)} pieces, too short to place more work`;
+    }
+    return { room, longest, text };
+  }
+
   /* ---------------- remaining-day timeline --------------------------- */
 
   function dayStrip(day, tl, nxt) {
     const list = U.el('div', { class: 'today-timeline' });
-    list.append(U.el('div', { class: 'ttl-label' }, 'The rest of today'));
+    const head = U.el('div', { class: 'ttl-head' });
+    head.append(U.el('div', { class: 'ttl-label' }, 'The rest of today'));
+    const room = roomLeftToday(day);
+    if (room) head.append(U.el('div', { class: 'ttl-room' }, room.text));
+    list.append(head);
     const now = U.nowMin();
     const upcoming = tl.filter(it => !it.done && (it.end > now || it.active));
     if (!upcoming.length) {
@@ -742,7 +778,8 @@ const Today = (() => {
     Views.render();
   }
 
-  return { render, recoveryCtx, nextUp, timeline, risks, fixedByDate, whyThis, interventionSentence };
+  return { render, recoveryCtx, nextUp, timeline, risks, fixedByDate, whyThis, interventionSentence,
+    roomLeftToday, safetyCard };
 })();
 
 if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Today"] = Today; }

@@ -115,12 +115,31 @@ on secure origins: desktop **notifications** for reminders and PWA install.
 - **Dark mode** (auto via system preference) and a proper light theme
 
 ### Beyond Google Calendar
+- **Schedule robustness, in plain language** — a 0–100 index means nothing on
+  its own, so Solstice answers the question people actually ask. The safety
+  card on **Today** leads with the verdict (*Looks resilient* / *Worth
+  protecting* / *Needs more room*), then says what it means: *"This plan can
+  absorb about two 20-minute delays"*, *"You have 42 min of buffer"*, *"Thu
+  Oct 9 is fragile — only 8 min of spare capacity left."* The arithmetic
+  (demand, capacity, and the five drivers behind the score) sits behind a
+  disclosure. Every figure is read from the model that produced the score —
+  the buffer **is** `capacity − need`, never a number invented for display —
+  and where the model cannot support a claim the UI stays silent rather than
+  inventing reassurance. The calibrated *"not a probability yet"* framing is
+  unchanged: a bare index is never dressed up as a likelihood.
+- **Every placement can explain itself** — the Scheduler already records *why*
+  it chose each slot (deadline pressure, a learned duration it expects you to
+  overrun by, a window preference, an early finish that leaves slack). That
+  reason is surfaced on the focus card under **"Why this time?"**, so the
+  engine's reasoning is one tap away instead of invisible.
 - **Today (your home screen)** — the default first-run view and the place work
   *happens*. Answers *"what should I do now?"*: current **schedule robustness**
   (0–100) with an honest historical-success estimate, the **current/next task**
   with a **Start · Pause · Resume · Finish** timer that measures *real* elapsed
   effort (persisted across reloads — never fabricated), a **Skip** with a
-  reason, **"Next after this"**, remaining-day timeline, **upcoming feasibility
+  reason, **"Next after this"**, the **realistic room left today** (read from
+  the shared day state — including when that room is fragmented into gaps too
+  short to place work into), remaining-day timeline, **upcoming feasibility
   risk** with a one-tap **repair**, and an **end-of-day review** (done vs
   logged actual, what's still owed). Press `T` or tap *Today*.
   **Missed work is the next action** — a block whose slot has started but is

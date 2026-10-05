@@ -924,6 +924,14 @@ kbd {
 .trk-row.danger > span:first-child { color: var(--danger); }
 .today-timeline { border: 1px solid var(--border-weak); border-radius: 14px; padding: 8px 6px; background: var(--surface); }
 .ttl-label { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--text-faint); padding: 4px 10px 6px; }
+
+/* §23 "realistic room left" — answers the question the timeline cannot:
+   how much usable time is actually still open today. Sits on the strip's own
+   header row rather than in a card of its own, so it informs the list below
+   instead of competing with it. */
+.ttl-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.ttl-head .ttl-label { padding-bottom: 0; }
+.ttl-room { font-size: 12px; color: var(--text-dim); padding: 4px 10px 6px; text-align: right; flex: 1 1 auto; }
 .ttl-empty { padding: 10px; font-size: 13px; color: var(--text-faint); }
 .ttl-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; cursor: pointer; font-size: 13px; }
 .ttl-item:hover { background: var(--surface-2); }
