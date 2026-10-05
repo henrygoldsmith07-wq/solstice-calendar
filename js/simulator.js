@@ -204,21 +204,61 @@ const SimUI = (() => {
     const dailyCap = +settings.dailyCapMinutes > 0 ? +settings.dailyCapMinutes : 240;
     const fixed = fixedByDate(today, deadline);
     let capacity = 0;
-    for (const day of days) {
-      let open = Math.min(dailyCap, Math.max(0, end - start));
-      for (const seg of fixed.get(day) || []) {
-        const overlap = Math.max(0, Math.min(end, seg.end) - Math.max(start, seg.start));
-        open = Math.max(0, open - overlap);
+    /* §26 ONE CAPACITY, NOT TWO.
+
+       The simulator used to re-derive capacity here by walking the task
+       window and subtracting each event's overlap. That is a SECOND
+       implementation of what Planning.dayCapacity already does
+       authoritatively — and it disagreed with the scheduler in four ways
+       that all matter to a what-if tool:
+
+         • it ignored learned per-day reliability, so it over-stated the room
+           on days the user historically cannot work;
+         • it ignored the now floor, counting time on today that has already
+           passed;
+         • it ignored the task budget already consumed by placed blocks;
+         • it ignored fragmentation, so a day that is technically free but
+           broken into unusable scraps still counted as full capacity.
+
+       A simulator that disagrees with the plan it is simulating is worse than
+       no simulator. Capacity now comes from the SAME shared day states the
+       scheduler, monitor and robustness use, so "what if I lose tomorrow
+       morning?" is answered about the same week that is actually scheduled.
+       The local arithmetic remains only as a fallback when the shared model
+       is unavailable (e.g. the demo workload, which has no real blocks). */
+    let authoritative = null;
+    try {
+      if (globalThis.Store && Store.planRobustness) {
+        const rb = Store.planRobustness(days);
+        const ds = rb && rb.model && rb.model.dayState;
+        if (ds && days.every(d => ds[d])) {
+          authoritative = { total: days.reduce((n, d) => n + Math.max(0, ds[d].usable || 0), 0), perDay: ds };
+        }
       }
-      capacity += open;
+    } catch (_) { authoritative = null; }
+    if (authoritative) {
+      capacity = authoritative.total;
+    } else {
+      for (const day of days) {
+        let open = Math.min(dailyCap, Math.max(0, end - start));
+        for (const seg of fixed.get(day) || []) {
+          const overlap = Math.max(0, Math.min(end, seg.end) - Math.max(start, seg.start));
+          open = Math.max(0, open - overlap);
+        }
+        capacity += open;
+      }
     }
     const total = tasks.reduce((sum, t) => sum + t.estimate, 0);
     const scheduled = tasks.reduce((sum, t) => sum + (+(/** @type {any} */ (t).planned) || 0), 0);
     /* A demo workload should feel like a real planning decision on first run.
-       Real workloads keep their actual open capacity, with a modest floor so
-       an unscheduled task list still produces a useful comparison. */
+       Real workloads keep their ACTUAL open capacity. The old code floored it
+       at `total + 30` so an unscheduled list still produced a comparison —
+       but that floor is exactly the optimism §26 removes: when placed work
+       already exceeds the real room, padding capacity hides an over-committed
+       plan behind a healthy-looking score. So the floor is confined to the
+       fallback and the demo workload, and never applied to real capacity. */
     if (demo) capacity = Math.max(total * 1.18, Math.min(capacity || total * 1.18, total * 1.32));
-    else capacity = Math.max(total + 30, capacity, scheduled);
+    else if (!authoritative) capacity = Math.max(total + 30, capacity, scheduled);
     const freeSlack = Math.max(0, capacity - total);
     let latest = null;
     for (const task of tasks) {
@@ -232,7 +272,11 @@ const SimUI = (() => {
     const history = historySummary();
     return {
       today, deadline, horizon, days, tasks, total, scheduled, capacity, freeSlack,
-      fixed, history, demo, latest, dailyCap, window: { start, end }
+      fixed, history, demo, latest, dailyCap, window: { start, end },
+      /* §26 exposed so callers (and tests) can tell which capacity they are
+         looking at: the authoritative day states, or the fallback arithmetic. */
+      capacitySource: authoritative ? 'planning' : 'fallback',
+      dayCapacity: authoritative ? authoritative.perDay : null
     };
   }
 
