@@ -250,6 +250,45 @@ const Advisor = (() => {
     };
   }
 
+  /* "Will I finish this project on time?" ----------------------------------
+     Delegates to Projects.summary, which already reads the shared model's
+     predicted completion instants. Advisor does not re-derive feasibility —
+     one engine, one answer. */
+  function projectOnTime(name) {
+    if (!globalThis.Projects || !name) return null;
+    const s = Projects.summary(name);
+    if (!s) return null;
+    const facts = [];
+    const open = s.tasks.filter(t => !t.completed).length;
+    if (s.remainingMin) facts.push(`${U.fmtDur(s.remainingMin)} of work still left across ${open} open task${open === 1 ? '' : 's'}.`);
+    if (s.projection && s.projection.finish) {
+      facts.push(s.projection.due
+        ? `The current plan finishes this around ${U.fmtDayLong(s.projection.finish)}, against ${U.fmtDayShort(s.projection.due)}.`
+        : `The current plan finishes this around ${U.fmtDayLong(s.projection.finish)}.`);
+    }
+    if (s.scheduledMin) facts.push(`${U.fmtDur(s.scheduledMin)} is scheduled this week.`);
+    return {
+      kind: 'project',
+      answer: s.verdict.text,
+      facts,
+      evidence: 'Predicted from the same scheduling model that places the blocks, so it cannot disagree with the plan.',
+      suggestions: [],
+      changes: []
+    };
+  }
+
+  /* Match a project name mentioned in free text against real projects. */
+  function matchProject(text) {
+    const q = String(text || '').toLowerCase();
+    if (!globalThis.Projects) return null;
+    let best = null;
+    for (const n of Projects.names()) {
+      const ln = n.toLowerCase();
+      if (q.includes(ln) && (!best || ln.length > best[1].length)) best = [n, ln];
+    }
+    return best ? best[0] : null;
+  }
+
   /* ---------------- router ---------------- */
 
   /* Match a question to a handler. Deliberately literal: this is a fallback
@@ -259,6 +298,8 @@ const Advisor = (() => {
   function classify(text) {
     const q = String(text || '').toLowerCase();
     const has = (...ws) => ws.some(w => q.includes(w));
+    /* a named project + a completion question routes to the projection */
+    if (has('finish', 'on time', 'complete by', 'completed by', 'deliver') && matchProject(text)) return 'project';
     if (has('realistic', 'realistic?', 'is my week', 'is my plan')) return 'realism';
     if (has('underestimate', 'always takes longer', 'which task')) return 'underestimation';
     if (has('derail', 'go wrong', 'most likely', 'at risk')) return 'derail';
@@ -314,6 +355,7 @@ const Advisor = (() => {
     if (!kind) return null;
     const v = view();
     switch (kind) {
+      case 'project': return projectOnTime(matchProject(text)) || realism(v);
       case 'realism': return realism(v);
       case 'derail': return derail(v);
       case 'underestimation': return underestimation();
@@ -328,6 +370,7 @@ const Advisor = (() => {
   }
 
   return { answer, classify, view, realism, derail, fragileDay, capacity, underestimation, safer,
+    projectOnTime, matchProject,
     _weekdayIn: weekdayIn, _durationIn: durationIn, _byDateIn: byDateIn };
 })();
 

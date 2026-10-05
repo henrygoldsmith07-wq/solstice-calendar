@@ -132,6 +132,28 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   overrun by, a window preference, an early finish that leaves slack). That
   reason is surfaced on the focus card under **"Why this time?"**, so the
   engine's reasoning is one tap away instead of invisible.
+- **A planning copilot that reasons over the engine, offline** — the assistant
+  could always *change* your calendar; it could not *answer questions* about
+  one. *"Is my week realistic?"*, *"What is most likely to derail this week?"*,
+  *"Can I fit 5 hours before Friday?"*, *"Why is Thursday fragile?"*, *"Which
+  task will I underestimate?"*, *"Give me three ways to make this week safer"*
+  and *"Will I finish <project> on time?"* are answered by a **deterministic
+  layer over the authoritative model** — and therefore **need no language model
+  at all**. A question about your plan never leaves the device, which is a
+  strictly better privacy posture than routing it to a cloud model, and the
+  answers are deterministic enough to assert in tests. The model still never
+  touches storage: it only *routes*, and anything actionable comes from
+  Recovery — the only module permitted to emit change records — through the
+  ordinary review → apply path. Observed facts and recommendations stay
+  visibly separate.
+- **Projects know when they will finish** — the shared model already predicts a
+  completion *instant* per task (dependency chains resolved, so work spanning
+  Wednesday and Thursday finishes Thursday). Projects now surfaces it:
+  *"Likely finish: Thu 12 Mar · 2 days to spare"*, beside the date it has to
+  beat. The verdict distinguishes **off-track** (cannot finish), **narrowly
+  late** (the plan completes after the deadline even though no single task is
+  flagged unsafe) and **tight** — so *"how close is this?"* is answerable
+  without reading the schedule.
 - **Today (your home screen)** — the default first-run view and the place work
   *happens*. Answers *"what should I do now?"*: current **schedule robustness**
   (0–100) with an honest historical-success estimate, the **current/next task**

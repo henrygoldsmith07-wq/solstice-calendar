@@ -52,6 +52,7 @@ const Projects = (() => {
     let verdict = { state: 'no-deadline', text: 'No upcoming deadlines — nothing can be missed.' };
     const rb = Store.planRobustness();
     const model = rb && rb.model;
+    const proj = projection(tasks, model);
     const openWithDeadline = tasks.filter(t => !t.completed && t.deadline);
     if (openWithDeadline.length) {
       const unsafe = openWithDeadline.filter(t => {
@@ -65,23 +66,71 @@ const Projects = (() => {
           text: `The current plan cannot realistically finish “${worst.title}” by ${U.fmtDayShort(worst.deadline)} — it needs either more time or a smaller scope.`,
           taskId: worst.id
         };
+      } else if (proj && proj.marginDays != null && proj.marginDays < 0) {
+        /* predicted to finish AFTER the deadline, even though no single task is
+           flagged unsafe — the honest "narrowly late" middle case. */
+        verdict = {
+          state: 'off-track',
+          text: `On the current plan this finishes around ${U.fmtDayLong(proj.finish)}, about ${Math.abs(proj.marginDays)} day${Math.abs(proj.marginDays) === 1 ? '' : 's'} after ${U.fmtDayShort(proj.due)}.`
+        };
       } else if (rb && rb.score != null && rb.score < 76) {
         verdict = {
           state: 'at-risk',
-          text: `Deadlines look achievable, but the plan is tight — one bad day could push “${openWithDeadline[0].title}” back.`
+          text: proj && proj.finish
+            ? `Deadlines look achievable — the plan finishes this around ${U.fmtDayLong(proj.finish)} — but the week is tight, and one bad day could push it back.`
+            : `Deadlines look achievable, but the plan is tight — one bad day could push “${openWithDeadline[0].title}” back.`
         };
       } else {
         verdict = {
           state: 'on-track',
-          text: 'Your current plan can realistically meet this project’s deadlines.'
+          text: proj && proj.finish
+            ? `Your current plan can realistically meet this project’s deadlines — the work lands around ${U.fmtDayLong(proj.finish)}.`
+            : 'Your current plan can realistically meet this project’s deadlines.'
         };
       }
     }
 
     return {
       name, tasks, remainingMin, completedCount, loggedEffortMin,
-      scheduledCount, scheduledMin, upcoming, verdict
+      scheduledCount, scheduledMin, upcoming, verdict, projection: proj
     };
+  }
+
+  /* §25 WHEN WILL THIS ACTUALLY FINISH?
+
+     The shared model already predicts a completion INSTANT for every task —
+     Planning.build resolves dependency chains and returns the
+     chronologically-latest minute the work is really consumed, so work
+     spanning Wednesday + Thursday finishes Thursday. That prediction existed
+     and Projects threw it away, leaving the project view able to say "off
+     track" but never "this lands on the 12th".
+
+     Surfacing it closes the loop the brief asks for: the answer to "will I
+     finish on time?" becomes a DATE you can compare against the deadline,
+     computed by the same engine that schedules, monitors and repairs — never
+     from local arithmetic that could disagree with the plan.
+
+     Honest about its limits: this is what the CURRENT plan predicts. It does
+     not include work that has not been added yet, and it inherits the
+     learned-duration model, so it moves as the user learns. */
+  function projection(tasks, model) {
+    if (!model || !Array.isArray(model.tasks)) return null;
+    const rows = model.tasks.filter(m => m.id);
+    if (!rows.length) return null;
+    const mine = rows.filter(m => tasks.some(t => t.id === m.id));
+    if (!mine.length) return null;
+    /* the project finishes when its LAST open task finishes */
+    let finish = null;
+    for (const m of mine) {
+      const d = m.lastDate;
+      if (!d) continue;
+      if (!finish || d > finish) finish = d;
+    }
+    if (!finish) return null;
+    /* the deadline the project actually has to beat */
+    const deadlines = tasks.filter(t => !t.completed && t.deadline).map(t => t.deadline).sort();
+    const due = deadlines[0] || null;
+    return { finish, due, marginDays: due ? U.diffDays(finish, due) : null };
   }
 
   function rename(from, to) {
