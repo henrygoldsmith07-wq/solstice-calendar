@@ -49,7 +49,14 @@ const Store = (() => {
     displayTz: '', secondaryTz: '',
     holidayLocales: ['us'],
     onboardingDone: false,
-    firstRunDone: false
+    firstRunDone: false,
+    /* §29 How Solstice repairs your plan.
+     *  manual     — recommend only; the user reviews and chooses
+     *  assisted   — propose a repair and ask for approval (the safe default)
+     *  automatic  — apply the smallest safe repair itself, undoable
+     * Recovery never mutates on its own regardless; this only gates whether a
+     * proposed change is handed back or applied automatically. */
+    repairAutonomy: 'assisted'
   };
 
   /** @type {any} */

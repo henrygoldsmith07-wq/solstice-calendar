@@ -242,8 +242,24 @@ const Today = (() => {
       ? proactive : (repair && repair.changes && repair.changes.length) ? repair : null;
     const ignored = Store.getSyncRow('today:ignored:' + day) || null;
     const showIntervention = intervention && (!ignored || ignored !== interventionKey(intervention));
+    /* §29 autonomy = automatic. Recovery still only ever produces the smallest
+       safe, validated move — applying it automatically is a convenience, not a
+       change to the engine that decides what is safe. The apply is one undoable
+       transaction, surfaced as an undoable toast in place of the card.
+
+       A per-day marker prevents the same repair re-applying on every render
+       (Views.render() runs often). 'Ignore' still wins: if the user dismissed
+       the card that same intervention is never auto-applied. */
     if (showIntervention) {
-      wrap.append(interventionCard(intervention, proactive ? 'proactive' : 'repair', day));
+      const auto = Store.settings().repairAutonomy === 'automatic';
+      const appliedKey = 'today:auto-applied:' + day + ':' + interventionKey(intervention);
+      const alreadyApplied = Store.getSyncRow(appliedKey);
+      if (auto && !(ignored === interventionKey(intervention)) && !alreadyApplied) {
+        applyRepair(intervention.changes);
+        Store.setSyncRow(appliedKey, '1');
+      } else if (!alreadyApplied) {
+        wrap.append(interventionCard(intervention, proactive ? 'proactive' : 'repair', day));
+      }
     }
     if (rsks.length) {
       wrap.append(riskList(rsks));
@@ -487,27 +503,40 @@ const Today = (() => {
       `${c.kind}:${c.taskId || ''}:${c.idx != null ? c.idx : ''}:${c.date || ''}`).join('|');
   }
 
-  function interventionCard(repair, kind, day) {
-    const card = U.el('div', { class: 'today-intervention' + (kind === 'proactive' ? ' warn' : '') });
-    card.append(U.el('div', { class: 'ti-label' },
-      kind === 'proactive' ? 'This needs your attention' : 'Suggested repair'));
-    card.append(U.el('p', { class: 'ti-text' }, interventionSentence(repair)));
+  /* intervention card -------------------------------------------------- *
+     * Autonomy (§29): manual mode hides the destructive 'Apply repair' button so
+     * reviewing is the only path that mutates the plan. 'assisted' (the safe
+     * default) keeps it. 'automatic' never renders this card at all — those
+     * repairs are applied silently with an undoable toast in render() above, so
+     * reaching here always implies the user wants a say.
+     */
+    function interventionCard(repair, kind, day) {
+      const autonomy = Store.settings().repairAutonomy;
+      const card = U.el('div', { class: 'today-intervention' + (kind === 'proactive' ? ' warn' : '') });
+      card.append(U.el('div', { class: 'ti-label' },
+        kind === 'proactive' ? 'This needs your attention' : 'Suggested repair'));
+      card.append(U.el('p', { class: 'ti-text' }, interventionSentence(repair)));
 
-    const btns = U.el('div', { class: 'ti-actions' });
-    const apply = U.el('button', { class: 'btn primary' }, 'Apply repair');
-    apply.addEventListener('click', () => { applyRepair(repair.changes); });
-    const review = U.el('button', { class: 'btn' }, 'Review changes');
-    review.addEventListener('click', () => openRepairReview(repair));
-    const ignore = U.el('button', { class: 'btn ghost' }, 'Ignore');
-    ignore.addEventListener('click', () => {
-      Store.setSyncRow('today:ignored:' + day, interventionKey(repair));
-      UI.toast('Hidden — it will reappear if things change');
-      Views.render();
-    });
-    btns.append(apply, review, ignore);
-    card.append(btns);
-    return card;
-  }
+      const btns = U.el('div', { class: 'ti-actions' });
+      const apply = U.el('button', { class: 'btn primary' }, 'Apply repair');
+      apply.addEventListener('click', () => { applyRepair(repair.changes); });
+      const review = U.el('button', { class: 'btn' }, 'Review changes');
+      review.addEventListener('click', () => openRepairReview(repair));
+      const ignore = U.el('button', { class: 'btn ghost' }, 'Ignore');
+      ignore.addEventListener('click', () => {
+        Store.setSyncRow('today:ignored:' + day, interventionKey(repair));
+        UI.toast('Hidden — it will reappear if things change');
+        Views.render();
+      });
+      /* manual mode: recommend only. The proposal is still visible and still
+         reviewable (a recommendation is not "a button that does nothing" — the
+         Review path mutates nothing yet either, so the only change in scope is
+         removing the one action that would.) */
+      if (autonomy === 'manual') btns.append(review, ignore);
+      else btns.append(apply, review, ignore);
+      card.append(btns);
+      return card;
+    }
 
   /* The human sentence the product leads with, e.g.
      "Physics is running 25 min late. I can move Chemistry from 17:30 to
