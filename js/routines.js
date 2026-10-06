@@ -22,6 +22,20 @@ const Routines = (() => {
   const S = () => globalThis.Store;
   const U = () => globalThis.U;
 
+  /* Coerce a value into a day-minute in [0,1439], or null if absent/invalid.
+     Accepts "07:30", 450, etc. (hour:minute strings only — keep it simple). */
+  function minute(v) {
+    if (v == null) return null;
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      const m = Math.round(v);
+      return m >= 0 && m < 1440 ? m : null;
+    }
+    const s = String(v).trim();
+    const dm = /^(\d{1,2}):(\d{2})$/.exec(s);
+    if (dm) { const mm = (+dm[1]) * 60 + (+dm[2]); return mm >= 0 && mm < 1440 ? mm : null; }
+    return null;
+  }
+
   const rowKey = id => 'routine:' + id;
 
   /* ---------- model ---------- */
@@ -39,6 +53,16 @@ const Routines = (() => {
       priority: r.priority || 'normal',                           // 'low' | 'normal' | 'high'
       recovery: r.recovery === 'none' ? 'none' : 'extend',        // extend = catch-ups allowed
       skipAllowed: r.skipAllowed !== false,                       // user may skip without penalty
+      /* §29 preferred time-of-day window. Passed to each materialised task as
+         preferredTimes, which the scheduler already honours: it tries to land
+         the session inside [preferredStart, preferredEnd), and only falls back
+         to the rest of the day / later days when that window is unavailable.
+         That is the "move to 17:00 when morning is gone" rule the brief's
+         headline example relies on — without it a routine has no time choice
+         at all, so "morning revision" is just "anytime revision".
+         null = no preference (previous behaviour). */
+      preferredStart: minute(r.preferredStart),
+      preferredEnd: minute(r.preferredEnd),
       notes: r.notes || '',
       createdAt: r.createdAt || Date.now(),
       version: bumpVersion
@@ -228,6 +252,13 @@ const Routines = (() => {
 
     S().setSyncRow(matKey, { at: Date.now(), version: routine.version });
     const newIds = [];
+    /* §29 pass the routine's preferred time-of-day window through to the task.
+       The scheduler already honours preferredTimes — it lands the session in the
+       window when free, only falling back to the rest of the day / later days
+       when the window is taken. That is the "move to 17:00 when morning is gone"
+       behaviour the brief expects from a routine. */
+    const pref = routine.preferredStart != null && routine.preferredEnd != null && routine.preferredEnd > routine.preferredStart
+      ? [{ f: routine.preferredStart, t: routine.preferredEnd }] : undefined;
     for (const date of dates.slice(0, need)) {
       const t = S().addTask({
         title: routine.title,
@@ -236,6 +267,7 @@ const Routines = (() => {
         maximumBlock: routine.durationMin,
         deadline: periodEndOf(todayYmd, routine),
         earliestStart: date,
+        preferredTimes: pref,
         routineId: routine.id,
         routineKey: key,
         routineVersion: routine.version,

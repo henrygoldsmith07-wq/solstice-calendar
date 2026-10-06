@@ -251,6 +251,36 @@ const reset = () => Store.tx('reset', () => {
       'explicit restore undo preserves previous routine version');
   }
 
+  /* ---------- 10. §29 preferred time-of-day window flows to the task ---------- */
+  {
+    reset();
+    const r = Routines.setRoutine({
+      title: 'Morning revision', frequency: 3, durationMin: 60,
+      preferredStart: '07:30', preferredEnd: '09:00'
+    });
+    const g = Routines.getRoutine(r.id);
+    eq(g.preferredStart, 7 * 60 + 30, 'string "07:30" normalises to minutes');
+    eq(g.preferredEnd, 9 * 60, '"09:00" normalises to minutes');
+    /* minute values pass through too */
+    const r2 = Routines.setRoutine({ title: 'Evening', frequency: 2, durationMin: 30, preferredStart: 17 * 60, preferredEnd: 18 * 60 });
+    eq(Routines.getRoutine(r2.id).preferredStart, 17 * 60, 'numeric minutes pass through');
+
+    const rep = Routines.materialize(r, today);
+    ok(rep.created > 0, 'routine with a preferred window still materialises');
+    const occ = Store.tasks().filter(t => t.routineId === r.id);
+    ok(occ.length && occ.every(t => Array.isArray(t.preferredTimes) && t.preferredTimes.length
+      && t.preferredTimes[0].f === 450 && t.preferredTimes[0].t === 540),
+      'each materialised task carries preferredTimes the scheduler already honours');
+
+    /* a routine with no preference must NOT invent one — backward compatible */
+    const r3 = Routines.setRoutine({ title: 'Anytime', frequency: 1, durationMin: 30 });
+    const g3 = Routines.getRoutine(r3.id);
+    ok(g3.preferredStart == null && g3.preferredEnd == null, 'no preference stays null');
+    Routines.materialize(r3, today);
+    ok(Store.tasks().filter(t => t.routineId === r3.id).every(t => t.preferredTimes == null),
+      'no preferredTimes attached when none was set');
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
