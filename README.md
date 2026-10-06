@@ -250,6 +250,17 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   changed"*. The extension is now capped at the window end, and anything that
   no longer fits today is moved to the earliest later day that does,
   respecting its deadline (`tests/repair-window.js`).
+- **A deterministic, clock-pinned suite** — the browser suite no longer fails on
+  the hour it happens to run. Planning time is pinned to 09:30 in tests (the
+  pin survives reloads, and real timers still elapse, so the running task timer
+  is unaffected), and the harness timeout now covers loaded CI runners.
+  `e2e/clock.spec.js` asserts the pin sticks.
+- **Configurable planning autonomy** — `How Solstice repairs your plan` in
+  Settings toggles **Manual** (recommend only — you review before any change),
+  **Assisted** (propose and ask — the safe default), or **Automatic** (apply the
+  smallest safe repair itself, surfaced as an undoable toast). Recovery never
+  mutates on its own in any mode — autonomy only gates whether a change that
+  already cleared the authoritative validator is applied or handed back.
 - **Honest numbers** — the old "survival probability" is now a 0–100
   **Schedule robustness** index. A calibrated figure is a **Historical success
   estimate** (with a WIDE range, tagged *· limited evidence* when local data is

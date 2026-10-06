@@ -4,6 +4,7 @@
    Budgets are deliberately loose — they catch regressions (10x blowups,
    hung boot), not machine noise. */
 const { test, expect } = require('@playwright/test');
+const { pinClock } = require('./clock');
 
 async function seedWorkload(page, n = 20) {
   await page.evaluate(count => {
@@ -36,8 +37,9 @@ test.describe('performance @perf', () => {
   });
 
   test('week plan computes within budget @perf', async ({ page }) => {
-    await page.goto('/');
-    await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+    /* §27 pin planning time. The boot-budget test above is deliberately left
+       alone — an init script would pollute what it measures. */
+    await pinClock(page);
     await seedWorkload(page);
     const ms = await page.evaluate(() => {
       const t0 = performance.now();
@@ -49,8 +51,7 @@ test.describe('performance @perf', () => {
   });
 
   test('Today renders within budget @perf', async ({ page }) => {
-    await page.goto('/');
-    await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+    await pinClock(page);
     await seedWorkload(page);
     const t0 = Date.now();
     await page.keyboard.press('t');

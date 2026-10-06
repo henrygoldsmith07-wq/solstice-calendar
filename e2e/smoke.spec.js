@@ -3,14 +3,18 @@
    host does and checks the offline core comes up cleanly — shell, IndexedDB,
    Today render, task creation, planning, and zero fatal console errors. */
 const { test, expect } = require('@playwright/test');
+const { pinClock } = require('./clock');
 
 test('post-deploy smoke: app shell, storage, Today, create, plan, no fatal errors', async ({ page }) => {
   const errors = [];
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', e => errors.push(String(e && e.message || e)));
 
+  /* §27 pin planning time before boot so today's work always lands today,
+     whatever hour the suite starts. Survives the reloads below. */
+  await pinClock(page);
+
   // 1. app shell loads
-  await page.goto('/');
   await expect(page.locator('#app')).toBeVisible();
 
   // 2. boot completes (html[data-app-ready]) with no uncaught errors

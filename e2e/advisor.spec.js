@@ -3,12 +3,13 @@
  * provider configured. If this ever needs a network call, the privacy posture
  * of the product has been broken. */
 const { test, expect } = require('@playwright/test');
+const { pinClock } = require('./clock');
 
 test('advisor answers planning questions offline', async ({ page }) => {
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
-  await page.goto('/');
-  await page.waitForFunction(() => window.Store && window.U, null, { timeout: 15000 });
+  /* §27 pinned so room-left-today does not depend on the hour CI runs at */
+  await pinClock(page);
 
   await page.evaluate(() => {
     const S = window.Store, U = window.U;
