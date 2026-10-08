@@ -960,6 +960,14 @@ const UI = (() => {
           'On-device stats only — never leaves this browser');
       })());
 
+/* §29 automatic repair autonomy selector */
+    const autonomySel = mkSel(
+      [['manual', 'Recommend only — I review first'],
+        ['assisted', 'Propose and ask me (default)'],
+        ['automatic', 'Fix automatically, I can undo']],
+      s.repairAutonomy,
+      v => { Store.setSetting('repairAutonomy', v); UI.toast('Plan-repair behaviour saved'); });
+
     const body = U.el('div', { class: 'modal-body' },
       row('Theme', themeSel),
       row('Week starts on', weekSel),
@@ -969,6 +977,8 @@ const UI = (() => {
       row('Reminders', U.el('div', { class: 'set-row-rem' }, notifBtn, remInfo),
         'Fire while Solstice is open (missed ones surface on return) · desktop notification'),
        row('AI quick-add', aiWrap, discEl),
+      row('How Solstice repairs your plan', autonomySel,
+        'When a repair is possible: recommend only, propose and ask, or apply the smallest safe fix (always undoable)'),
 
       row('Display timezone', tzDisplaySel, 'Travel mode: show events in this zone'),
       row('Calendar sync', U.el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end' }, syncBtn, syncSel),
@@ -1701,18 +1711,35 @@ const UI = (() => {
       const recovery = U.el('select');
       [['extend', 'Catch up missed sessions'], ['none', "Don't chase misses"]].forEach(([v, l]) => recovery.append(U.el('option', { value: v }, l)));
       recovery.value = r.recovery;
+      /* §29 preferred time-of-day. Optional soft window: when free, the scheduler
+         lands the session here; when taken, it falls back to the rest of the day.
+         This is what makes "morning revision → move to 17:00 if late" possible.
+         No choice = no preference (current behaviour). */
+      const prefLabel = U.el('label', { style: 'display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text-dim)' },
+        U.el('input', { type: 'checkbox', id: 'rt-usePref' }), 'Prefer a time of day');
+      const prefFrom = tsel(r.preferredStart ?? null);
+      const prefTo = tsel(r.preferredEnd ? r.preferredEnd - 60 : null);
+      prefFrom.disabled = prefTo.disabled = !!(!r.preferredStart || !r.preferredEnd);
+      prefLabel.querySelector('input').addEventListener('change', () => {
+        prefFrom.disabled = prefTo.disabled = !prefLabel.querySelector('input').checked;
+      });
       const save = U.el('button', { class: 'btn primary' }, existing ? 'Save changes' : 'Add routine');
       const cancel = U.el('button', { class: 'btn' }, 'Cancel');
       const form = U.el('div', { style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap' },
         freq, period, U.el('span', { class: 'set-sub' }, '·'), dur, U.el('span', { class: 'set-sub' }, 'min · spacing'), spacing, U.el('span', { class: 'set-sub' }, 'd · window'), wStart, wEnd, recovery);
-      wrap.append(title, form, U.el('div', { style: 'display:flex;gap:8px' }, save, cancel));
+      const prefRow = U.el('div', { style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px' },
+        prefLabel, prefFrom, U.el('span', { class: 'set-sub' }, '–'), prefTo);
+       wrap.append(title, form, prefRow, U.el('div', { style: 'display:flex;gap:8px' }, save, cancel));
       cancel.addEventListener('click', () => render());
       save.addEventListener('click', () => {
         if (!title.value.trim()) { toast('Give the routine a name'); return; }
+        const usePref = prefLabel.querySelector('input').checked && !prefFrom.disabled;
         const saved = Routines.setRoutine(Object.assign({}, existing || {}, {
           title: title.value.trim(), frequency: +freq.value, period: period.value,
           durationMin: +dur.value, minSpacingDays: +spacing.value,
-          windowStart: +wStart.value, windowEnd: +wEnd.value + 60, recovery: recovery.value
+          windowStart: +wStart.value, windowEnd: +wEnd.value + 60, recovery: recovery.value,
+          preferredStart: usePref ? +prefFrom.value : null,
+          preferredEnd: usePref ? +prefTo.value + 60 : null
         }));
         const rep = Routines.materialize(saved, today);
         toast(rep.created ? `${rep.created} session(s) scheduled` : 'Routine saved');
@@ -1734,7 +1761,10 @@ const UI = (() => {
         rowEl.append(U.el('div', null,
           U.el('div', { class: 'set-label' }, r.title),
           U.el('div', { class: 'set-sub' },
-            `${r.frequency}× ${r.period === 'week' ? 'per week' : 'per month'} · ${r.durationMin} min · this period: ${s.done} done, ${s.pending} planned`)));
+            `${r.frequency}× ${r.period === 'week' ? 'per week' : 'per month'} · ${r.durationMin} min · this period: ${s.done} done, ${s.pending} planned` +
+            (r.preferredStart != null && r.preferredEnd != null
+              ? ` · prefers ${U.fmtTimeShort(r.preferredStart)}–${U.fmtTimeShort(r.preferredEnd)}`
+              : ' '))));
         const btns = U.el('div', { style: 'display:flex;gap:6px' });
         const edit = U.el('button', { class: 'btn' }, 'Edit');
         edit.addEventListener('click', () => { listEl.replaceChildren(routineForm(r)); });

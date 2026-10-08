@@ -2,10 +2,12 @@
 /* §14 Today execution coverage: Start/Pause/Resume/Finish/Skip through the
    actual UI, reload persistence, completing early, and the EOD review. */
 const { test, expect } = require('@playwright/test');
+const { pinClock } = require('./clock');
 
 async function ready(page) {
-  await page.goto('/');
-  await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  /* §27 pin the planning clock so today's block always lands today, whatever
+     hour the suite happens to start. The task timer still runs on real time. */
+  await pinClock(page);
 }
 async function openToday(page) {
   await page.evaluate(() => { const a = document.activeElement; if (a && a.blur) a.blur(); });
