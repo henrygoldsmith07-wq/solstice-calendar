@@ -122,7 +122,10 @@ const Recovery = (() => {
           .map(m => ({ s: m.start, e: m.end })));
       const fit = earliestFit(ctx, d, dur, d === startDay ? fromMin : win.start, blockers);
       if (fit) {
-        return { kind: 'move', taskId: blk.taskId, idx: blk.idx, _title: blk.title,
+        /* §30 callers pass `_title` (from the detected problem), not `title`,
+           so reading blk.title alone emitted moves whose label was undefined —
+           which rendered as "undefined 5:10pm → 5:30pm" in the repair review. */
+        return { kind: 'move', taskId: blk.taskId, idx: blk.idx, _title: blk.title || blk._title,
           from: { date: blk.date, start: blk.start, end: blk.end },
           to: { date: d, start: fit.start, end: fit.end } };
       }
@@ -317,7 +320,7 @@ const Recovery = (() => {
         .concat(movableOn(ctx, d).filter(m => !(m.taskId === blk.taskId && m.idx === blk.idx))
           .map(m => ({ s: m.start, e: m.end })));
       const fit = earliestFit(ctx, d, dur, win.start, blockers);
-      if (fit) return { kind: 'move', taskId: blk.taskId, idx: blk.idx, _title: blk.title,
+      if (fit) return { kind: 'move', taskId: blk.taskId, idx: blk.idx, _title: blk.title || blk._title,
         deadline: blk.deadline, from: { date: blk.date, start: blk.start, end: blk.end },
         to: { date: d, start: fit.start, end: fit.end } };
     }
@@ -565,7 +568,8 @@ const Recovery = (() => {
         fit = earliestFit(ctx, d, dur, earliest, blockersFromLayout(layout, ctx, d, blk));
       }
       if (!fit) continue;
-      return { kind: 'move', taskId: blk.taskId, idx: blk.idx, _title: blk.title,
+      /* §30 same _title fallback as relocateAlone — see the note there. */
+      return { kind: 'move', taskId: blk.taskId, idx: blk.idx, _title: blk.title || blk._title,
         deadline: blk.deadline, flexibility: blk.flexibility || 'movable',
         from: { date: blk.date, start: blk.start, end: blk.end },
         to: { date: d, start: fit.start, end: fit.end } };

@@ -3002,9 +3002,20 @@ const Store = (() => {
         globalThis.Learning ? Learning.reliabilityContext(d, baseTasks, window, prof) : null);
     }
 
+    /* §30 holiday agreement. validateSchedule REJECTS a block placed on a
+       holiday (when the holidays setting is on), but this context used to tell
+       Recovery `holidays: null` — so Recovery happily proposed a move onto a
+       holiday and the user's Apply came back "Repair failed validation —
+       nothing changed". The engine that proposes must see the same constraints
+       as the validator that gates it, so the horizon's holidays are supplied
+       here exactly as validation computes them. */
+    const holidaySet = s.holidays
+      ? new Set(holidaysRange(today, maxDl))
+      : null;
+
     return {
       today, now, nowMin: now.minute, days: daysList, tasks: baseTasks, fixedByDate,
-      dayWindow: window, holidays: null, profile: prof, taskGates, reliabilityByDay,
+      dayWindow: window, holidays: holidaySet, profile: prof, taskGates, reliabilityByDay,
       caps: { dailyCap: s.dailyCapMinutes > 0 ? s.dailyCapMinutes : Infinity },
       // authoritative hooks:
       validate(moves) {

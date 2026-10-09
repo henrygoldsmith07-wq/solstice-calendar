@@ -807,8 +807,49 @@ const Today = (() => {
     Views.render();
   }
 
+  /* §30 Public handoff for read-only surfaces (the simulator's recovery card,
+     advisor answers): compute the REAL smallest safe repair and open the same
+     review modal the intervention card uses. This is never a second repair
+     engine and never a direct apply — the caller asked to REVIEW, so even in
+     'automatic' autonomy the review modal is what they get (autonomy gates
+     unsolicited prompts, not explicit user actions).
+     Returns a status so callers can respond honestly instead of guessing:
+       { opened: true, repair }    — the review modal is up
+       { opened: false, reason }  — 'nothing-to-repair' | 'no-safe-repair' |
+                                    'unavailable' | 'error' (with its own toast) */
+  function reviewRepair() {
+    if (!globalThis.Recovery || !globalThis.Store || !globalThis.U)
+      return { opened: false, reason: 'unavailable' };
+    try {
+      const day = U.today();
+      /* the same context Today renders its own intervention from — never a
+         parallel one that could disagree with the card */
+      const status = globalThis.Monitor ? Store.monitorStatus() : null;
+      const rctx = (globalThis.Planning && Store.repairContext)
+        ? Store.repairContext(status && status.daysList, status && status.profile) : null;
+      const ctx = rctx || recoveryCtx(day);
+      const repair = Recovery.smallestSafeRepair(ctx);
+      const actionable = !!(repair && repair.changes && repair.changes.some(c => c.kind !== 'note'));
+      if (!actionable) {
+        /* honest split: a plan with problems but no safe move is NOT "fine" */
+        const problems = Recovery.detect ? (Recovery.detect(ctx) || []) : [];
+        const hasProblems = problems.length > 0;
+        if (globalThis.UI && UI.toast)
+          UI.toast(hasProblems
+            ? 'No safe single repair exists — trim scope or extend a deadline'
+            : 'Nothing needs to move — the plan is already feasible');
+        return { opened: false, reason: hasProblems ? 'no-safe-repair' : 'nothing-to-repair' };
+      }
+      openRepairReview(repair);
+      return { opened: true, repair };
+    } catch (e) {
+      if (globalThis.UI && UI.toast) UI.toast('Could not compute a repair');
+      return { opened: false, reason: 'error' };
+    }
+  }
+
   return { render, recoveryCtx, nextUp, timeline, risks, fixedByDate, whyThis, interventionSentence,
-    roomLeftToday, safetyCard };
+    roomLeftToday, safetyCard, reviewRepair };
 })();
 
 if (typeof globalThis !== 'undefined') { const _g = /** @type {any} */ (globalThis); _g["Today"] = Today; }

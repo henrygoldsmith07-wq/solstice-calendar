@@ -261,6 +261,17 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   smallest safe repair itself, surfaced as an undoable toast). Recovery never
   mutates on its own in any mode — autonomy only gates whether a change that
   already cleared the authoritative validator is applied or handed back.
+- **The simulator hands off instead of guessing** — its recovery card answers
+  "what if today goes sideways?" from a Monte-Carlo lens, and then offers
+  **Review the real repair in Today**: the engine's actual smallest safe repair,
+  opened in the same before/after review the intervention card uses. The
+  simulator never computes a repair itself and never mutates the plan. Two
+  engine bugs this handoff exposed are fixed with it: repair moves could lose
+  their task label (rendering `undefined 5:10pm → 5:30pm`), and the repair
+  context told Recovery `holidays: null` while the validator rejected holiday
+  placements — so a proposed repair could fail on Apply with "Repair failed
+  validation — nothing changed". The engine that proposes now sees the same
+  constraints as the validator that gates it.
 - **Honest numbers** — the old "survival probability" is now a 0–100
   **Schedule robustness** index. A calibrated figure is a **Historical success
   estimate** (with a WIDE range, tagged *· limited evidence* when local data is

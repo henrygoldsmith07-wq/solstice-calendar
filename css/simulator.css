@@ -147,6 +147,10 @@
 .sim-recovery-actions > div > span { flex: none; width: 15px; color: var(--accent); font-size: 13px; line-height: 1.2; text-align: center; }
 .sim-recovery-output.absorbed .sim-recovery-actions > div > span { color: var(--ok); }
 .sim-recovery-actions p { color: var(--text-dim); font-size: 10.5px; line-height: 1.35; }
+/* §30 hand off to the engine's real repair — visually secondary to the lens
+   readout so the card never implies the sim itself proposes a change */
+.sim-review-repair { display: block; width: 100%; margin-top: 12px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border)); border-radius: 9px; color: var(--accent); background: transparent; font-size: 11px; font-weight: 700; transition: border-color .15s ease, background .15s ease; }
+.sim-review-repair:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 
 @media (max-width: 900px) {
   .sim-layout { grid-template-columns: 1fr; max-height: calc(100vh - 260px); }

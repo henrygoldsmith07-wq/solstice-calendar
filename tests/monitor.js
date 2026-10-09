@@ -165,21 +165,16 @@ Store.tx('sandbox', () => { Store.events().length = 0; Store.tasks().length = 0;
   const risk = st.analysis.top;
   ok(risk.deadline === D(2) && risk.deficitMin > 0, `binding Thursday with deficit ${risk.deficitMin}`);
 
-  // minimal, reviewable proactive repair that frees the pressured window
-  const ctx = {
-    today: TODAY, nowMin: 8 * 60, days: st.daysList,
-    dayWindow: { start: 480, end: 1260 },
-    fixedByDate: st.daysList.reduce((m, d) => {
-      const segs = Store.expand(d, d, { all: true }).filter(o => !o.isTask && !o.isHoliday && o.start != null)
-        .map(o => ({ s: o.start, e: o.end }));
-      return m.set(d, segs);
-    }, new Map()),
-    profile: st.profile,
-    tasks: Store.tasks().filter(t => !t.completed).map(t => ({
-      id: t.id, title: t.title, flexibility: t.flexibility, estimatedDuration: t.estimatedDuration,
-      deadline: t.deadline, blocks: (t.blocks || []).map((b, i) => ({ date: b.date, start: b.start, end: b.end, done: !!b.done, idx: i }))
-    }))
-  };
+  /* Minimal, reviewable proactive repair that frees the pressured window.
+     §30 Build the context with the SAME builder the product uses. The
+     hand-rolled version here omitted `holidays`, so Recovery could propose a
+     move onto a holiday that validateSchedule then rejected — the engine that
+     proposes must see the constraints of the validator that gates it, and a
+     test that feeds it a context the app never produces cannot catch that. */
+  const ctx = Store.repairContext(st.daysList, st.profile);
+  ok(!!ctx, 'the shared repair context builds');
+  ok(ctx.holidays === null || ctx.holidays instanceof Set,
+    'the repair context carries the holiday set the validator enforces');
   const rep = Recovery.proactiveRepair(ctx, risk);
   ok(rep && rep.changes && rep.changes.length, 'a minimal repair is proposed');
   ok(rep.changes.length <= 2, `repair is small (${rep.changes.length} move(s))`);
