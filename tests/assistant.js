@@ -11,6 +11,8 @@ const path = require('path');
 const ROOT = __dirname + '/..';
 for (const f of ['util.js','tz.js','recurrence.js','scheduler.js', 'planning.js','idb.js','holidays.js', 'store.js','nlp.js','ai.js','assistant.js']) require(ROOT + '/js/' + f);
 const U = globalThis.U, Store = globalThis.Store, AI = globalThis.AI, Assistant = globalThis.Assistant;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+freezeClock(U, { today: FIXED_TODAY });
 
 let pass = 0, fail = 0;
 function eq(a, e, label) {

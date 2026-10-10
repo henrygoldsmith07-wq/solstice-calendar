@@ -17,6 +17,8 @@ for (const f of ['util.js','tz.js','recurrence.js','idb.js','holidays.js', 'stor
 }
 
 const U = globalThis.U, Store = globalThis.Store, NLP = globalThis.NLP, AI = globalThis.AI, Intent = globalThis.Intent;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+freezeClock(U, { today: FIXED_TODAY });
 
 let pass = 0, fail = 0;
 function eq(a, e, label) {
