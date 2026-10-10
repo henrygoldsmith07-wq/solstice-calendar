@@ -14,9 +14,9 @@ const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
 freezeClock(U, { today: FIXED_TODAY });
 // §18 recall compares a warning's deadline (U.today()-derived, now pinned) against an
 // outcome's completedAt, which several cases stamp with Date.now(). Freeze Date.now()
-// to the pinned epoch so the horizon check is consistent (NOT the shared fixture:
-// duration/timing suites elsewhere need real wall deltas). Suite-scoped save/restore.
-const _realNow = Date.now;
+// to the pinned epoch so the horizon check is consistent. This is suite-scoped
+// (one Node process per suite) so no restore is needed. NOT the shared fixture:
+// duration/timing suites elsewhere depend on real wall-clock deltas.
 const FIXED_EPOCH_MS = Date.UTC(2026, 7, 19, 8, 0, 0); // FIXED_TODAY @ 08:00 UTC
 Date.now = () => FIXED_EPOCH_MS;
 U.nowMin = () => 8 * 60;
