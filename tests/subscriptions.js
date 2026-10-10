@@ -13,6 +13,8 @@ const ROOT = __dirname + '/..';
 for (const f of ['util.js','tz.js','recurrence.js','scheduler.js', 'planning.js','idb.js','holidays.js', 'store.js','ics.js','subscriptions.js']) require(ROOT + '/js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Subs = globalThis.Subs, ICS = globalThis.ICS,
       Recur = globalThis.Recur;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+freezeClock(U, { today: FIXED_TODAY });
 
 let pass = 0, fail = 0;
 function eq(a, e, l) { if (JSON.stringify(a) === JSON.stringify(e)) pass++; else { fail++; console.error(`✗ ${l}\n   expected ${JSON.stringify(e)}\n   actual   ${JSON.stringify(a)}`); } }

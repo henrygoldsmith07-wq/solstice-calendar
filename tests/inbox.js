@@ -13,8 +13,8 @@ for (const f of ['util.js','tz.js','recurrence.js','scheduler.js','analytics.js'
   'idb.js','holidays.js','store.js','planning.js','ledger.js','recovery.js','monitor.js',
   'nlp.js','inbox.js','projects.js']) require(ROOT+'/js/'+f);
 const U = globalThis.U, Store = globalThis.Store, Inbox = globalThis.Inbox, Projects = globalThis.Projects;
-
-U.nowMin = () => 8 * 60;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+freezeClock(U, { today: FIXED_TODAY });
 
 let pass = 0, fail = 0;
 const eq = (a,e,l)=>{ if(JSON.stringify(a)===JSON.stringify(e)) pass++; else { fail++; console.error(`✗ ${l}\n   expected ${JSON.stringify(e)}\n   actual   ${JSON.stringify(a)}`); } };

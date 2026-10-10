@@ -32,6 +32,10 @@ for (const f of ['util.js','tz.js','planning.js','scheduler.js','analytics.js','
   require(ROOT + '/js/' + f);
 
 const U = globalThis.U, Scheduler = globalThis.Scheduler, Learning = globalThis.Learning;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+/* Pin today so week/holiday arithmetic is reproducible across run dates
+   (see tests/fixtures/clock.js and the #audit flakiness note). */
+freezeClock(U, { today: FIXED_TODAY });
 U.nowMin = () => 8 * 60;
 const TODAY = U.today(), D = n => U.addDays(TODAY, n);
 const WIN = { start: 480, end: 1260 };

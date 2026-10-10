@@ -12,7 +12,14 @@ for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics
   'idb.js', 'holidays.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js']) require(ROOT + '/js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Planning = globalThis.Planning,
   Learning = globalThis.Learning, Recovery = globalThis.Recovery;
-U.nowMin = () => 8 * 60; // deterministic clock: scheduler floors "today" at now (§2)
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+// deterministic clock: pin "today" so week/holiday arithmetic does not depend
+// on when the suite runs. A mid-week anchor keeps every D(n) offset out of real
+// US-holiday territory (the suite previously failed whenever an offset day
+// landed on a holiday, e.g. Columbus Day, because the holiday-aware validator
+// then rejected a move the test expected to stick: see #audit flakiness).
+freezeClock(U, { today: FIXED_TODAY });
+U.nowMin = () => 8 * 60;
 
 let pass = 0, fail = 0;
 const eq = (a, e, l) => { if (JSON.stringify(a) === JSON.stringify(e)) pass++; else { fail++; console.error(`✗ ${l}\n   expected ${JSON.stringify(e)}\n   actual   ${JSON.stringify(a)}`); } };

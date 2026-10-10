@@ -6,6 +6,8 @@ require('../js/tz.js');
 require('../js/nlp.js');
 require('../js/reminders.js');
 const U = globalThis.U, Reminders = globalThis.Reminders;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+freezeClock(U, { today: FIXED_TODAY });
 
 let pass = 0, fail = 0;
 function eq(a, e, label) {

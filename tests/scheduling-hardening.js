@@ -12,6 +12,10 @@ const ROOT = __dirname + '/..';
 for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js',
   'idb.js', 'holidays.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js']) require(ROOT + '/js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Planning = globalThis.Planning;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+/* Pin today so week/holiday arithmetic is reproducible across run dates
+   (see tests/fixtures/clock.js and the #audit flakiness note). */
+freezeClock(U, { today: FIXED_TODAY });
 U.nowMin = () => 8 * 60;
 
 let pass = 0, fail = 0;

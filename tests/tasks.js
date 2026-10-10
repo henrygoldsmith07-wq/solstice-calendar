@@ -20,9 +20,14 @@ require('../js/nlp.js');
 require('../js/ai.js');
 const U = globalThis.U, Scheduler = globalThis.Scheduler, Store = globalThis.Store,
       NLP = globalThis.NLP, AI = globalThis.AI;
-// deterministic clock for this suite: the scheduler floors "today" at `now`
-// (§2), so tests that place blocks at fixed times must not inherit wall time.
-U.nowMin = () => 8 * 60;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+// deterministic clock: the scheduler floors "today" at `now` (§2), so tests that
+// place blocks at fixed times must not inherit the WALL clock. A mid-week
+// anchor also keeps every D(n) offset out of real-holiday territory
+// (previously this suite ran on live U.today(), so it failed whenever an
+// offset day landed on a US holiday — e.g. Columbus Day at D(2) — by making a
+// move the holiday-aware validator rejected: see #audit date-sensitivity).
+freezeClock(U, { today: FIXED_TODAY });
 
 (async () => {
 await Store.ready;
