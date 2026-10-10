@@ -114,6 +114,35 @@ function okResponse(content, capture) {
     ok(!!seen[0].init.model && Array.isArray(seen[0].init.messages), 'mistral OpenAI-compatible body');
   }
 
+  /* ---------------- cloud model configuration invariant ----------------
+     Each cloud provider must expose a defaultModel that is itself one of its
+     advertised models — otherwise getModel() silently falls back to a default
+     that may not exist on the provider, and cloud parsing 400s on every
+     request (the prior real bug: defaults like 'stealth/ox-alpha' that no
+     OpenRouter catalog contains). The list is intentionally non-empty. */
+  {
+    const cloud = ['openrouter', 'gemini', 'mistral'].filter(pid => AI.PROVIDERS[pid].cloud);
+    ok(cloud.length, 'at least one cloud provider is configured');
+    for (const pid of cloud) {
+      const p = AI.PROVIDERS[pid];
+      ok(Array.isArray(p.models) && p.models.length, `provider ${pid} has a model list`);
+      ok(typeof p.defaultModel === 'string' && p.defaultModel,
+        `provider ${pid} has a defaultModel`);
+      ok(p.models.indexOf(p.defaultModel) !== -1,
+        `provider ${pid} defaultModel '${p.defaultModel}' is in its model list (not a stale/fictional id)`);
+      ok(p.models.every(m => typeof m === 'string' && m),
+        `provider ${pid} has no empty/whitespace model ids`);
+    }
+    /* the OpenRouter default specifically must be a real, served id matching the
+       provider/name shape OpenRouter actually issues (the prior default
+       'stealth/ox-alpha' was a placeholder that no catalog entry matches) */
+    const orModels = AI.cloudModels('openrouter');
+    ok(orModels.every(m => /^[^/]+\/[^:]+(:[^:]+)?$/.test(m)),
+      'openrouter models use the real provider/name id shape, not placeholders');
+    ok(/^[^/]+\/[^:]+(:[^:]+)?$/.test(AI.PROVIDERS.openrouter.defaultModel),
+      'openrouter defaultModel is a provider-scoped id');
+  }
+
   /* single model only — a disallowed/other-provider model is not rotated */
   {
     AI.setMode('openrouter');

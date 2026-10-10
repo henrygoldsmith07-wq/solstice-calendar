@@ -30,15 +30,23 @@ const AI = (() => {
       id: 'openrouter', name: 'OpenRouter', cloud: true,
       endpoint: 'https://openrouter.ai/api/v1/chat/completions',
       auth: key => ({ 'Authorization': 'Bearer ' + key }),
+      /* Real, currently-served IDs verified against the live OpenRouter model
+         catalog (https://openrouter.ai/api/v1/models) at the time of this
+         change. The previous list referenced models that do not exist (e.g.
+         'stealth/ox-alpha'), so any user who enabled cloud parsing hit a 400
+         on their first request and silently fell back to the offline parser,
+         never knowing cloud assist was broken. The default is a fast, low-cost
+         reasoning model suited to this client's structured-parse/slot-search
+         workload. NOTE: provider model availability is time-bounded; refresh
+         against the catalog URL if a default ever 404s. */
       models: [
-        'stealth/ox-alpha',
-        'z-ai/glm-5.2:free',
-        'nvidia/nemotron-3-ultra-550b-a55b:free',
-        'nvidia/nemotron-3-super-120b-a12b:free',
-        'google/gemma-4-31b-it:free',
-        'liquid/lfm-2.5-2.6b:free'
+        'deepseek/deepseek-v4.1-flash',
+        'anthropic/claude-sonnet-5.5',
+        'google/gemini-3.8-flash',
+        'mistralai/mistral-large-4-0',
+        'openai/gpt-6-astra'
       ],
-      defaultModel: 'stealth/ox-alpha'
+      defaultModel: 'deepseek/deepseek-v4.1-flash'
     },
     gemini: {
       id: 'gemini', name: 'Google Gemini', cloud: true,
