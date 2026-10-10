@@ -37,16 +37,19 @@ const SCHEDULING_CLOCK_PINNED = new Set([
    'intent','multitab','persistence','remote-identity','settlement-invariants',
    'sync','sync-scenarios'
 ]);
-/* Deliberately NOT pinned: pinning these three turned them RED. Each compares a
+/* Deliberately NOT pinned: pinning these two turned them RED. Each compares a
    Date.now()-derived timestamp against a U.today()-derived period/week boundary
-   (calibration §18 recall, integration event-created-vs-week-start, product Week
-   Review evidence across prior days). tests/fixtures/clock.js intentionally
-   stubs U.today()/U.nowMin() but NOT Date.now() (other suites rely on real wall
-   deltas for duration/timing), so a full pin requires stubbing Date.now() too —
-   which is a fixture-wide decision needing whole-suite verification. They stay
-   on the wall clock intentionally rather than being weakened, and surface via
-   the warning below instead of silently flaking. */
-const CLOCK_PIN_EXEMPT = new Set(['calibration', 'integration', 'product']);
+   (integration: seed-event created/updated stamps across a pinned week; product
+   Week Review evidence across prior days). tests/fixtures/clock.js intentionally
+   stubs U.today()/U.nowMin() but NOT Date.now() (other suites need real wall deltas
+   for duration/timing), so a full pin requires stubbing Date.now() too - and for
+   integration specifically a pinned-weekday layout shifts the all-day banner render.
+   Stubbing Date.now() suite-scoped is feasible but needs fixture-wide verification
+   to avoid regressing duration/timing suites; these stay on the wall clock rather
+   than being weakened, surfaced as to-dos below. (calibration was migrated: its
+   §18 recall uses Date.now() only in outcome stamps, so a suite-scoped freeze was
+   safe there - see calibration.js.) */
+const CLOCK_PIN_EXEMPT = new Set(['integration', 'product']);
 /* A suite is treated as "date-sensitive" if it reads the live clock AND touches
    scheduling/monitor/recovery/simulator surface (the flakiness vector). Suites
    that only anchor a prompt or a remote timestamp are not in scope. */
