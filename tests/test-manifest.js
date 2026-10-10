@@ -37,12 +37,16 @@ const SCHEDULING_CLOCK_PINNED = new Set([
    'intent','multitab','persistence','remote-identity','settlement-invariants',
    'sync','sync-scenarios'
 ]);
-/* Deliberately NOT pinned: pinning these three made them RED because their
-   assertions depend on weekday / evidence-path structure rather than plain
-   scheduling arithmetic. They stay on the wall clock intentionally and are
-   reported by the to-do warning below instead of being silently flaked or
-   silently broken. */
-const CLOCK_PIN_EXEMPT = new Set(['calibration','integration','product']);
+/* Deliberately NOT pinned: pinning these three turned them RED. Each compares a
+   Date.now()-derived timestamp against a U.today()-derived period/week boundary
+   (calibration §18 recall, integration event-created-vs-week-start, product Week
+   Review evidence across prior days). tests/fixtures/clock.js intentionally
+   stubs U.today()/U.nowMin() but NOT Date.now() (other suites rely on real wall
+   deltas for duration/timing), so a full pin requires stubbing Date.now() too —
+   which is a fixture-wide decision needing whole-suite verification. They stay
+   on the wall clock intentionally rather than being weakened, and surface via
+   the warning below instead of silently flaking. */
+const CLOCK_PIN_EXEMPT = new Set(['calibration', 'integration', 'product']);
 /* A suite is treated as "date-sensitive" if it reads the live clock AND touches
    scheduling/monitor/recovery/simulator surface (the flakiness vector). Suites
    that only anchor a prompt or a remote timestamp are not in scope. */
