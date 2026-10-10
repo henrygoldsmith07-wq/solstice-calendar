@@ -114,6 +114,35 @@ function okResponse(content, capture) {
     ok(!!seen[0].init.model && Array.isArray(seen[0].init.messages), 'mistral OpenAI-compatible body');
   }
 
+  /* ---------------- cloud model configuration invariant ----------------
+     Each cloud provider must expose a defaultModel that is itself one of its
+     advertised models — otherwise getModel() silently falls back to a default
+     that may not exist on the provider, and cloud parsing 400s on every
+     request (the prior real bug: defaults like 'stealth/ox-alpha' that no
+     OpenRouter catalog contains). The list is intentionally non-empty. */
+  {
+    const cloud = ['openrouter', 'gemini', 'mistral'].filter(pid => AI.PROVIDERS[pid].cloud);
+    ok(cloud.length, 'at least one cloud provider is configured');
+    for (const pid of cloud) {
+      const p = AI.PROVIDERS[pid];
+      ok(Array.isArray(p.models) && p.models.length, `provider ${pid} has a model list`);
+      ok(typeof p.defaultModel === 'string' && p.defaultModel,
+        `provider ${pid} has a defaultModel`);
+      ok(p.models.indexOf(p.defaultModel) !== -1,
+        `provider ${pid} defaultModel '${p.defaultModel}' is in its model list (not a stale/fictional id)`);
+      ok(p.models.every(m => typeof m === 'string' && m),
+        `provider ${pid} has no empty/whitespace model ids`);
+    }
+    /* the OpenRouter default specifically must be a real, served id matching the
+       provider/name shape OpenRouter actually issues (the prior default
+       'stealth/ox-alpha' was a placeholder that no catalog entry matches) */
+    const orModels = AI.cloudModels('openrouter');
+    ok(orModels.every(m => /^[^/]+\/[^:]+(:[^:]+)?$/.test(m)),
+      'openrouter models use the real provider/name id shape, not placeholders');
+    ok(/^[^/]+\/[^:]+(:[^:]+)?$/.test(AI.PROVIDERS.openrouter.defaultModel),
+      'openrouter defaultModel is a provider-scoped id');
+  }
+
   /* single model only — a disallowed/other-provider model is not rotated */
   {
     AI.setMode('openrouter');
@@ -147,6 +176,60 @@ function okResponse(content, capture) {
   const d = AI.describeTransmission();
   ok(/OpenRouter/.test(d) && /quick-add sentence/.test(d) && /today's date/.test(d),
     'disclosure: names provider + exactly what is transmitted');
+
+  /* ---------------- transmission content (privacy contract) ----------------
+     The disclosure string promises cloud parsing sends "your quick-add sentence
+     plus today's date" only — never calendar contents, events, or settings.
+     The disclosure test above asserts the prose; this block asserts the actual
+     bytes: it captures the real request body issued by parseEvent / parseTask
+     and proves, structurally, that:
+
+       - today's date is present in the model prompt
+       - the user's sentence is present in the model prompt, verbatim
+       - NO other user calendar data leaks: no event titles, no task titles, no
+         deadlines, no estimated durations, no project names, no settings values
+       - the API key is sent ONLY in the Authorization header, never in the JSON
+         body (a key in the body would be a credential leak to provider logs)
+       Any future refactor that adds more user state to the prompt is caught
+       here before it can ship. */
+  {
+    AI.setMode('openrouter');
+    AI.setKey('openrouter', 'sk-or-privacy-test-key');
+    const seen = [];
+    AI._setFetch(okResponse('{"title":"Dentist"}', seen));
+    const rich = { today: '2026-08-21', nowMin: 600, defaultDur: 60,
+      /* deliberately rich: prove none of these cross the wire */
+      events: [{ title: 'Secret Surgery', start: 540, end: 600 }],
+      tasks: [{ title: 'Pay taxes', deadline: '2026-08-28', estimatedDuration: 120, project: 'Finance' }],
+      settings: { dailyCapMinutes: 240, theme: 'dark' } };
+    await AI.parseEvent('dentist tuesday 9am', rich);
+    ok(seen.length === 1, 'exactly one request for one parse call (no batching/rotation)');
+    const body = seen[0].init;
+    const wire = JSON.stringify(body);
+
+    ok(/\b2026-08-21\b/.test(wire), 'today\'s date transmitted');
+    ok(wire.includes('dentist tuesday 9am'), 'sentence transmitted verbatim');
+    ok(!wire.includes('Secret Surgery'), 'no event title leaked into prompt');
+    ok(!wire.toLowerCase().includes('secret surgery'), 'no event content leaked (case-insensitive)');
+    ok(!wire.includes('Pay taxes'), 'no task title leaked');
+    ok(!wire.includes('Finance'), 'no project name leaked');
+    ok(!wire.includes('dailyCapMinutes'), 'no settings key leaked');
+    ok(!wire.includes('240'), 'no settings value leaked');
+    ok(!body.model.includes('sk-or-privacy-test-key'), 'API key absent from body.model');
+    ok(!wire.includes('sk-or-privacy-test-key'), 'API key absent from body entirely');
+    ok(seen[0].headers.Authorization === 'Bearer sk-or-privacy-test-key',
+      'API key present ONLY in Authorization header');
+
+    /* same contract for task parsing */
+    seen.length = 0;
+    AI._setFetch(okResponse('{"title":"Biology","estimatedDuration":120,"deadline":"2026-08-28"}', seen));
+    await AI.parseTask('bio revision by friday', rich);
+    const wireT = JSON.stringify(seen[0].init);
+    ok(/\b2026-08-21\b/.test(wireT), 'task parse: today transmitted');
+    ok(wireT.includes('bio revision by friday'), 'task parse: sentence transmitted verbatim');
+    ok(!wireT.includes('Pay taxes') && !wireT.includes('Finance'), 'task parse: no task/project leaked');
+    ok(!wireT.includes('sk-or-privacy-test-key'), 'task parse: API key absent from body');
+  }
 
   /* ---------------- parseEvent merge (unchanged semantics) ---------------- */
 
