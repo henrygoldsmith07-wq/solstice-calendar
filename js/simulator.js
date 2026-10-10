@@ -413,7 +413,7 @@ const SimUI = (() => {
     const impact = state.recoveryImpact;
     const plan = recoveryPlan(result, impact);
     const label = impact === 30 ? 'Meeting runs +30m' : impact === 180 ? 'Lose half a day' : 'Miss a 1h block';
-    return `<section class="sim-card sim-recovery-card"><div class="sim-card-head"><div><span class="sim-section-label">Recovery mode</span><h3>What if today goes sideways?</h3><p class="sim-card-copy">Test a disruption and get the smallest recovery move that protects the deadline.</p></div><span class="sim-card-note">read-only</span></div><div class="sim-recovery-pills" role="group" aria-label="Choose a disruption"><button type="button" class="sim-recovery-pill${impact === 60 ? ' active' : ''}" data-recovery-impact="60">Miss a 1h block</button><button type="button" class="sim-recovery-pill${impact === 30 ? ' active' : ''}" data-recovery-impact="30">Meeting runs +30m</button><button type="button" class="sim-recovery-pill${impact === 180 ? ' active' : ''}" data-recovery-impact="180">Lose half a day</button></div><div class="sim-recovery-output ${plan.status}"><div class="sim-recovery-status"><span class="sim-recovery-icon">${plan.status === 'absorbed' ? '✓' : plan.status === 'small' ? '↗' : '!'}</span><div><strong>${esc(plan.title)}</strong><p>${esc(plan.body)}</p></div><span class="sim-recovery-impact">${esc(label)}</span></div><div class="sim-recovery-track"><span data-var="width:${clamp(Math.round(Math.min(impact, result.safeTime) / Math.max(1, impact) * 100), 5, 100)}%"></span></div><div class="sim-recovery-actions">${plan.actions.map(a => `<div><span>${a.icon}</span><p>${esc(a.text)}</p></div>`).join('')}</div></div></section>`;
+    return `<section class="sim-card sim-recovery-card"><div class="sim-card-head"><div><span class="sim-section-label">Recovery mode</span><h3>What if today goes sideways?</h3><p class="sim-card-copy">Test a disruption and see how the week holds up. The moves below are this lens's estimate — for the engine's validated repair, review it in Today.</p></div><span class="sim-card-note">read-only</span></div><div class="sim-recovery-pills" role="group" aria-label="Choose a disruption"><button type="button" class="sim-recovery-pill${impact === 60 ? ' active' : ''}" data-recovery-impact="60">Miss a 1h block</button><button type="button" class="sim-recovery-pill${impact === 30 ? ' active' : ''}" data-recovery-impact="30">Meeting runs +30m</button><button type="button" class="sim-recovery-pill${impact === 180 ? ' active' : ''}" data-recovery-impact="180">Lose half a day</button></div><div class="sim-recovery-output ${plan.status}"><div class="sim-recovery-status"><span class="sim-recovery-icon">${plan.status === 'absorbed' ? '✓' : plan.status === 'small' ? '↗' : '!'}</span><div><strong>${esc(plan.title)}</strong><p>${esc(plan.body)}</p></div><span class="sim-recovery-impact">${esc(label)}</span></div><div class="sim-recovery-track"><span data-var="width:${clamp(Math.round(Math.min(impact, result.safeTime) / Math.max(1, impact) * 100), 5, 100)}%"></span></div><div class="sim-recovery-actions">${plan.actions.map(a => `<div><span>${a.icon}</span><p>${esc(a.text)}</p></div>`).join('')}</div>${plan.status !== 'absorbed' ? `<button type="button" class="sim-review-repair" data-sim-review-repair="1" title="Open Today's before/after review of the smallest safe repair the engine would actually make">Review the real repair in Today</button>` : ''}</div></section>`;
   }
 
   function resultMarkup(result) {
@@ -481,6 +481,16 @@ const SimUI = (() => {
       if (card) { state.selected = card.dataset.simScenario; render(); return; }
       const disruption = event.target.closest('[data-recovery-impact]');
       if (disruption) { state.recoveryImpact = +disruption.dataset.recoveryImpact || 60; render(); return; }
+      /* §30 the simulator never computes a repair itself — it hands off to
+         Today, which builds the real repair context and opens the same
+         before/after review the intervention card uses. Close first so the
+         review modal is not stacked on top of this one. */
+      if (event.target.closest('[data-sim-review-repair]')) {
+        close();
+        if (globalThis.Today && Today.reviewRepair) Today.reviewRepair();
+        else if (globalThis.UI && UI.toast) UI.toast('Open Today to review repairs.');
+        return;
+      }
       if (event.target.closest('.sim-close')) { close(); return; }
       if (event.target.closest('.sim-rerun')) { state.run++; render(); return; }
       if (event.target.closest('.sim-reset')) { reset(); return; }
