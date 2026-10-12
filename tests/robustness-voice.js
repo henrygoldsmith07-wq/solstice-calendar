@@ -16,6 +16,8 @@ for (const f of ['util.js','tz.js','recurrence.js','scheduler.js','analytics.js'
   'idb.js','holidays.js','planning.js','ledger.js','explain.js'])
   require(ROOT + f);
 const U = globalThis.U, Learning = globalThis.Learning, Explain = globalThis.Explain;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+freezeClock(U, { today: FIXED_TODAY });
 
 let pass = 0, fail = 0;
 const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); } };

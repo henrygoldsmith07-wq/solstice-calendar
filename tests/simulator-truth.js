@@ -47,6 +47,8 @@ for (const f of ['boot.js', 'credentials.js', 'util.js', 'tz.js', 'recurrence.js
 }
 
 const U = window.U, Store = window.Store, SimUI = window.SimUI;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+freezeClock(U, { today: FIXED_TODAY });
 
 let pass = 0, fail = 0;
 const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); } };

@@ -18,7 +18,8 @@ for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics
   'idb.js', 'holidays.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js']) require(ROOT + '/js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Learning = globalThis.Learning,
   Ledger = globalThis.Ledger, Recovery = globalThis.Recovery;
-U.nowMin = () => 8 * 60; // deterministic clock: scheduler floors "today" at now (§2)
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+freezeClock(U, { today: FIXED_TODAY });
 
 let pass = 0, fail = 0;
 function eq(a, e, l) {

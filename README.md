@@ -254,7 +254,7 @@ on secure origins: desktop **notifications** for reminders and PWA install.
   the hour it happens to run. Planning time is pinned to 09:30 in tests (the
   pin survives reloads, and real timers still elapse, so the running task timer
   is unaffected), and the harness timeout now covers loaded CI runners.
-  `e2e/clock.spec.js` asserts the pin sticks.
+  `e2e/clock.spec.js` asserts the pin sticks. Scheduling-sensitive Node suites are pinned the same way: every suite that anchors planning on `U.today()` calls `freezeClock` from `tests/fixtures/clock.js` to `FIXED_TODAY` (2026-08-19, a mid-week Wednesday). Without it the holiday-aware engine made these suites flaky on the run date - Columbus Day (2026-10-12) turned `tests/planning.js` (6) and `tests/tasks.js` (2) red, and weekend-start weeks caused steps=0 / Start-never-appeared CI timeouts. `tests/test-manifest.js` enforces the pin (a suite reading `U.today()` without `freezeClock` fails the build); suites intentionally left live are listed in CLOCK_PIN_EXEMPT at the top of that file.
 - **Configurable planning autonomy** — `How Solstice repairs your plan` in
   Settings toggles **Manual** (recommend only — you review before any change),
   **Assisted** (propose and ask — the safe default), or **Automatic** (apply the

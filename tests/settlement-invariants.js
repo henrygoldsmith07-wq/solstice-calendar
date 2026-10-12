@@ -10,6 +10,8 @@ for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics
   'idb.js', 'holidays.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js',
   'sync-dates.js', 'calibration.js']) require(__dirname + '/../js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Calibration = globalThis.Calibration;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+freezeClock(U, { today: FIXED_TODAY });
 U.nowMin = () => 8 * 60;
 
 let pass = 0, fail = 0;

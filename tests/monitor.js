@@ -18,7 +18,11 @@ for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics
   'idb.js', 'holidays.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js']) require(ROOT + '/js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Learning = globalThis.Learning,
   Ledger = globalThis.Ledger, Recovery = globalThis.Recovery, Monitor = globalThis.Monitor;
-U.nowMin = () => 8 * 60; // deterministic clock: scheduler floors "today" at now (§2)
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+// deterministic clock: pin "today" so holiday/week arithmetic is reproducible
+// (matches the same freezeClock seam tests/fixtures/clock.js exists for — see
+// #audit). nowMin defaults to 08:00 via freezeClock.
+freezeClock(U, { today: FIXED_TODAY });
 
 let pass = 0, fail = 0;
 const eq = (a, e, l) => { if (JSON.stringify(a) === JSON.stringify(e)) pass++; else { fail++; console.error(`✗ ${l}\n   expected ${JSON.stringify(e)}\n   actual   ${JSON.stringify(a)}`); } };

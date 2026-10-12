@@ -9,8 +9,10 @@ globalThis.localStorage = {
 };
 const path = require('path');
 const ROOT = __dirname + '/..';
-for (const f of ['util.js','tz.js','recurrence.js','scheduler.js', 'planning.js','idb.js','holidays.js', 'store.js','nlp.js','ai.js','assistant.js']) require(ROOT + '/js/' + f);
+for (const f of ['util.js','tz.js','recurrence.js','scheduler.js', 'planning.js','idb.js','holidays.js', 'store.js','ledger.js','monitor.js','explain.js','learning.js', 'nlp.js','ai.js','advisor.js','assistant.js']) require(ROOT + '/js/' + f);
 const U = globalThis.U, Store = globalThis.Store, AI = globalThis.AI, Assistant = globalThis.Assistant;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+freezeClock(U, { today: FIXED_TODAY });
 
 let pass = 0, fail = 0;
 function eq(a, e, label) {
@@ -22,11 +24,13 @@ function ok(c, l) { if (c) pass++; else { fail++; console.error('✗ ' + l); } }
 (async () => {
 await Store.ready;
 
-/* mock the interpretation layer with canned commands */
+/* mock the interpretation layer with canned commands, AND spy on it: the
+   §24 local-first contract means some requests must never reach this fetch. */
 let canned = null;
+let fetched = 0;
 AI.setMode('openrouter'); AI.setKey('openrouter', 'k');
-AI._setFetch(async () => ({ ok: true, status: 200, json: async () => ({
-  choices: [{ message: { content: JSON.stringify(canned) } }] }) }));
+AI._setFetch(async () => { fetched++; return { ok: true, status: 200, json: async () => ({
+  choices: [{ message: { content: JSON.stringify(canned) } }] }) }; });
 async function ask(cmd, text) { canned = cmd; return Assistant.ask(text || 'req', CTX); }
 
 const CTX = { today: U.today() };
@@ -63,6 +67,19 @@ Store.events().push(Store.normalize({
 }));
 const gym = Store.addTask({ title: 'Gym session', estimatedDuration: 60, minimumBlock: 60, energyLevel: 'low' });
 Store.scheduleTasks([gym.id], { scope: 'week' });
+
+/* ---------------- §24 local-first routing (privacy contract) ----------------
+   A question ABOUT the plan must be answered by Advisor locally — the fetch spy
+   (fetched) must stay 0. This locks the guarantee "questions about your week
+   never leave the device" that the §24 short-circuit exists to provide. */
+{
+  fetched = 0;
+  const r = await Assistant.ask('Is my week realistic?', CTX);
+  ok(fetched === 0, '§24: plan question routed to Advisor, no cloud fetch');
+  ok(r.command.startsWith('ask · '), '§24: local reply shaped as an ask, not an operation');
+  ok(r.notes.length > 0, '§24: local reply carries observed facts, not an empty shell');
+  ok(r.changes.length === 0, '§24: Advisor proposes no changes of its own');
+}
 
 /* ---------------- move ---------------- */
 {

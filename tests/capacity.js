@@ -15,6 +15,10 @@ for (const f of ['util.js','tz.js','recurrence.js','scheduler.js','analytics.js'
   'idb.js','holidays.js', 'store.js','planning.js','ledger.js','recovery.js','monitor.js']) require(ROOT+'/js/'+f);
 const U = globalThis.U, Planning = globalThis.Planning, Scheduler = globalThis.Scheduler,
   Store = globalThis.Store, Recovery = globalThis.Recovery;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+/* Pin today so week/holiday arithmetic is reproducible across run dates
+   (see tests/fixtures/clock.js and the #audit flakiness note). */
+freezeClock(U, { today: FIXED_TODAY });
 U.nowMin = () => 8 * 60;
 
 let pass = 0, fail = 0;

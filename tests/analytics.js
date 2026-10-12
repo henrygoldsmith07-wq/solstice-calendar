@@ -16,7 +16,8 @@ const path = require('path');
 const ROOT = __dirname + '/..';
 for (const f of ['util.js','tz.js','recurrence.js','scheduler.js', 'planning.js','analytics.js','idb.js','holidays.js', 'store.js']) require(ROOT + '/js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Analytics = globalThis.Analytics;
-U.nowMin = () => 8 * 60; // deterministic clock: scheduler floors "today" at now (§2)
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+freezeClock(U, { today: FIXED_TODAY });
 
 let pass = 0, fail = 0;
 function eq(a, e, l) { if (JSON.stringify(a) === JSON.stringify(e)) pass++; else { fail++; console.error(`✗ ${l}\n   expected ${JSON.stringify(e)}\n   actual   ${JSON.stringify(a)}`); } }

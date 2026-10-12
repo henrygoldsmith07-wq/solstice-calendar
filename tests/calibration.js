@@ -10,6 +10,15 @@ globalThis.localStorage = { s: {}, getItem(k) { return k in this.s ? this.s[k] :
 for (const f of ['util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'planning.js', 'analytics.js', 'learning.js',
   'idb.js', 'holidays.js', 'store.js', 'sync-dates.js', 'calibration.js']) require(__dirname + '/../js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Calibration = globalThis.Calibration;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+freezeClock(U, { today: FIXED_TODAY });
+// §18 recall compares a warning's deadline (U.today()-derived, now pinned) against an
+// outcome's completedAt, which several cases stamp with Date.now(). Freeze Date.now()
+// to the pinned epoch so the horizon check is consistent. This is suite-scoped
+// (one Node process per suite) so no restore is needed. NOT the shared fixture:
+// duration/timing suites elsewhere depend on real wall-clock deltas.
+const FIXED_EPOCH_MS = Date.UTC(2026, 7, 19, 8, 0, 0); // FIXED_TODAY @ 08:00 UTC
+Date.now = () => FIXED_EPOCH_MS;
 U.nowMin = () => 8 * 60;
 
 let pass = 0, fail = 0;

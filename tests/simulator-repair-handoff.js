@@ -60,6 +60,8 @@ window.RepairUI = { open: r => { opened.push(r); return { close() {} }; } };
 
 const U = window.U, Store = window.Store, Today = window.Today, Recovery = window.Recovery;
 const Planning = window.Planning, Learning = window.Learning, Monitor = window.Monitor;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+freezeClock(U, { today: FIXED_TODAY });
 
 let pass = 0, fail = 0;
 const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); } };
