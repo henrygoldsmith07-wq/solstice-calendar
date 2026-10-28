@@ -345,7 +345,6 @@ const Recur = (() => {
     } else { // Y
       const a = fromYMD(anchorYmd);
       const anchorM = a.getMonth() + 1;
-y => ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0);
       const doyToYmd = (y, doy) => {
         let m = 1, rest = doy;
         while (rest > daysInMonth(y, m)) { rest -= daysInMonth(y, m); m++; }
