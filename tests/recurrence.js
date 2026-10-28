@@ -92,6 +92,18 @@ eq(datesOf('FREQ=MONTHLY;BYSETPOS=-1;BYDAY=MO,TU,WE,TH,FR', '2026-01-01', '2026-
 eq(datesOf('FREQ=MONTHLY', '2026-01-31', '2026-01-01', '2026-04-30'),
   ['2026-01-31', '2026-03-31'], 'monthly anchor-day fallback skips short months');
 
+// floating UNTIL (date-time without Z): parse→serialize round-trip and
+// date-granularity bounding of the series
+{
+  const rule = Recur.parse('FREQ=WEEKLY;UNTIL=20250101T090000');
+  ok(rule.until.ymd === '2025-01-01' && rule.until.min === 540, 'floating until parsed');
+  ok(Recur.serialize(rule) === 'FREQ=WEEKLY;UNTIL=20250101T090000', 'floating until serializes back');
+  eq(datesOf('FREQ=WEEKLY;UNTIL=20250101T090000', '2025-02-04', '2024-01-01', '2026-12-31'), [],
+    'series anchored after its floating UNTIL yields nothing');
+  eq(datesOf('FREQ=MONTHLY;BYMONTHDAY=31', '2026-01-31', '2026-01-01', '2026-06-30'),
+    ['2026-01-31', '2026-03-31', '2026-05-31'], 'bymonthday 31 skips short months');
+}
+
 // COUNT counts from series start even when the window starts later
 eq(datesOf('FREQ=DAILY;COUNT=5', '2026-01-01', '2026-01-10', '2026-01-31'), [], 'count exhausted before window');
 eq(datesOf('FREQ=DAILY;COUNT=12', '2026-01-01', '2026-01-10', '2026-01-31'),
