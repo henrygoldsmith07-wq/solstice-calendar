@@ -270,7 +270,7 @@ const Recur = (() => {
     if (rule.until.date) return cmpStr(ymd, rule.until.date) <= 0;
     if (rule.until.utc != null) {
       const untilYmd = TZ.utcToWall(rule.until.utc, 'UTC').ymd;
-      if (!opts || !opts.tz) return cmpStr(ymd, untilYmd) < 0; // conservative: exclude boundary day
+      if (!opts || !opts.tz) return cmpStr(ymd, untilYmd) <= 0;
       const inst = TZ.wallToUtc(ymd, opts.startMin != null ? opts.startMin : 0, opts.tz);
       return inst <= rule.until.utc;
     }

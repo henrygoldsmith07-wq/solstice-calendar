@@ -111,7 +111,11 @@ eq(datesOf('FREQ=DAILY;COUNT=12', '2026-01-01', '2026-01-10', '2026-01-31'),
 
 // UNTIL as absolute instant resolved against event zone (inclusive equality)
 {
-  const rule = Recur.parse('FREQ=DAILY;UNTIL=' + TZ.toUtcCompact(Date.UTC(2026, 2, 7, 15, 0, 0)));
+  const utcUntil = TZ.toUtcCompact(Date.UTC(2026, 2, 7, 15, 0, 0));
+  eq(datesOf('FREQ=DAILY;UNTIL=' + utcUntil, '2026-03-06', '2026-03-06', '2026-03-08'),
+    ['2026-03-06', '2026-03-07'],
+    'UNTIL Z includes its UTC boundary date without timezone options');
+  const rule = Recur.parse('FREQ=DAILY;UNTIL=' + utcUntil);
   const out = Recur.expand(rule, '2026-03-01', '2026-03-01', '2026-03-31', { tz: 'America/New_York', startMin: 600 });
   // 10:00 NY = 15:00Z while EST; Mar 7 15:00Z == UNTIL → included; Mar 8 onward excluded
   eq(out, ['2026-03-01', '2026-03-02', '2026-03-03', '2026-03-04', '2026-03-05', '2026-03-06', '2026-03-07'],
