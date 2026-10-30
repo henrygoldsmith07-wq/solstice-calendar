@@ -63,6 +63,9 @@ const p2r = n => String(n).padStart(2, '0');
   eq(Recur.parse('FREQ=DAILY;UNTIL=20260305T080000Z').until.utc != null, true, 'until Z parsed as absolute');
   eq(Recur.parse('FREQ=DAILY;UNTIL=20260305').until.date, '2026-03-05', 'until date parsed');
   eq(Recur.parse('FREQ=DAILY;UNTIL=20260305T235900').until.min, 1439, 'until floating datetime parsed');
+  for (const until of ['20260230', '20261301', '20260924T240000', '20260924T106000', '20260924T105960Z']) {
+    ok(!Recur.parse('FREQ=DAILY;UNTIL=' + until).until, 'invalid until rejected: ' + until);
+  }
 }
 
 /* ---------------- expansion semantics ---------------- */
