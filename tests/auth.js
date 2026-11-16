@@ -31,7 +31,7 @@ const validClaims = (overrides = {}) => Object.assign({
 }, overrides);
 
 (async () => {
-const { issueSession, readSession } = await import('../api/_lib/session.js');
+const { issueSession, readSession, readCookies } = await import('../api/_lib/session.js');
 const { profileFromIdToken } = await import('../api/_lib/google.js');
 
 /* ---------------- session tokens ---------------- */
@@ -64,6 +64,21 @@ ok(readSession(issueSession('user-abc')) === 'user-abc', 'session: round-trips i
 for (const bad of [undefined, null, '', 'nodot', 'a.b', '....', 42, {}]) {
   ok(readSession(bad) === null, `session: rejects garbage (${String(bad)})`);
 }
+
+/* ---------------- cookie parsing ---------------- */
+{
+  const cookies = readCookies({ headers: { cookie: 'a=hello%20world; b=plain; c=%E2%9C%93' } });
+  ok(cookies.a === 'hello world' && cookies.b === 'plain' && cookies.c === '✓',
+    'cookies: decodes well-formed percent escapes');
+}
+{
+  // One malformed cookie must not fail the whole request: decodeURIComponent
+  // throws on a stray '%', which used to surface as a 500 from the handlers.
+  const cookies = readCookies({ headers: { cookie: 'bad=%E0%A4%A; good=ok' } });
+  ok(cookies.bad === '%E0%A4%A', 'cookies: keeps a malformed escape as its raw value');
+  ok(cookies.good === 'ok', 'cookies: a malformed escape does not lose other cookies');
+}
+ok(Object.keys(readCookies({ headers: {} })).length === 0, 'cookies: no header yields no cookies');
 
 /* ---------------- id_token claims ---------------- */
 {

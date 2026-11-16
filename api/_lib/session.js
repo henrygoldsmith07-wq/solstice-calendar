@@ -112,7 +112,15 @@ export function readCookies(req) {
   for (const part of header.split(';')) {
     const eq = part.indexOf('=');
     if (eq < 1) continue;
-    out[part.slice(0, eq).trim()] = decodeURIComponent(part.slice(eq + 1).trim());
+    const name = part.slice(0, eq).trim();
+    const raw = part.slice(eq + 1).trim();
+    // Session tokens are base64url and need no decoding. A stray cookie with a
+    // malformed percent-escape must not turn into a 500 for the whole request.
+    try {
+      out[name] = decodeURIComponent(raw);
+    } catch {
+      out[name] = raw;
+    }
   }
   return out;
 }
