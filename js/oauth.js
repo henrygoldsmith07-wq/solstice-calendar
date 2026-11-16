@@ -291,23 +291,34 @@ const OAuth = (() => {
     return rec;
   }
 
+  /* concurrent transports must not each fire a refresh with the same (possibly
+     about-to-be-rotated) token: one winner, everyone else re-reads the result. */
+  const inFlightRefresh = new Map();
+
   /* refresh where the provider issued a refresh token (§14); Google never does */
   async function refresh(provider) {
     const rec = read(provider);
     if (!rec || !rec.refreshToken) return false;
     const cfg = PROVIDERS[provider];
     if (!cfg || !cfg.tokenUrl) return false;
-    try {
-      const body = new URLSearchParams({ client_id: clientIds()[provider], grant_type: 'refresh_token', refresh_token: rec.refreshToken });
-      const r = await fetch(cfg.tokenUrl, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
-      const j = await r.json();
-      if (!r.ok || !j.access_token) return false;
-      /* §10 rotation: the provider may rotate refresh tokens — the newest one
-         is authoritative; the old is kept only when the response omits one. */
-      const newRefreshToken = j.refresh_token != null ? j.refresh_token : rec.refreshToken;
-      write(provider, { ...rec, token: j.access_token, expiresAt: Date.now() + (j.expires_in || 3600) * 1000, refreshToken: newRefreshToken });
-      return true;
-    } catch (e) { return false; }
+    const pending = inFlightRefresh.get(provider);
+    if (pending) return pending;
+    const work = (async () => {
+      try {
+        const body = new URLSearchParams({ client_id: clientIds()[provider], grant_type: 'refresh_token', refresh_token: rec.refreshToken });
+        const r = await fetch(cfg.tokenUrl, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+        const j = await r.json();
+        if (!r.ok || !j.access_token) return false;
+        /* §10 rotation: the provider may rotate refresh tokens — the newest one
+           is authoritative; the old is kept only when the response omits one. */
+        const newRefreshToken = j.refresh_token != null ? j.refresh_token : rec.refreshToken;
+        write(provider, { ...rec, token: j.access_token, expiresAt: Date.now() + (j.expires_in || 3600) * 1000, refreshToken: newRefreshToken });
+        return true;
+      } catch (e) { return false; }
+    })();
+    inFlightRefresh.set(provider, work);
+    try { return await work; }
+    finally { if (inFlightRefresh.get(provider) === work) inFlightRefresh.delete(provider); }
   }
 
   function authState(provider) {

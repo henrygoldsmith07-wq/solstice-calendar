@@ -43,6 +43,19 @@ for (const [line, label] of [
   ok(result.events.length === 1 && result.events[0].date === '2024-02-29', 'accept valid leap-day date');
 }
 
+{
+  // RFC 5545 permits quoted parameter values; several exporters quote TZID.
+  const quoted = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT',
+    'UID:test-quoted-tzid', 'DTSTART;TZID="America/New_York":20260923T090000',
+    'DTEND;TZID="America/New_York":20260923T100000', 'SUMMARY:Quoted zone',
+    'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const result = ICS.parse(quoted);
+  ok(result.events.length === 1, 'quoted TZID still imports the event');
+  ok(result.events[0].tz === 'America/New_York', 'quoted TZID is unwrapped to a valid zone');
+  ok(result.events[0].start === 540 && result.events[0].end === 600,
+    'quoted TZID keeps the wall-clock start and end times');
+}
+
 console.log(`ICS datetime validation: ${pass} passed`);
 
 process.exit(0);

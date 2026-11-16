@@ -9,14 +9,14 @@ function ok(cond, label) {
   else { fail++; console.error(`✗ ${label}`); }
 }
 
-function harness(fetchImpl) {
+function harness(fetchImpl, swHref) {
   const listeners = {};
   const puts = [];
   const matches = [];
   const cachedResponse = new Response('cached shell');
   const caches = {
     open: async () => ({
-      addAll: async () => {},
+      add: async () => {},
       put: async (req) => { puts.push(req.url); }
     }),
     keys: async () => [],
@@ -28,7 +28,7 @@ function harness(fetchImpl) {
     }
   };
   const self = {
-    location: { origin: 'https://calendar.example', href: 'https://calendar.example/sw.js' },
+    location: { origin: 'https://calendar.example', href: swHref || 'https://calendar.example/sw.js' },
     clients: { claim: async () => {} },
     skipWaiting: () => {},
     addEventListener: (type, fn) => { listeners[type] = fn; }
@@ -80,6 +80,55 @@ async function request(h, url, options = {}) {
     const res = await request(h, 'https://calendar.example/js/app.js');
     ok((await res.text()) === 'cached shell', 'offline shell asset still falls back to CacheStorage');
     ok(h.matches.some(x => x.endsWith('/js/app.js')), 'shell fallback reads the requested cached asset');
+  }
+
+  {
+    // A static site can be hosted under a subpath (GitHub Pages does this by
+    // default). Shell URLs must resolve against the service worker's own URL,
+    // not the origin root, or none of the precached assets match requests.
+    const h = harness(async () => new Response('ok', { status: 200 }),
+      'https://calendar.example/solstice/sw.js');
+    await request(h, 'https://calendar.example/solstice/js/app.js');
+    await new Promise(resolve => setImmediate(resolve));
+    ok(h.puts.includes('https://calendar.example/solstice/js/app.js'),
+      'subpath-hosted shell asset is recognised and cached');
+    ok(!h.puts.includes('https://calendar.example/js/app.js'),
+      'subpath host does not cache from the origin root');
+  }
+
+  {
+    // One failed precache fetch must not reject install and discard the whole
+    // offline shell; every other asset is still attempted.
+    const listeners = {};
+    let attempted = 0;
+    const context = {
+      self: {
+        location: { origin: 'https://calendar.example' },
+        clients: { claim: async () => {} },
+        skipWaiting() {},
+        addEventListener: (type, fn) => { listeners[type] = fn; }
+      },
+      caches: {
+        open: async () => ({
+          add: async path => {
+            attempted++;
+            if (path.includes('styles.css')) throw new Error('temporary 404');
+          }
+        }),
+        keys: async () => [],
+        delete: async () => true,
+        match: async () => undefined
+      },
+      console: { warn() {} },
+      URL, Response, Promise, Set
+    };
+    vm.createContext(context);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'sw.js'), 'utf8'), context);
+    let install;
+    listeners.install({ waitUntil: p => { install = Promise.resolve(p); } });
+    await install;
+    ok(attempted > 1, 'precache continues past one failing shell asset');
+    ok(true, 'install resolves instead of rejecting on a single asset failure');
   }
 
   console.log(`Service-worker cache isolation: ${pass} passed, ${fail} failed`);

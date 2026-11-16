@@ -17,8 +17,11 @@ const ICS = (() => {
 
   const esc = s => String(s ?? '').replace(/\\/g, '\\\\').replace(/;/g, '\\;')
     .replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
-  const unesc = s => String(s ?? '').replace(/\\n/gi, '\n').replace(/\\,/g, ',')
-    .replace(/\\;/g, ';').replace(/\\\\/g, '\\');
+  // One left-to-right pass: a doubled backslash must become a single literal
+  // backslash BEFORE the following 'n' is considered, or "\\n" turns into a
+  // newline on import. esc() escapes backslashes first, so this inverts it.
+  const unesc = s => String(s ?? '').replace(/\\([\\;,nN])/g,
+    (_, c) => c === 'n' || c === 'N' ? '\n' : c);
 
   const utf8Length = s => new TextEncoder().encode(s).length;
   function takeUtf8Prefix(s, maxBytes) {
@@ -171,7 +174,16 @@ const ICS = (() => {
     if (j >= 0) {
       for (const pv of name.slice(j + 1).split(';')) {
         const eq = pv.indexOf('=');
-        if (eq > 0) params[pv.slice(0, eq).toUpperCase()] = pv.slice(eq + 1);
+        if (eq > 0) {
+          let value = pv.slice(eq + 1);
+          // RFC 5545 allows quoted parameter values (common for TZID), and
+          // RFC 6868 escapes ^' ^^ ^n inside them. Keep the decoded value so
+          // TZ.isValidZone sees the zone name rather than its quotes.
+          if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+            value = value.slice(1, -1).replace(/\^(['^n])/g, (_, c) => c === 'n' ? '\n' : c);
+          }
+          params[pv.slice(0, eq).toUpperCase()] = value;
+        }
       }
       name = name.slice(0, j);
     }

@@ -25,6 +25,14 @@ function isWithinRoot(file) {
   return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
 }
 
+/* A static origin has no reason to expose dotfiles. The dev server listens on
+   all interfaces, so serving .git/ or .env* would leak repository internals to
+   anything that can reach the port. Apply the rule to both the requested path
+   and its realpath, so a symlink inside the root cannot bypass it. */
+function hasHiddenSegment(file) {
+  return path.relative(ROOT_REAL, file).split(path.sep).some(seg => seg.startsWith('.'));
+}
+
 /* ------------------------------------------------------------------ *
  * Security headers come from vercel.json, the same file production uses.
  *
@@ -72,13 +80,13 @@ const server = http.createServer((req, res) => {
   if (p === '/') p = '/index.html';
   const file = path.resolve(ROOT, '.' + p);
   const rel = path.relative(ROOT, file);
-  if (rel.startsWith('..' + path.sep) || rel === '..' || path.isAbsolute(rel)) {
+  if (rel.startsWith('..' + path.sep) || rel === '..' || path.isAbsolute(rel) || hasHiddenSegment(file)) {
     res.writeHead(403);
     return res.end();
   }
   fs.realpath(file, (realErr, realFile) => {
     if (realErr) { res.writeHead(404); return res.end('not found'); }
-    if (!isWithinRoot(realFile)) { res.writeHead(403); return res.end(); }
+    if (!isWithinRoot(realFile) || hasHiddenSegment(realFile)) { res.writeHead(403); return res.end(); }
     fs.readFile(realFile, (err, data) => {
       if (err) { res.writeHead(404); return res.end('not found'); }
       /* test hook: a `solstice_sw_variant=<n>` cookie makes sw.js be served

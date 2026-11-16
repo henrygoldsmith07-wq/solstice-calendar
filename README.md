@@ -54,7 +54,7 @@ vercel --prod   # production
 Included deploy config:
 - `vercel.json` — `framework: null` (disables framework auto-detection so
   Vercel never tries to build this as a Node/Vite/Playwright project),
-  `buildCommand: ""` (no build), `installCommand: "npm ci"` (deterministic
+  `buildCommand: "npm run build"` (a deliberate no-op script, see `package.json`), `installCommand: "npm ci"` (deterministic
   from the lockfile) and `outputDirectory: "."`. Together these keep the
   deploy a **pure static site**. Also carries security + cache headers (the
   app shell `/` and `sw.js` stay fresh so updates land immediately).

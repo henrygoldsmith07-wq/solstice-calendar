@@ -54,11 +54,20 @@ function waitForServer(child) {
       throw new Error(`encoded traversal was not blocked (status ${traversal.status})`);
     }
 
+    // Dotfiles must not be reachable, including encoded traversal attempts.
+    for (const hidden of ['/.git/config', '/.env.example', '/%2Egit/config',
+      '/%2e%2e%2f' + encodeURIComponent(path.basename(ROOT) + '/.git/config')]) {
+      const r = await request(port, hidden);
+      if (r.status !== 403 || /\[core\]|DATABASE_URL|ref: /.test(r.body)) {
+        throw new Error(`hidden path was not blocked: ${hidden} (status ${r.status})`);
+      }
+    }
+
     const normal = await request(port, '/manifest.webmanifest');
     if (normal.status !== 200 || !normal.body.includes('Solstice')) {
       throw new Error(`normal in-root request failed (status ${normal.status})`);
     }
-    console.log('server containment: 2 passed, 0 failed');
+    console.log('server containment: 6 passed, 0 failed');
   } finally {
     child.kill();
     fs.rmSync(leakPath, { force: true });

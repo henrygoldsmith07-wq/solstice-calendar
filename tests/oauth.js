@@ -93,6 +93,32 @@ const ok = (c, l) => { if (c) pass++; else { fail++; console.error('✗ ' + l); 
     globalThis.fetch = realFetch;
   }
 
+  /* ---------- concurrent expiry: one refresh, not one per request ---------- */
+  {
+    seed('microsoft', { token: 'old', expiresAt: Date.now() - 1000, refreshToken: 'RT-A' });
+    let refreshCalls = 0;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts) => {
+      if (String(url).includes('login.microsoftonline.com')) {
+        refreshCalls++;
+        // A slow token endpoint makes both requests see the expired record.
+        await new Promise(resolve => setTimeout(resolve, 20));
+        return { ok: true, json: async () => ({ access_token: 'shared-new', expires_in: 3600, refresh_token: 'RT-B' }) };
+      }
+      if (String(url).includes('graph.microsoft.com')) return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({}) };
+      return realFetch(url, opts);
+    };
+    const t = OAuth.transport('microsoft');
+    await Promise.all([
+      t.fetch('https://graph.microsoft.com/v1.0/me'),
+      t.fetch('https://graph.microsoft.com/v1.0/users')
+    ]);
+    eq(refreshCalls, 1, 'simultaneous expired requests share one token refresh');
+    eq(OAuth.read('microsoft').token, 'shared-new', 'both requests end up with the refreshed token');
+    eq(OAuth.read('microsoft').refreshToken, 'RT-B', 'a single rotation is persisted');
+    globalThis.fetch = realFetch;
+  }
+
   /* ---------- §11 revoked refresh token ---------- */
   {
     seed('microsoft', { token: 'x', expiresAt: Date.now() - 1000, refreshToken: 'RT-REVOKED' });

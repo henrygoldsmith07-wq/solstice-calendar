@@ -10,13 +10,22 @@ const SHELL = [
   './js/boot.js', './js/credentials.js', './js/util.js', './js/tz.js', './js/recurrence.js', './js/scheduler.js', './js/analytics.js', './js/learning.js', './js/explain.js', './js/idb.js', './js/holidays.js', './js/store.js', './js/planning.js', './js/ledger.js', './js/recovery.js', './js/monitor.js', './js/plan-status.js', './js/advisor.js', './js/nlp.js', './js/ai.js', './js/intent.js', './js/subscriptions.js', './js/ics.js',
   './js/public-config.js', './js/oauth.js', './js/sync-dates.js', './js/sync-recurrence.js', './js/sync.js', './js/routines.js', './js/inbox.js', './js/projects.js', './js/calibration.js', './js/account.js', './js/pressure.js', './js/views.js', './js/ui.js', './js/ui-tasks.js', './js/weekly-review.js', './js/onboarding.js', './js/inbox-ui.js', './js/repair-ui.js', './js/projects-ui.js', './js/reminders.js', './js/reminder-status.js', './js/assistant.js', './js/today.js', './js/simulator.js', './js/health.js', './js/app.js'
 ];
-const SHELL_URLS = new Set(SHELL.map(path => new URL(path, self.location.origin + '/').href));
+/* SHELL entries are relative to this worker, not the origin root. Resolving
+   against origin + '/' breaks every asset when the app is hosted under a
+   subpath (GitHub Pages' default /<repo>/, for example). */
+const SW_BASE = self.location.href || (self.location.origin + '/sw.js');
+const SHELL_URLS = new Set(SHELL.map(path => new URL(path, SW_BASE).href));
 
 /* §13: install only precaches — the worker WAITS instead of taking over,
    so an active execution session is never interrupted by an update. The
    page decides when it is safe and sends SKIP_WAITING. */
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)));
+  // A single missing or briefly failing asset must not abort the whole
+  // precache and leave the previous offline shell in place. Cache what we can;
+  // runtime fetches fill any gaps on the next online visit.
+  e.waitUntil(caches.open(CACHE).then(c => Promise.all(SHELL.map(async path => {
+    try { await c.add(path); } catch (error) { console.warn('[sw] precache skipped', path, error); }
+  }))));
 });
 
 self.addEventListener('message', e => {

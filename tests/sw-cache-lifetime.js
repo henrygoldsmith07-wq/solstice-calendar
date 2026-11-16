@@ -35,7 +35,7 @@ function deferred() {
     caches: {
       async open() {
         return {
-          addAll: async () => {},
+          add: async () => {},
           put() { putStarted = true; return put.promise; }
         };
       },

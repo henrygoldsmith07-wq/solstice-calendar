@@ -28,7 +28,7 @@ const context = {
     addEventListener(type, fn) { listeners[type] = fn; }
   },
   caches: {
-    open: async () => ({ addAll: async () => {}, put: async () => {} }),
+    open: async () => ({ add: async () => {}, put: async () => {} }),
     keys: async () => [],
     delete: async () => true,
     async match(key) {

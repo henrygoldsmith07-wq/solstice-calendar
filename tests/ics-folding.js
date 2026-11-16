@@ -12,7 +12,10 @@ const { U, Store, ICS } = globalThis;
 
 (async () => {
   await Store.ready;
-  const title = '会議📅'.repeat(30) + ' — résumé café';
+  // A literal backslash-n, real newline, comma and semicolon all have to
+  // survive export -> fold -> import unchanged.
+  const title = '会議📅'.repeat(30) + ' — résumé café' +
+    String.raw`\n` + '\n' + ',;\\';
   const cal = Store.cals()[0] || Store.addCal('Test', '#4263eb');
   const ev = Store.normalize({
     id: U.uid(), uid: U.uid(), calId: cal.id,

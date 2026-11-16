@@ -17,7 +17,7 @@ const vm = require('vm');
   const caches = {
     keys: async () => ['solstice-v15', 'shared-shell-v2', 'solstice-v17', 'another-app-cache'],
     delete: async key => { deleted.push(key); return true; },
-    open: async () => ({ addAll: async () => {}, put: async () => {} }),
+    open: async () => ({ add: async () => {}, put: async () => {} }),
     match: async () => null
   };
   const context = vm.createContext({ self, caches, URL, Response, fetch: async () => { throw new Error('unused'); } });
