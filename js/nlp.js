@@ -144,29 +144,41 @@ const NLP = (() => {
     const rangeRe = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:-|–|—|\bto\b|\buntil\b|\btill\b)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i;
     let m2 = s.match(rangeRe);
     if (m2) {
-      t1 = toMin24(m2[1], m2[2], m2[3] || m2[6]);
-      t2 = toMin24(m2[4], m2[5], m2[6] || m2[3]);
-      if (t2 <= t1) t2 += 12 * 60; // "2-1" unlikely; guard
-      hasTime = true;
-      s = s.replace(m2[0], ' ');
-      note(m2[0].trim());
+      const from = toMin24(m2[1], m2[2], m2[3] || m2[6]);
+      const to = toMin24(m2[4], m2[5], m2[6] || m2[3]);
+      // An impossible clock value is not a time: leave the words in the title
+      // rather than silently creating an event at minute 1500 or 9:99.
+      if (validTime(from) && validTime(to)) {
+        t1 = from;
+        t2 = to;
+        if (t2 <= t1) t2 += 12 * 60; // "2-1" unlikely; guard
+        hasTime = true;
+        s = s.replace(m2[0], ' ');
+        note(m2[0].trim());
+      }
     } else if (noonMid) {
       t1 = /midnight/i.test(noonMid[1]) ? 0 : 12 * 60;
       hasTime = true;
       s = s.replace(noonMid[0], ' ');
       note(noonMid[0].trim());
     } else if (timeWord) {
-      t1 = toMin24(timeWord[1], timeWord[2], timeWord[3]);
-      hasTime = true;
-      s = s.replace(timeWord[0], ' ');
-      note(timeWord[0].trim());
+      const parsed = toMin24(timeWord[1], timeWord[2], timeWord[3]);
+      if (validTime(parsed)) {
+        t1 = parsed;
+        hasTime = true;
+        s = s.replace(timeWord[0], ' ');
+        note(timeWord[0].trim());
+      }
       // look for a second time right after ("from 9 to 10" already covered; "9 am to 10" covered)
     } else if ((m2 = s.match(/\b(\d{1,2}):(\d{2})\b/))) {
       // bare colon time: "9:30", "14:05"
-      t1 = toMin24(m2[1], m2[2], null);
-      hasTime = true;
-      s = s.replace(m2[0], ' ');
-      note(m2[0].trim());
+      const parsed = toMin24(m2[1], m2[2], null);
+      if (validTime(parsed)) {
+        t1 = parsed;
+        hasTime = true;
+        s = s.replace(m2[0], ' ');
+        note(m2[0].trim());
+      }
     }
 
     /* ---- duration ---- */
@@ -245,6 +257,8 @@ const NLP = (() => {
 
   function hasEndDateWords(s) { return /\buntil|–|—|to\b/i.test(s); }
 
+  const validTime = v => Number.isInteger(v) && v >= 0 && v < 1440;
+
   function toMin24(hStr, mStr, ap) {
     let h = parseInt(hStr, 10);
     const m = mStr ? parseInt(mStr, 10) : 0;
@@ -256,6 +270,7 @@ const NLP = (() => {
       // bare hour like "at 3" or "2-4" → afternoon; "9-11" stays morning
       h += 12;
     }
+    if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
     return h * 60 + m;
   }
 

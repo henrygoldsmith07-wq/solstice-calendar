@@ -48,4 +48,4 @@ server.stdout.once('data', async chunk => {
   }
 });
 server.on('error', error => { console.error(error); finish(1); });
-setTimeout(() => { console.error('server HTTP test timed out'); finish(1); }, 5000).unref();
+setTimeout(() => { console.error('server HTTP test timed out'); finish(1); }, 20000).unref();

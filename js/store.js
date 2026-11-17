@@ -2037,8 +2037,13 @@ const Store = (() => {
       db.events = db.events.filter(e => e.subId !== subId);
       const calId = subCalId(subId);
       parsedEvents.forEach((e, i) => {
-        e.id = subId + ':' + (e.uid || i);
-        e.uid = e.id;
+        // Feed UIDs are not guaranteed to be unique (malformed or merged feeds
+        // can repeat one). Use the row position as the local key so two events
+        // can never collapse onto the same id, and keep any provider UID as
+        // metadata for debugging.
+        const feedUid = e.uid;
+        e.id = subId + ':' + i;
+        e.uid = feedUid || e.id;
         e.calId = calId;
         e.subId = subId;
         db.events.push(normalize(e));

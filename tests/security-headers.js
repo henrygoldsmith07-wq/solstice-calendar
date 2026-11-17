@@ -160,7 +160,11 @@ for (const s of ['/', '/sw.js', '/(js|css)/(.*)']) {
     if (res) {
       const served = res.headers.get('content-security-policy');
       ok(!!served, 'the local server serves a Content-Security-Policy');
-      eq(served, csp, 'local and production CSP are byte-identical (browser tests really exercise it)');
+      const devCsp = csp.split(';').map(s => s.trim())
+        .filter(s => s !== 'upgrade-insecure-requests').join('; ');
+      eq(served, devCsp, 'local CSP matches production except the HTTP-dev upgrade directive');
+      ok(!served.includes('upgrade-insecure-requests'), 'local HTTP dev does not force HTTPS upgrades');
+      ok(csp.includes('upgrade-insecure-requests'), 'production CSP still upgrades insecure requests');
       eq(res.headers.get('x-content-type-options'), 'nosniff', 'local server sends X-Content-Type-Options');
       ok(!!res.headers.get('permissions-policy'), 'local server sends a Permissions-Policy');
     }

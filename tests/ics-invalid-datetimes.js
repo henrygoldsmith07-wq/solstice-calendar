@@ -56,6 +56,18 @@ for (const [line, label] of [
     'quoted TZID keeps the wall-clock start and end times');
 }
 
+{
+  // RFC 5545 DURATION may carry seconds. The app works in whole minutes, so
+  // a 30-second block must still be representable rather than vanishing.
+  const cal = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT',
+    'UID:duration-seconds', 'DTSTART:20260923T090000', 'DURATION:PT30S',
+    'SUMMARY:Short task', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const result = ICS.parse(cal);
+  ok(result.events.length === 1, 'seconds-only duration still imports the event');
+  ok(result.events[0].end === result.events[0].start + 1,
+    '30-second duration rounds up to a one-minute block');
+}
+
 console.log(`ICS datetime validation: ${pass} passed`);
 
 process.exit(0);

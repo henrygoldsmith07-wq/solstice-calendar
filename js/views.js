@@ -1056,10 +1056,15 @@ const Views = (() => {
     for (const [v, label] of VIEW_TABS) {
       host.append(U.el('button', {
         class: v === S.view ? 'active' : '',
-        role: 'tab', 'aria-selected': v === S.view,
+        id: 'view-tab-' + v,
+        role: 'tab', 'aria-selected': v === S.view, 'aria-controls': 'view',
         onclick: () => setView(v)
       }, label));
     }
+    // A tablist needs each tab to control a panel, and the panel to name the
+    // tab it belongs to; otherwise assistive tech cannot follow the selection.
+    const panel = U.$('#view');
+    if (panel) panel.setAttribute('aria-labelledby', 'view-tab-' + S.view);
   }
 
   function render() {

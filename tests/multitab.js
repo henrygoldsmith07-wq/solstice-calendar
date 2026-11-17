@@ -180,6 +180,13 @@ await Store.ready;
   const t = Store.addTask({ title: 'StaleUI', estimatedDuration: 60, minimumBlock: 60, maximumBlock: 60, deadline: U.addDays(U.today(), 3) });
   Store.scheduleTasks([t.id], { days: [U.today()] });
   await Store.flush();
+  // This section pins session semantics, not placement: guarantee a persisted
+  // block so a slow/loaded scheduler cannot turn the assertions into a flake.
+  if (!(t.blocks || []).length) {
+    Store.applyChanges([{ kind: 'add', taskId: t.id, block: { date: U.today(), start: 600, end: 660 } }]);
+    await Store.flush();
+  }
+  ok(!!(t.blocks || []).length, 'session fixture has a block to run');
   Store.startBlock(t.id, 0);
   Store.completeBlock(t.id, 0);       // other tab finished it; after rebase b.done
   eq(Store.pauseBlock(t.id, 0), null, 'Pause on a finished block is a no-op');

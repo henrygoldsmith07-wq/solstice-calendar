@@ -190,6 +190,26 @@ Subs._setFetch(async (url, init) => {
   ok(typeof Store.isReadOnlyEvent === 'function', 'guard API exported');
 }
 
+/* ---------------- duplicate UIDs must not collide on one id ---------------- */
+
+{
+  const duplicateFeed = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Fixture//EN',
+    'BEGIN:VEVENT', 'UID:dup@a', 'DTSTART:20260901T090000', 'DTEND:20260901T094500',
+    'SUMMARY:First', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:dup@a', 'DTSTART:20260902T090000', 'DTEND:20260902T094500',
+    'SUMMARY:Second', 'END:VEVENT',
+    'END:VCALENDAR'
+  ].join('\r\n');
+  responses.unshift({ text: duplicateFeed });
+  const s = Store.addSub({ name: 'Duplicate UIDs', url: 'https://x.example/dup.ics', refreshMinutes: 0 });
+  const r = await Subs.syncOne(Store.getSub(s.id));
+  const evs = Store.events().filter(e => e.subId === s.id);
+  ok(r.ok, 'duplicate-UID feed still syncs');
+  eq(evs.length, 2, 'both feed events are kept');
+  eq(new Set(evs.map(e => e.id)).size, 2, 'each imported event gets a distinct id');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

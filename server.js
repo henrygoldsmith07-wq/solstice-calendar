@@ -53,6 +53,14 @@ function loadSecurityHeaders() {
     const rule = (config.headers || []).find(h => h.source === '/(.*)');
     const out = {};
     for (const h of (rule && rule.headers) || []) out[h.key] = h.value;
+    /* Production is HTTPS and should upgrade insecure requests. This local
+       server is HTTP-only: WebKit honours upgrade-insecure-requests even on
+       localhost, silently rewriting every subresource to https and leaving the
+       app unbootable. Chromium exempts localhost, which hid the problem. */
+    if (out['Content-Security-Policy']) {
+      out['Content-Security-Policy'] = out['Content-Security-Policy']
+        .split(';').map(s => s.trim()).filter(s => s !== 'upgrade-insecure-requests').join('; ');
+    }
     return out;
   } catch {
     // A missing or unreadable vercel.json must not stop the app from running

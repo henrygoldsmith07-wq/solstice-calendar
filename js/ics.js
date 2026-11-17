@@ -220,7 +220,12 @@ const ICS = (() => {
   function parseDuration(v) {
     const m = v.match(/^([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/);
     if (!m) return null;
-    let min = ((+m[2] || 0) * 7 * 24 * 60) + ((+m[3] || 0) * 1440) + ((+m[4] || 0) * 60) + (+m[5] || 0);
+    // The calendar stores whole minutes. Include the RFC 5545 seconds field
+    // and round the total once, so PT30S becomes one minute instead of zero.
+    const min = Math.round(
+      ((+m[2] || 0) * 7 * 24 * 60) + ((+m[3] || 0) * 1440) + ((+m[4] || 0) * 60)
+      + (+m[5] || 0) + ((+m[6] || 0) / 60)
+    );
     return m[1] === '-' ? -min : min;
   }
 

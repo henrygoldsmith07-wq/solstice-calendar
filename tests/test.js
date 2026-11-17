@@ -310,6 +310,14 @@ const NOW = { today: '2026-08-21', nowMin: 600, defaultDur: 60 }; // Friday 10:0
   eq([p.title, p.date, p.start, p.end, p.recur], ['Lunch with Sam', '2026-08-22', 750, 810, null], 'nlp: lunch tomorrow');
 }
 {
+  // Impossible clock values must not silently become real start times.
+  const badHour = NLP.parse('Coffee tomorrow 25:00', NOW);
+  ok(badHour.start == null, 'nlp: hour 25 is not accepted as a start time');
+  ok(/25:00/.test(badHour.title), 'nlp: invalid time stays in the title for review');
+  const badMinute = NLP.parse('Coffee tomorrow 9:99', NOW);
+  ok(badMinute.start == null, 'nlp: minute 99 is not accepted as a start time');
+}
+{
   const p = NLP.parse('Team standup every weekday 9:15-9:30', NOW);
   eq([p.title, p.start, p.end], ['Team standup', 555, 570], 'nlp: weekday standup times');
   // 9:15 already passed at 10:00 → anchor snaps to the next weekday

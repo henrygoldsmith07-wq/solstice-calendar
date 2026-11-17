@@ -24,6 +24,7 @@ const UI = (() => {
   /* ---------------- overlay stack (Esc closes top) ---------------- */
 
   const closeStack = [];
+  let modalTitleSeq = 0;
   function pushClose(fn) { closeStack.push(fn); }
   function closeTop() { const f = closeStack.pop(); if (f) { f(); return true; } return false; }
 
@@ -34,9 +35,49 @@ const UI = (() => {
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
     modal.append(content);
+    // A dialog without an accessible name is announced as just "dialog".
+    // Most callers have a visible heading, but some fill their content AFTER
+    // openModal returns, so keep watching until a heading arrives.
+    const nameFromHeading = () => {
+      const heading = modal.querySelector('h1, h2, h3');
+      if (!heading) return false;
+      if (!heading.id) heading.id = 'modal-title-' + (++modalTitleSeq);
+      modal.setAttribute('aria-labelledby', heading.id);
+      return true;
+    };
+    let titleObserver = null;
+    const nameDialog = () => {
+      if (modal.hasAttribute('aria-label') || modal.hasAttribute('aria-labelledby')) return true;
+      if (nameFromHeading()) return true;
+      if (!titleObserver && typeof MutationObserver !== 'undefined') {
+        titleObserver = new MutationObserver(() => {
+          if (nameDialog() && titleObserver) { titleObserver.disconnect(); titleObserver = null; }
+        });
+        titleObserver.observe(modal, { childList: true, subtree: true });
+      }
+      return false;
+    };
+    nameDialog();
     scrim.append(modal);
+    /* Keep keyboard focus inside the dialog. Callers fill content both before
+       and after openModal returns, so resolve the focusable set on each Tab. */
+    const focusable = () => [...modal.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), ' +
+      'textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+    )].filter(el => el.getClientRects && el.getClientRects().length);
+    scrim.addEventListener('keydown', e => {
+      if (e.key !== 'Tab') return;
+      const items = focusable();
+      if (!items.length) { e.preventDefault(); return; }
+      const first = items[0], last = items[items.length - 1];
+      const active = document.activeElement;
+      if (!modal.contains(active)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+      else if (e.shiftKey && active === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
+    });
     scrim.addEventListener('pointerdown', e => { if (e.target === scrim) close(); });
     const close = () => {
+      if (titleObserver) { titleObserver.disconnect(); titleObserver = null; }
       scrim.remove();
       const i = closeStack.indexOf(close);
       if (i >= 0) closeStack.splice(i, 1);
@@ -46,6 +87,8 @@ const UI = (() => {
     };
     pushClose(close);
     document.body.append(scrim);
+    const first = focusable()[0];
+    if (first) { try { first.focus({ preventScroll: true }); } catch (e) { first.focus(); } }
     return { scrim, modal, close };
   }
 
@@ -798,7 +841,7 @@ const UI = (() => {
     const tzSecSel = mkSel(secTzOpts, s.secondaryTz || '', v => Store.setSetting('secondaryTz', v));
 
     const subBtn = U.el('button', { class: 'btn' }, 'Manage…');
-    subBtn.addEventListener('click', () => openSubManager());
+    subBtn.addEventListener('click', () => { closeTop(); openSubManager(); });
     const syncBtn = U.el('button', { class: 'btn' }, 'Manage…');
     syncBtn.addEventListener('click', () => { closeTop(); openSyncManager(); });
     const syncSel = mkSel([['0', 'Off'], ['15', 'Every 15 min'], ['60', 'Hourly'], ['360', 'Every 6 h']],
@@ -1481,10 +1524,14 @@ const UI = (() => {
   /* ---------------- search ---------------- */
 
   function highlight(text, q) {
+    const escapedQ = U.escapeHtml(q || '');
     const t = U.escapeHtml(text || '');
-    const i = t.toLowerCase().indexOf(U.escapeHtml(q).toLowerCase());
+    // Both the position and the length must refer to the escaped string:
+    // searching for "&" matches "&amp;", four characters, not one.
+    const i = escapedQ ? t.toLowerCase().indexOf(escapedQ.toLowerCase()) : -1;
     if (i < 0) return t;
-    return t.slice(0, i) + '<mark>' + t.slice(i, i + q.length) + '</mark>' + t.slice(i + q.length);
+    return t.slice(0, i) + '<mark>' + t.slice(i, i + escapedQ.length) + '</mark>'
+      + t.slice(i + escapedQ.length);
   }
 
   function initSearch() {
@@ -1541,10 +1588,11 @@ const UI = (() => {
 
   const PROVIDER_LABEL = { google: 'Google Calendar', microsoft: 'Outlook / Microsoft 365' };
   const SYNC_PRIVACY_NOTE =
-    'Sync is optional and off until you connect. Your OAuth token stays in this browser ' +
-    '(localStorage) and is sent only to the provider you connect, for exactly these calls: ' +
-    'list calendars, incremental pull, and push create/update/delete of events you sync. ' +
-    'Solstice has no server; tasks, blocks, outcomes and predictions never leave the browser.';
+    'Sync is optional and off until you connect. Your OAuth token is session-scoped in ' +
+    'this browser (sessionStorage) and is sent only to the provider you connect, for exactly ' +
+    'these calls: list calendars, incremental pull, and push create/update/delete of events ' +
+    'you sync. These connectors need no Solstice server; tasks, blocks, outcomes and ' +
+    'predictions never leave the browser.';
 
   function openSyncManager() {
     const listEl = U.el('div', { class: 'modal-body' });

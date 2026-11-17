@@ -738,8 +738,10 @@ const Today = (() => {
       U.el('div', { class: 'eod-label' }, 'End of day'),
       U.el('div', { class: 'eod-row' },
         U.el('span', null, `Done ${U.fmtDur(doneMin)} · logged actual ${U.fmtDur(actualMin)}`),
-        U.el('span', { class: 'eod-verdict' }, verdict)),
-      skipped ? U.el('small', { class: 'eod-note' }, `${skipped} session(s) skipped — reasons saved for replanning.`) : null);
+        U.el('span', { class: 'eod-verdict' }, verdict)));
+    // Native append() stringifies null; only add the note when it exists.
+    if (skipped) sec.append(U.el('small', { class: 'eod-note' },
+      `${skipped} session(s) skipped — reasons saved for replanning.`));
     return sec;
   }
 
