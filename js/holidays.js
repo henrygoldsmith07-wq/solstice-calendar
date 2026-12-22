@@ -119,9 +119,9 @@ const Holidays = (() => {
       { date: U().addDays(easter(y), -2), name: 'Good Friday' },
       { date: U().addDays(easter(y), 1), name: 'Easter Monday' },
       { date: `${y}-04-25`, name: 'ANZAC Day' },
-      { date: nthDow(y, 5, 1, 1), name: 'King’s Birthday' },
-      { date: nthDow(y, 11, 1, 4), name: 'Christmas Day' },
-      { date: U().addDays(nthDow(y, 11, 1, 4), 1), name: 'Boxing Day' }
+      { date: nthDow(y, 5, 1, 2), name: 'King’s Birthday' },
+      { date: `${y}-12-25`, name: 'Christmas Day' },
+      { date: `${y}-12-26`, name: 'Boxing Day' }
     ];
   }
   function deHolidays(y) {
