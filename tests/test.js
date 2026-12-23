@@ -368,6 +368,44 @@ const NOW = { today: '2026-08-21', nowMin: 600, defaultDur: 60 }; // Friday 10:0
   const p = NLP.parse('Flight to NYC 8/25 6:00-9:30am note bring headphones', NOW);
   eq([p.title, p.date, p.start, p.end, p.notes], ['Flight to NYC', '2026-08-25', 360, 570, 'bring headphones'], 'nlp: flight + note');
 }
+{
+  // Impossible calendar dates must never become ghost events: the parser
+  // either finds the next real occurrence or leaves the text in the title.
+  const bad = [
+    ['Dentist 13/45', 'Dentist 13/45'],
+    ['Dentist 9/31', 'Dentist 9/31'],
+    ['Dentist feb 30', 'Dentist feb 30'],
+    ['Gym 2026-02-31', 'Gym 2026-02-31']
+  ];
+  for (const [txt, title] of bad) {
+    const p = NLP.parse(txt, NOW);
+    eq([p.date, p.title], [NOW.today, title], `nlp: impossible date stays in title (${txt})`);
+  }
+  const feb = { today: '2026-02-01', nowMin: 600, defaultDur: 60 };
+  eq(NLP.parse('Pay rent on the 31st', feb).date, '2026-03-31', 'nlp: the 31st skips February');
+  eq(NLP.parse('Pay rent on the 30th', feb).date, '2026-03-30', 'nlp: the 30th skips February');
+  eq(NLP.parse('Pay rent on the 31st', { today: '2026-04-01', nowMin: 600 }).date, '2026-05-31', 'nlp: the 31st skips April');
+  const dec = { today: '2026-12-23', nowMin: 600, defaultDur: 60 };
+  eq(NLP.parse('Dentist feb 29', dec).date, '2028-02-29', 'nlp: feb 29 rolls to the next leap year');
+  eq(NLP.parse('Dentist 2/29', dec).date, '2028-02-29', 'nlp: 2/29 rolls to the next leap year');
+  const badLeap = NLP.parse('Dentist 2/29/2026', dec);
+  eq([badLeap.date, badLeap.title], [dec.today, 'Dentist 2/29/2026'], 'nlp: explicit non-leap 2/29 is rejected');
+  eq(NLP.parse('Dentist 9/12', dec).date, '2027-09-12', 'nlp: past numeric date rolls to next year');
+  const ny = NLP.parse('Conference 12/30-1/2', dec);
+  eq([ny.date, ny.enddate], ['2026-12-30', '2027-01-02'], 'nlp: numeric range crosses the year');
+  const ny2 = NLP.parse('Retreat dec 30 to jan 2', dec);
+  eq([ny2.date, ny2.enddate], ['2026-12-30', '2027-01-02'], 'nlp: named range crosses the year');
+}
+{
+  // "this weekend" on a Saturday or Sunday is today, not next week.
+  const sat = { today: '2026-12-26', nowMin: 600, defaultDur: 60 };
+  const sun = { today: '2026-12-27', nowMin: 600, defaultDur: 60 };
+  const mon = { today: '2026-12-21', nowMin: 600, defaultDur: 60 };
+  eq(NLP.parse('Gym this weekend', sat).date, '2026-12-26', 'nlp: this weekend on Saturday is today');
+  eq(NLP.parse('Gym this weekend', sun).date, '2026-12-27', 'nlp: this weekend on Sunday is today');
+  eq(NLP.parse('Gym this weekend', mon).date, '2026-12-26', 'nlp: this weekend on Monday is the coming Saturday');
+  eq(NLP.parse('Gym next weekend', sat).date, '2027-01-02', 'nlp: next weekend on Saturday is the following Saturday');
+}
 
 /* ---------------- ICS ---------------- */
 
