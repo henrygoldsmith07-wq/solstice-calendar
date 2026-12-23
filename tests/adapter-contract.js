@@ -8,6 +8,8 @@ globalThis.localStorage = { s: {}, getItem(k) { return k in this.s ? this.s[k] :
 for (const f of ['credentials.js', 'util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'analytics.js', 'learning.js', 'idb.js', 'holidays.js', 'store.js', 'planning.js', 'ledger.js', 'recovery.js', 'monitor.js', 'sync-dates.js', 'sync-recurrence.js', 'sync.js']) require(__dirname + '/../js/' + f);
 const U = globalThis.U, Store = globalThis.Store, Sync = globalThis.Sync;
 const GA = globalThis.SyncAdapters.google, MA = globalThis.SyncAdapters.microsoft;
+const { freezeClock, FIXED_TODAY } = require('./fixtures/clock');
+freezeClock(U, { today: FIXED_TODAY });
 U.nowMin = () => 8 * 60;
 
 let pass = 0, fail = 0;
@@ -272,7 +274,6 @@ const CAL = 'cal@example.com';
   patch = Sync._internal.applyRemoteToLocal(row);
   eq(patch.start, null, 'recurring all-day imports as all-day, not midnight timed');
 }
-  process.exit(fail ? 1 : 0);
 /* ---------- §26 freshness trust state ---------- */
 {
   const f = Sync.freshness('google', 'no-such-cal');
@@ -281,7 +282,6 @@ const CAL = 'cal@example.com';
   eq(disconnected.state, 'disconnected', 'disconnected is its own state');
   ok(typeof Sync.worstFreshness === 'function', 'worst-freshness helper exposed for the warning UX');
 }
-  process.exit(fail ? 1 : 0);
 /* ---------- §22 Microsoft calendar-list pagination ---------- */
 {
   const multi = httpScript([
@@ -301,4 +301,6 @@ const CAL = 'cal@example.com';
   ok(threw && threw.code === 'outage', 'ms calendarList second-page failure surfaces');
 }
 
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
