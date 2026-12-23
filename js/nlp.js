@@ -11,6 +11,16 @@ const NLP = (() => {
 
   const MON_FULL = U.MONTHS.map(m => m.toLowerCase());
 
+  /* A real calendar date only — never a string like 2026-02-31 that Date
+     would silently roll into March and no view would ever render. */
+  const isRealYmd = (y, m, d) => {
+    if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
+    if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+    const probe = new Date(Date.UTC(y, m - 1, d));
+    return probe.getUTCFullYear() === y && probe.getUTCMonth() === m - 1 && probe.getUTCDate() === d;
+  };
+  const ymdStr = (y, m, d) => isRealYmd(y, m, d) ? `${y}-${U.pad2(m)}-${U.pad2(d)}` : null;
+
   function parse(text, ctx = {}) {
     const res = {
       ok: false, title: text.trim(), date: null, enddate: null,
@@ -76,32 +86,66 @@ const NLP = (() => {
     else if ((m = s.match(/\bin\s+(\d+)\s+days?\b/i))) { date = U.addDays(today, +m[1]); }
     else if ((m = s.match(/\bthis\s+weekend\b|\bnext\s+weekend\b/i))) {
       const dow = U.dowOf(today);
-      const sat = U.addDays(today, (6 - dow + 7) % 7 || 7);
-      date = sat;
+      const isNext = /\bnext\b/i.test(m[0]);
+      if (!isNext && (dow === 6 || dow === 0)) date = today;
+      else date = U.addDays(today, (6 - dow + 7) % 7 || 7);
     }
     // date ranges: "9/12-9/14", "aug 28 - aug 30", "aug 28-30"
     else if ((m = s.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\s*(?:-|–|—|\bto\b)\s*(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/))) {
-      let y = m[3] ? +m[3] : +today.slice(0, 4); if (y < 100) y += 2000;
-      let y2 = m[6] ? +m[6] : y; if (y2 < 100) y2 += 2000;
-      date = `${y}-${U.pad2(+m[1])}-${U.pad2(+m[2])}`;
-      endDate = `${y2}-${U.pad2(+m[4])}-${U.pad2(+m[5])}`;
+      const y1 = m[3] ? (+m[3] < 100 ? +m[3] + 2000 : +m[3]) : null;
+      const y2 = m[6] ? (+m[6] < 100 ? +m[6] + 2000 : +m[6]) : null;
+      let d1 = null, d2 = null;
+      if (y1 != null) {
+        d1 = ymdStr(y1, +m[1], +m[2]);
+        d2 = ymdStr(y2 != null ? y2 : y1, +m[4], +m[5]);
+      } else {
+        for (let y = +today.slice(0, 4), i = 0; i < 8 && !d1; i++, y++) {
+          const cand = ymdStr(y, +m[1], +m[2]);
+          if (cand && cand >= today) d1 = cand;
+        }
+        if (d1) {
+          const y = +d1.slice(0, 4);
+          d2 = ymdStr(y, +m[4], +m[5]);
+          if (d2 && d2 < d1 && +m[4] < +m[1]) d2 = ymdStr(y + 1, +m[4], +m[5]);
+        }
+      }
+      if (d1 && d2) { date = d1; endDate = d2; }
     }
     else if ((m = s.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*(?:-|–|—|\bto\b)\s*(?:(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?\b/i))) {
       const mi1 = MON_FULL.findIndex(x => x.startsWith(m[1].toLowerCase().slice(0, 3)));
       const mi2 = m[3] ? MON_FULL.findIndex(x => x.startsWith(m[3].toLowerCase().slice(0, 3))) : mi1;
-      const year = m[5] ? +m[5] : +today.slice(0, 4);
-      date = `${year}-${U.pad2(mi1 + 1)}-${U.pad2(+m[2])}`;
-      endDate = `${year}-${U.pad2(mi2 + 1)}-${U.pad2(+m[4])}`;
-      if (endDate < date) endDate = date;
-      if (!m[5] && date < today) { date = `${year + 1}-${date.slice(5)}`; endDate = `${year + 1}-${endDate.slice(5)}`; }
+      const explicitYear = m[5] ? +m[5] : null;
+      let d1 = null, d2 = null;
+      if (explicitYear != null) {
+        d1 = ymdStr(explicitYear, mi1 + 1, +m[2]);
+        d2 = ymdStr(explicitYear, mi2 + 1, +m[4]);
+      } else {
+        for (let y = +today.slice(0, 4), i = 0; i < 8 && !d1; i++, y++) {
+          const cand = ymdStr(y, mi1 + 1, +m[2]);
+          if (cand && cand >= today) d1 = cand;
+        }
+        if (d1) {
+          const y = +d1.slice(0, 4);
+          d2 = ymdStr(y, mi2 + 1, +m[4]);
+          if (d2 && d2 < d1 && mi2 < mi1) d2 = ymdStr(y + 1, mi2 + 1, +m[4]);
+        }
+      }
+      if (d1 && d2) {
+        if (d2 < d1) d2 = d1;
+        date = d1; endDate = d2;
+      }
     }
     // "on the 1st", "the 21st" → day of month
     else if ((m = s.match(/\b(?:on\s+the\s+|on\s+)?(\d{1,2})(?:st|nd|rd|th)\b/i))) {
       const day = +m[1];
-      const y = +today.slice(0, 4), mo = +today.slice(5, 7);
-      let cand = `${y}-${U.pad2(mo)}-${U.pad2(day)}`;
-      if (cand < today) cand = U.addMonths(`${y}-${U.pad2(mo)}-01`, 1).slice(0, 7) + '-' + U.pad2(day);
-      date = cand;
+      if (day >= 1 && day <= 31) {
+        const y0 = +today.slice(0, 4), mo0 = +today.slice(5, 7);
+        for (let i = 0; i < 12 && !date; i++) {
+          const t = y0 * 12 + (mo0 - 1) + i;
+          const cand = ymdStr(Math.floor(t / 12), (t % 12) + 1, day);
+          if (cand && cand >= today) date = cand;
+        }
+      }
     }
     else if ((m = s.match(/\b(next\s+|this\s+|on\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)\b/i))) {
       const names = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
@@ -115,7 +159,7 @@ const NLP = (() => {
       date = U.addDays(today, delta);
     }
     else if ((m = s.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/))) {
-      date = `${m[1]}-${U.pad2(+m[2])}-${U.pad2(+m[3])}`;
+      date = ymdStr(+m[1], +m[2], +m[3]);
     }
     else if ((m = s.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?\b/i)) ||
              (m = s.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?(?:,?\s*(\d{4}))?\b/i))) {
@@ -123,14 +167,29 @@ const NLP = (() => {
       if (isNaN(+m[1][0])) { monStr = m[1]; dayStr = m[2]; }
       else { monStr = m[2]; dayStr = m[1]; }
       const mi = MON_FULL.findIndex(x => x.startsWith(monStr.toLowerCase().slice(0, 3)));
-      const year = yr ? +yr : +today.slice(0, 4);
-      date = `${year}-${U.pad2(mi + 1)}-${U.pad2(+dayStr)}`;
-      if (!yr && date < today) date = `${year + 1}-${U.pad2(mi + 1)}-${U.pad2(+dayStr)}`; // "mar 5" in the past → next year
+      const day = +dayStr;
+      if (mi >= 0 && day >= 1 && day <= 31) {
+        if (yr) {
+          date = ymdStr(+yr, mi + 1, day);
+        } else {
+          for (let y = +today.slice(0, 4), i = 0; i < 8 && !date; i++, y++) {
+            const cand = ymdStr(y, mi + 1, day);
+            if (cand && cand >= today) date = cand;
+          }
+        }
+      }
     }
     else if ((m = s.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/))) {
-      let yr = m[3] ? +m[3] : +today.slice(0, 4);
-      if (yr < 100) yr += 2000;
-      date = `${yr}-${U.pad2(+m[1])}-${U.pad2(+m[2])}`;
+      const mo = +m[1], day = +m[2];
+      if (m[3]) {
+        let yr = +m[3]; if (yr < 100) yr += 2000;
+        date = ymdStr(yr, mo, day);
+      } else {
+        for (let y = +today.slice(0, 4), i = 0; i < 8 && !date; i++, y++) {
+          const cand = ymdStr(y, mo, day);
+          if (cand && cand >= today) date = cand;
+        }
+      }
     }
     if (date) { hasDate = true; s = s.replace(m[0], ' '); note(m[0].trim()); }
 
