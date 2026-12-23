@@ -83,12 +83,14 @@ const Holidays = (() => {
       { date: `${y}-12-26`, name: 'Boxing Day' }
     ];
   }
-  function ieHolidays(y) {
+  function ieHolidays(y) { // Republic of Ireland public holidays (10)
     const easterMon = U().addDays(easter(y), 1);
+    const feb1 = `${y}-02-01`;
+    const stBrigid = U().dowOf(feb1) === 5 ? feb1 : nthDow(y, 1, 1, 1);
     return [
       { date: `${y}-01-01`, name: "New Year's Day" },
+      { date: stBrigid, name: "St Brigid's Day" },
       { date: `${y}-03-17`, name: "St Patrick's Day" },
-      { date: U().addDays(easter(y), -2), name: 'Good Friday' },
       { date: easterMon, name: 'Easter Monday' },
       { date: nthDow(y, 4, 1, 1), name: 'May bank holiday' },
       { date: nthDow(y, 5, 1, 1), name: 'June bank holiday' },
@@ -98,14 +100,19 @@ const Holidays = (() => {
       { date: `${y}-12-26`, name: "St Stephen's Day" }
     ];
   }
-  function caHolidays(y) {
+  function caHolidays(y) { // federal public holidays (CRA list) + common provincial days
+    const may25 = `${y}-05-25`;
+    const victoria = U().addDays(may25, -(((U().dowOf(may25) + 6) % 7) || 7));
     return [
       { date: `${y}-01-01`, name: 'New Year’s Day' },
       { date: nthDow(y, 1, 1, 3), name: 'Family Day' },
       { date: U().addDays(easter(y), -2), name: 'Good Friday' },
+      { date: U().addDays(easter(y), 1), name: 'Easter Monday' },
+      { date: victoria, name: 'Victoria Day' },
       { date: `${y}-07-01`, name: 'Canada Day' },
       { date: nthDow(y, 7, 1, 1), name: 'Civic Holiday' },
       { date: nthDow(y, 8, 1, 1), name: 'Labour Day' },
+      { date: `${y}-09-30`, name: 'National Day for Truth and Reconciliation' },
       { date: nthDow(y, 9, 1, 2), name: 'Thanksgiving' },
       { date: `${y}-11-11`, name: 'Remembrance Day' },
       { date: `${y}-12-25`, name: 'Christmas Day' },
@@ -152,11 +159,14 @@ const Holidays = (() => {
     ];
   }
   function nlHolidays(y) {
+    const apr27 = `${y}-04-27`;
+    const koningsdag = U().dowOf(apr27) === 0 ? U().addDays(apr27, -1) : apr27;
     return [
       { date: `${y}-01-01`, name: 'Nieuwjaarsdag' },
       { date: U().addDays(easter(y), -2), name: 'Goede Vrijdag' },
       { date: U().addDays(easter(y), 1), name: 'Tweede paasdag' },
-      { date: `${y}-04-27`, name: 'Koningsdag' },
+      { date: koningsdag, name: 'Koningsdag' },
+      { date: `${y}-05-05`, name: 'Bevrijdingsdag' },
       { date: U().addDays(easter(y), 39), name: 'Hemelvaartsdag' },
       { date: U().addDays(easter(y), 50), name: 'Tweede pinksterdag' },
       { date: `${y}-12-25`, name: 'Eerste kerstdag' },
@@ -167,12 +177,12 @@ const Holidays = (() => {
   const LOCALES = [
     { id: 'us', name: 'United States', note: 'US federal holidays.', list: y => holidaysFor(y) },
     { id: 'gb', name: 'United Kingdom', note: 'England & Wales bank holidays — Scotland and Northern Ireland differ.', list: gbHolidays },
-    { id: 'ie', name: 'Ireland', note: 'Republic of Ireland bank holidays.', list: ieHolidays },
-    { id: 'ca', name: 'Canada', note: 'Common Canadian public holidays — provincial holidays vary.', list: caHolidays },
+    { id: 'ie', name: 'Ireland', note: 'Republic of Ireland public holidays.', list: ieHolidays },
+    { id: 'ca', name: 'Canada', note: 'Federal Canadian public holidays — provincial holidays vary.', list: caHolidays },
     { id: 'au', name: 'Australia', note: 'Common Australian public holidays — state holidays vary.', list: auHolidays },
     { id: 'de', name: 'Germany', note: 'Nationwide German public holidays — some states add more.', list: deHolidays },
     { id: 'fr', name: 'France', note: 'French public holidays (Alsace-Moselle adds two).', list: frHolidays },
-    { id: 'nl', name: 'Netherlands', note: 'Dutch public holidays; only a few are official days off.', list: nlHolidays }
+    { id: 'nl', name: 'Netherlands', note: 'Dutch official public holidays — days off depend on your CAO or contract.', list: nlHolidays }
   ];
 
   function locales() {

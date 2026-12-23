@@ -134,5 +134,43 @@ for (const loc of Holidays.locales()) {
   ok(caps.notificationPermission === 'unsupported', 'no Notification API in node → honest unsupported');
 }
 
+/* Ireland: official 10 public holidays (Citizens Information) */
+{
+  const byName = (y, n) => Holidays.holidaysForLocales(y, ['ie']).find(h => h.name === n);
+  const ie26 = Holidays.holidaysForLocales(2026, ['ie']);
+  eq(ie26.length, 10, 'IE 2026 lists the official 10 public holidays');
+  eq(byName(2026, "St Brigid's Day")?.date, '2026-02-02', 'IE St Brigid’s Day 2026 is the first Monday of February');
+  eq(byName(2027, "St Brigid's Day")?.date, '2027-02-01', 'IE St Brigid’s Day 2027 is Feb 1 (a Monday)');
+  eq(byName(2030, "St Brigid's Day")?.date, '2030-02-01', 'IE St Brigid’s Day 2030 is Feb 1 when it falls on a Friday');
+  eq(byName(2026, 'Easter Monday')?.date, '2026-04-06', 'IE Easter Monday 2026');
+  eq(byName(2026, 'May bank holiday')?.date, '2026-05-04', 'IE May bank holiday 2026');
+  eq(byName(2026, 'October bank holiday')?.date, '2026-10-26', 'IE October bank holiday 2026');
+  ok(!ie26.some(h => h.name === 'Good Friday'), 'IE does not list Good Friday as a public holiday');
+}
+
+/* Canada: federal public holidays (CRA list) */
+{
+  const byName = (y, n) => Holidays.holidaysForLocales(y, ['ca']).find(h => h.name === n);
+  eq(byName(2026, 'Victoria Day')?.date, '2026-05-18', 'CA Victoria Day 2026 is the Monday preceding May 25');
+  eq(byName(2027, 'Victoria Day')?.date, '2027-05-24', 'CA Victoria Day 2027 is the Monday preceding May 25');
+  eq(byName(2025, 'Victoria Day')?.date, '2025-05-19', 'CA Victoria Day 2025');
+  eq(byName(2026, 'Easter Monday')?.date, '2026-04-06', 'CA Easter Monday 2026');
+  eq(byName(2026, 'National Day for Truth and Reconciliation')?.date, '2026-09-30', 'CA Truth and Reconciliation 2026');
+  eq(byName(2026, 'Labour Day')?.date, '2026-09-07', 'CA Labour Day 2026');
+  eq(byName(2026, 'Thanksgiving')?.date, '2026-10-12', 'CA Thanksgiving 2026');
+}
+
+/* Netherlands: Koningsdag moves off Sunday; Bevrijdingsdag is an official holiday */
+{
+  const byName = (y, n) => Holidays.holidaysForLocales(y, ['nl']).find(h => h.name === n);
+  eq(byName(2026, 'Koningsdag')?.date, '2026-04-27', 'NL Koningsdag 2026 is 27 April');
+  eq(byName(2027, 'Koningsdag')?.date, '2027-04-27', 'NL Koningsdag 2027 is 27 April');
+  eq(byName(2025, 'Koningsdag')?.date, '2025-04-26', 'NL Koningsdag 2025 moves to 26 April when the 27th is Sunday');
+  eq(byName(2031, 'Koningsdag')?.date, '2031-04-26', 'NL Koningsdag 2031 moves to 26 April when the 27th is Sunday');
+  eq(byName(2026, 'Bevrijdingsdag')?.date, '2026-05-05', 'NL Bevrijdingsdag 2026');
+  eq(byName(2026, 'Hemelvaartsdag')?.date, '2026-05-14', 'NL Hemelvaartsdag 2026');
+  eq(byName(2026, 'Tweede pinksterdag')?.date, '2026-05-25', 'NL Tweede pinksterdag 2026');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
