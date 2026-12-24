@@ -70,7 +70,7 @@ const HealthUI = (() => {
       return {
         id: 'idle', label: 'No plan yet', score: null, color: colorFor('idle'),
         openTasks: 0, overdue, overdueMinutes, conflicts, deadlineSoon, unscheduled,
-        unscheduledMinutes, insight: 'Add a task and Solstice will start tracking whether the plan is holding.'
+        unscheduledMinutes, insight: 'Add a task to see whether your plan is holding.'
       };
     }
 
@@ -98,7 +98,7 @@ const HealthUI = (() => {
     const next = overdue.length ? `Recover ${fmtDur(overdueMinutes)} of missed work first.`
       : conflicts.length ? `Resolve ${conflicts.length} schedule conflict${conflicts.length === 1 ? '' : 's'} before the next block.`
         : unscheduledMinutes ? `Find a home for ${fmtDur(unscheduledMinutes)} of unscheduled work.`
-          : 'Keep the protected buffer intact — that is what makes the plan resilient.';
+          : 'Keep some buffer free.';
     return {
       id, label: id === 'on-track' ? 'On track' : id === 'watch' ? 'Watch' : 'At risk', score,
       color: colorFor(id), openTasks: openTasks.length, overdue, overdueMinutes,
@@ -106,15 +106,15 @@ const HealthUI = (() => {
     };
   }
 
-  function issueRow(icon, label, value, tone, note) {
-    return `<div class="health-issue"><span class="health-issue-icon ${tone}">${icon}</span><div><strong>${esc(label)}</strong><span>${esc(note)}</span></div><b class="health-issue-value ${tone}">${esc(value)}</b></div>`;
+  function issueRow(icon, label, value, tone) {
+    return `<div class="health-issue"><span class="health-issue-icon ${tone}">${icon}</span><div><strong>${esc(label)}</strong></div><b class="health-issue-value ${tone}">${esc(value)}</b></div>`;
   }
 
   function markup(h) {
     const score = h.score == null ? '—' : `${h.score}%`;
     const pressure = h.overdueMinutes + h.unscheduledMinutes;
     const next = h.next || h.insight;
-    return `<div class="health-sheet" role="dialog" aria-modal="true" aria-labelledby="health-title"><header class="health-head"><div><span class="health-brand"><span>✦</span> Solstice / Live plan health</span><h1 id="health-title">Is your plan still holding?</h1><p>This pulse updates as the day changes — before a small slip becomes a missed deadline.</p></div><button class="icon-btn health-close" aria-label="Close plan health">×</button></header><section class="health-hero"><div class="health-state ${h.id}"><div class="health-score"><strong>${score}</strong><span>health</span></div><div><span class="health-state-label">${esc(h.label)}</span><p>${esc(h.insight)}</p></div></div><div class="health-stat-grid"><div><span>Open tasks</span><strong>${h.openTasks}</strong><small>still in motion</small></div><div><span>Pressure</span><strong>${pressure ? fmtDur(pressure) : 'None'}</strong><small>overdue + unscheduled</small></div><div><span>Due soon</span><strong>${h.deadlineSoon.length}</strong><small>within 24 hours</small></div></div></section><div class="health-grid"><section class="health-card"><div class="health-card-head"><div><span class="health-section-label">Signal check</span><h2>What is moving the score</h2></div><span class="health-card-note">updates live</span></div><div class="health-issues">${issueRow('↗', 'Missed blocks', h.overdue.length ? fmtDur(h.overdueMinutes) : 'Clear', h.overdue.length ? 'risk' : 'good', h.overdue.length ? `${h.overdue.length} pending block${h.overdue.length === 1 ? '' : 's'} past its time` : 'No overdue work detected')}${issueRow('×', 'Schedule conflicts', h.conflicts.length ? String(h.conflicts.length) : 'Clear', h.conflicts.length ? 'risk' : 'good', h.conflicts.length ? 'Task blocks overlap fixed commitments' : 'No collisions in the current plan')}${issueRow('＋', 'Unscheduled work', h.unscheduledMinutes ? fmtDur(h.unscheduledMinutes) : 'Clear', h.unscheduledMinutes ? 'watch' : 'good', h.unscheduledMinutes ? 'Estimated work still has no protected home' : 'Every open estimate has a place')}${issueRow('◷', 'Deadline pressure', h.deadlineSoon.length ? String(h.deadlineSoon.length) : 'Low', h.deadlineSoon.length > 1 ? 'risk' : h.deadlineSoon.length ? 'watch' : 'good', h.deadlineSoon.length ? 'Open tasks are due within 24 hours' : 'No immediate deadline squeeze')}</div></section><section class="health-card health-next"><div class="health-card-head"><div><span class="health-section-label">Next best move</span><h2>Keep the plan alive</h2></div><span class="health-card-note">review-only</span></div><div class="health-next-callout"><span class="health-next-icon">✦</span><div><strong>${esc(next)}</strong><p>Solstice will suggest the smallest move first. Nothing changes until you review it.</p></div></div><div class="health-next-meter"><div><span>Current confidence</span><strong>${h.probability == null ? 'Local pulse' : `${h.probability}% balanced lens`}</strong></div><div class="health-meter"><span data-var="width:${h.probability == null ? 55 : clamp(h.probability, 5, 99)}%"></span></div></div></section></div><footer class="health-foot"><span class="health-foot-note">Private on this device · task and calendar data never leaves Solstice</span><div><button class="btn health-simulator" type="button">Open simulator</button><button class="btn primary health-planner" type="button">Review recovery</button></div></footer></div>`;
+    return `<div class="health-sheet" role="dialog" aria-modal="true" aria-labelledby="health-title"><header class="health-head"><div><h1 id="health-title">Plan health</h1></div><button class="icon-btn health-close" aria-label="Close plan health">×</button></header><section class="health-hero"><div class="health-state ${h.id}"><div class="health-score"><strong>${score}</strong><span>health</span></div><div><span class="health-state-label">${esc(h.label)}</span><p>${esc(h.insight)}</p></div></div><div class="health-stat-grid"><div><span>Open tasks</span><strong>${h.openTasks}</strong></div><div><span>Pressure</span><strong>${pressure ? fmtDur(pressure) : 'None'}</strong></div><div><span>Due soon</span><strong>${h.deadlineSoon.length}</strong></div></div></section><div class="health-grid"><section class="health-card"><div class="health-card-head"><div><h2>What is moving the score</h2></div></div><div class="health-issues">${issueRow('↗', 'Missed blocks', h.overdue.length ? fmtDur(h.overdueMinutes) : 'Clear', h.overdue.length ? 'risk' : 'good')}${issueRow('×', 'Schedule conflicts', h.conflicts.length ? String(h.conflicts.length) : 'Clear', h.conflicts.length ? 'risk' : 'good')}${issueRow('＋', 'Unscheduled work', h.unscheduledMinutes ? fmtDur(h.unscheduledMinutes) : 'Clear', h.unscheduledMinutes ? 'watch' : 'good')}${issueRow('◷', 'Deadline pressure', h.deadlineSoon.length ? String(h.deadlineSoon.length) : 'Low', h.deadlineSoon.length > 1 ? 'risk' : h.deadlineSoon.length ? 'watch' : 'good')}</div></section><section class="health-card health-next"><div class="health-card-head"><div><h2>Next step</h2></div></div><div class="health-next-callout"><div><strong>${esc(next)}</strong></div></div>${h.probability == null ? '' : `<div class="health-next-meter"><div><span>Confidence</span><strong>${h.probability}%</strong></div><div class="health-meter"><span data-var="width:${clamp(h.probability, 5, 99)}%"></span></div></div>`}</section></div><footer class="health-foot"><div><button class="btn health-simulator" type="button">Open simulator</button><button class="btn primary health-planner" type="button">Review recovery</button></div></footer></div>`;
   }
 
   function close() {
@@ -158,7 +158,8 @@ const HealthUI = (() => {
     if (!state.button) return;
     const h = state.health;
     state.button.dataset.state = h.id;
-    state.button.style.setProperty('--health-color', h.color);
+    if (h.id === 'on-track') state.button.style.removeProperty('--health-color');
+    else state.button.style.setProperty('--health-color', h.color);
     const label = $('.health-chip-label', state.button);
     const score = $('.health-chip-score', state.button);
     if (label) label.textContent = h.label;

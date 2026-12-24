@@ -302,7 +302,7 @@ const WeeklyReview = (() => {
 
       if (!r.insights.length && !r.changes.length) {
         wrap.append(U.el('p', { class: 'wr-empty' },
-          'Not much happened this week — no logged sessions yet. Start and finish a few sessions and Solstice will have something real to say.'));
+          'No logged sessions yet. Finish a few sessions and Solstice will have something to say.'));
       }
       for (const ins of r.insights) {
         const card = U.el('div', { class: 'wr-insight' });

@@ -199,7 +199,7 @@ const Reminders = (() => {
     if (_deps) _deps.markFired(key);
     const off = offsetMin != null ? offsetMin : occ.reminder;
     const when = `${U.fmtDayMed(occ.date)} ${U.fmtTime(occ.start)} · ${U.fmtDur(off)} reminder`;
-    if (_deps) _deps.toast(`⏰ ${occ.title}${suffix} — ${U.fmtTime(occ.start)}`);
+    if (_deps) _deps.toast(`${occ.title}${suffix} — ${U.fmtTime(occ.start)}`);
     notifyDesktop(`${occ.title}${suffix}`, when, key);
   }
 

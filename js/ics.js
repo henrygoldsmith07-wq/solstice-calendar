@@ -413,7 +413,7 @@ const ICS = (() => {
   function calendarPicker() {
     const s = U.el('select', { id: 'imp-cal' });
     for (const c of Store.cals()) s.append(U.el('option', { value: c.id }, c.name));
-    s.append(U.el('option', { value: '__new' }, '➕ New calendar…'));
+    s.append(U.el('option', { value: '__new' }, 'New calendar…'));
     return s;
   }
 

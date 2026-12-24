@@ -833,7 +833,7 @@ const Views = (() => {
 
     const list = U.el('div', { class: 'mday-list' });
     if (!timed.length) {
-      list.append(U.el('div', { class: 'mday-empty' }, 'Nothing scheduled — enjoy the open day.'));
+      list.append(U.el('div', { class: 'mday-empty' }, 'Nothing scheduled'));
     }
     for (const o of timed) {
       const c = Store.calById(o.calId);
@@ -857,8 +857,8 @@ const Views = (() => {
       const sec = U.el('div', { class: 'mday-inbox' },
         U.el('div', { class: 'mday-inbox-head' }, 'Tasks'));
       for (const t of inbox) {
-        const row = U.el('div', { class: 'tsk-row' });
-        const check = U.el('button', { class: 'tsk-check' });
+        const row = U.el('div', { class: 'tsk-row', tabindex: '0', role: 'button', 'aria-label': `Task ${t.title}` });
+        const check = U.el('button', { class: 'tsk-check', 'aria-label': `Complete ${t.title}` });
         check.addEventListener('click', e => {
           e.stopPropagation();
           Store.setTaskCompleted(t.id, true);
@@ -866,7 +866,14 @@ const Views = (() => {
         });
         row.append(check, U.el('span', { class: 'tsk-title' }, t.title),
           U.el('span', { class: 'tsk-meta' }, schedLabelMobile(t)));
-        row.addEventListener('click', () => globalThis["TaskUI"] && TaskUI.openTaskModal({ task: t }));
+        const openTask = e => {
+          if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+          if (e.type === 'keydown') e.preventDefault();
+          if (e.target.closest && e.target.closest('button')) return;
+          if (globalThis["TaskUI"]) TaskUI.openTaskModal({ task: t });
+        };
+        row.addEventListener('click', openTask);
+        row.addEventListener('keydown', openTask);
         sec.append(row);
       }
       wrap.append(sec);
@@ -901,13 +908,19 @@ const Views = (() => {
           (`${U.fmtTimeShort(o.start)}${o.end != null && o.end !== o.start ? ' – ' + U.fmtTimeShort(o.end <= o.start ? o.end : Math.min(o.end, 1439)) : ''}` +
           (o.__disp ? ` · ${o.__disp.origLabel}` : '') +
           (o.enddate && o.enddate !== o.date ? ' → ' + U.fmtDayShort(o.enddate) : ''));
-        const row = U.el('div', { class: 'ag-item' + (o.__disp ? ' evt-travel' : ''), 'data-key': o.key },
+        const row = U.el('div', { class: 'ag-item' + (o.__disp ? ' evt-travel' : ''), 'data-key': o.key, tabindex: '0', role: 'button', 'aria-label': `${when} ${o.title}` },
           U.el('span', { class: 'ag-when' }, when),
           U.el('i', { class: 'ag-dot', style: `background:${c.color}` }),
           U.el('div', { class: 'ag-body' },
             U.el('div', { class: 'ag-title' }, o.title),
             o.location ? U.el('div', { class: 'ag-loc' }, o.location) : null));
-        row.addEventListener('click', () => UI.openEventPopover(o, row));
+        const open = e => {
+          if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+          if (e.type === 'keydown') e.preventDefault();
+          UI.openEventPopover(o, row);
+        };
+        row.addEventListener('click', open);
+        row.addEventListener('keydown', open);
         box.append(row);
       }
     }

@@ -14,8 +14,6 @@ const ProjectsUI = (() => {
   function renderOverview(host, onClose) {
     host.replaceChildren();
     host.append(U.el('h2', { class: 'pj-title' }, 'Projects'));
-    host.append(U.el('p', { class: 'pj-sub' },
-      'A lightweight view of where your effort goes — and whether each project’s deadlines still hold.'));
     const names = Projects.names();
     if (!names.length) {
       host.append(U.el('div', { class: 'pj-empty' },
@@ -53,7 +51,7 @@ const ProjectsUI = (() => {
   }
 
   function verdictLabel(state) {
-    return state === 'on-track' ? 'Deadlines hold' :
+    return state === 'on-track' ? 'On track' :
       state === 'at-risk' ? 'Tight' :
         state === 'off-track' ? 'At risk' : 'No deadline';
   }
@@ -108,9 +106,14 @@ const ProjectsUI = (() => {
       row.append(
         U.el('span', { class: 'pj-task-title' }, t.title),
         U.el('span', { class: 'pj-task-meta' }, meta.join(' · ')));
-      row.addEventListener('click', () => {
+      const openTask = e => {
+        if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+        if (e.type === 'keydown') e.preventDefault();
+        if (onClose) onClose();
         if (globalThis.TaskUI && TaskUI.openTaskModal) TaskUI.openTaskModal({ id: t.id, ...t });
-      });
+      };
+      row.addEventListener('click', openTask);
+      row.addEventListener('keydown', openTask);
       list.append(row);
     }
     host.append(list);
@@ -128,15 +131,29 @@ const ProjectsUI = (() => {
     });
     const renameBtn = U.el('button', { class: 'btn' }, 'Rename project');
     renameBtn.addEventListener('click', () => {
-      const to = prompt('Rename project', name);
-      if (!to || to.trim() === name) return;
-      const r = Projects.rename(name, to.trim());
-      if (r.ok) {
-        UI.toast(`Renamed to “${to.trim()}” (${r.count} task${r.count === 1 ? '' : 's'})`, {
-          label: 'Undo', onClick: () => { r.undo(); UI.toast('Rename undone'); }
-        });
-        renderOverview(host, onClose);
-      }
+      const input = U.el('input', { type: 'text', class: 'pj-rename-input', value: name, 'aria-label': 'Project name' });
+      const save = U.el('button', { class: 'btn primary' }, 'Save');
+      const cancel = U.el('button', { class: 'btn ghost' }, 'Cancel');
+      const finish = () => actions.replaceChildren(schedAll, renameBtn, close);
+      const commit = () => {
+        const to = input.value.trim();
+        if (!to || to === name) { finish(); return; }
+        const r = Projects.rename(name, to);
+        if (r.ok) {
+          UI.toast(`Renamed to “${to}” (${r.count} task${r.count === 1 ? '' : 's'})`, {
+            label: 'Undo', onClick: () => { r.undo(); UI.toast('Rename undone'); }
+          });
+          renderOverview(host, onClose);
+        } else finish();
+      };
+      save.addEventListener('click', commit);
+      cancel.addEventListener('click', finish);
+      input.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); commit(); }
+        if (e.key === 'Escape') { e.stopPropagation(); finish(); }
+      });
+      actions.replaceChildren(input, save, cancel);
+      input.focus(); input.select();
     });
     const close = U.el('button', { class: 'btn primary', onclick: () => onClose && onClose() }, 'Close');
     actions.append(schedAll, renameBtn, close);

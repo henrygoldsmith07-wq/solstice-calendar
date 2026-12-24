@@ -24,8 +24,6 @@ const InboxUI = (() => {
 
     if (!compact) {
       host.append(U.el('h2', { class: 'ib-title' }, 'Inbox'));
-      host.append(U.el('p', { class: 'ib-sub' },
-        'Type what is on your mind — Solstice pulls out the title, deadline and time.'));
     }
 
     /* capture row: type → editable preview → Add to inbox */
@@ -158,8 +156,9 @@ const InboxUI = (() => {
         return b;
       };
 
+      let primary = null;
       if (it.status === 'new') {
-        actions.append(act('Schedule now', () => {
+        primary = () => {
           const r = Inbox.scheduleNow(it.id);
           if (r.ok) {
             UI.toast(`“${it.title}” scheduled` +
@@ -167,46 +166,77 @@ const InboxUI = (() => {
               { label: 'Undo', onClick: () => Store.undo() });
           } else UI.toast('Could not schedule that');
           refresh();
-        }, 'primary'));
+        };
+        actions.append(act('Schedule now', primary, 'primary'));
         actions.append(act('Edit', () => {
-          if (globalThis.TaskUI && TaskUI.openTaskModal) {
-            TaskUI.openTaskModal({
-              prefill: {
-                title: it.title, project: it.project, deadline: it.deadline,
-                estimatedDuration: it.durationMin, priority: it.priority
-              }
-            });
-            Inbox.archive(it.id);
-          } else {
-            Inbox.update(it.id, { title: prompt('Title', it.title) || it.title });
-          }
+          if (!(globalThis.TaskUI && TaskUI.openTaskModal)) { UI.toast('Task editor is not available'); return; }
+          if (onClose) onClose();
+          TaskUI.openTaskModal({
+            prefill: {
+              title: it.title, project: it.project, deadline: it.deadline,
+              estimatedDuration: it.durationMin, priority: it.priority
+            }
+          });
+          Inbox.archive(it.id);
           refresh();
         }));
-        actions.append(act('Recurring', () => {
-          if (globalThis.Routines && Routines.openCreateFromItem) Routines.openCreateFromItem(it);
-          else UI.toast('Recurring conversion opens the routines manager');
-        }));
         actions.append(act('Project', () => {
-          const name = prompt('Project name', it.project || '');
-          if (name != null) { Inbox.update(it.id, { project: name.trim() }); refresh(); }
+          if (actions.querySelector('.ib-p-inline')) return;
+          const input = U.el('input', { type: 'text', class: 'ib-p-inline', value: it.project || '', placeholder: 'Project', 'aria-label': `Project for ${it.title}` });
+          const save = U.el('button', { class: 'btn tiny primary' }, 'Save');
+          const cancel = U.el('button', { class: 'btn tiny ghost' }, 'Cancel');
+          const done = () => { input.remove(); save.remove(); cancel.remove(); };
+          save.addEventListener('click', () => { Inbox.update(it.id, { project: input.value.trim() }); refresh(); });
+          cancel.addEventListener('click', done);
+          input.addEventListener('keydown', e => {
+            if (e.key === 'Enter') { e.preventDefault(); Inbox.update(it.id, { project: input.value.trim() }); refresh(); }
+            if (e.key === 'Escape') { e.stopPropagation(); done(); }
+          });
+          actions.append(input, save, cancel);
+          input.focus();
         }));
         actions.append(act('Archive', () => { Inbox.archive(it.id); refresh(); }, 'ghost'));
       } else if (it.status === 'scheduled') {
+        primary = () => { Inbox.update(it.id, { status: 'new' }); refresh(); };
         actions.append(U.el('span', { class: 'ib-row-note' }, 'Scheduled ✓'));
-        actions.append(act('Undo to inbox', () => { Inbox.update(it.id, { status: 'new' }); refresh(); }, 'ghost'));
+        actions.append(act('Undo to inbox', primary, 'ghost'));
       } else {
-        actions.append(act('Restore', () => { Inbox.restore(it.id); refresh(); }, 'ghost'));
-        actions.append(act('Delete', () => {
-          if (globalThis.UI && UI.confirmModal) {
-            UI.confirmModal({
-              title: 'Delete inbox item', body: `Delete “${it.title}” permanently?`,
-              confirmLabel: 'Delete', danger: true,
-              onConfirm: () => { Inbox.remove(it.id); refresh(); }
-            });
-          } else { Inbox.remove(it.id); refresh(); }
-        }, 'ghost'));
+        primary = () => { Inbox.restore(it.id); refresh(); };
+        actions.append(act('Restore', primary, 'ghost'));
+        const del = act('Delete', () => {
+          if (!del.dataset.confirm) {
+            del.dataset.confirm = '1';
+            del.textContent = 'Confirm delete';
+            del.classList.add('danger');
+            del.setAttribute('aria-label', `Confirm delete: ${it.title}`);
+            const cancel = act('Cancel', () => {
+              delete del.dataset.confirm;
+              del.textContent = 'Delete';
+              del.classList.remove('danger');
+              del.setAttribute('aria-label', `Delete: ${it.title}`);
+              cancel.remove();
+            }, 'ghost');
+            del.after(cancel);
+            del.focus();
+            return;
+          }
+          Inbox.remove(it.id); refresh();
+        }, 'ghost');
+        actions.append(del);
       }
       row.append(actions);
+      if (primary) {
+        row.addEventListener('click', e => {
+          if (e.target.closest('button, input')) return;
+          primary();
+        });
+        row.addEventListener('keydown', e => {
+          if (e.target !== row) return;
+          if (e.key !== 'Enter' && e.key !== ' ') return;
+          e.preventDefault();
+          primary();
+        });
+      }
       return row;
     }
 
