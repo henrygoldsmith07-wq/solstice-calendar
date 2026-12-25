@@ -63,6 +63,7 @@ test('persistence status: pill reads Saved and error banner is hidden on boot', 
 });
 
 test('deployed smoke: version served, SW registers, reload preserves, offline shell', async ({ page, context }) => {
+  test.setTimeout(60000);   // SW control + three reloads are slow on a loaded 2-core runner
   const errors = [];
   page.on('pageerror', e => errors.push(String(e && e.message || e)));
   await page.goto('/');
@@ -96,6 +97,10 @@ test('deployed smoke: version served, SW registers, reload preserves, offline sh
     });
     if (!controlled) await page.reload();          // first registration controls only after a reload
     await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+    // Reloading an uncontrolled page while offline fails with ERR_ABORTED /
+    // ERR_INTERNET_DISCONNECTED (a test bug, not an app bug). Wait until the
+    // worker actually controls this page before cutting the network.
+    await page.waitForFunction(() => navigator.serviceWorker && navigator.serviceWorker.controller, null, { timeout: 30000 });
     await context.setOffline(true);
     await page.reload();
     await page.waitForSelector('html[data-app-ready="true"]', { timeout: 20000 });
