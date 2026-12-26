@@ -62,6 +62,25 @@ for (const loc of Holidays.locales()) {
   eq(byName('Boxing Day')?.date, '2026-12-26', 'GB Boxing Day');
 }
 
+/* Australia 2026 anchors — fixed dates must not drift with the weekday */
+{
+  const au = Holidays.holidaysForLocales(2026, ['au']);
+  const byName = n => au.find(h => h.name === n);
+  eq(byName('New Year’s Day')?.date, '2026-01-01', 'AU New Year');
+  eq(byName('Australia Day')?.date, '2026-01-26', 'AU Australia Day');
+  eq(byName('Good Friday')?.date, '2026-04-03', 'AU Good Friday');
+  eq(byName('Easter Monday')?.date, '2026-04-06', 'AU Easter Monday');
+  eq(byName('ANZAC Day')?.date, '2026-04-25', 'AU ANZAC Day');
+  eq(byName('King’s Birthday')?.date, '2026-06-08', 'AU King’s Birthday is the 2nd Monday of June');
+  eq(byName('Christmas Day')?.date, '2026-12-25', 'AU Christmas Day is Dec 25');
+  eq(byName('Boxing Day')?.date, '2026-12-26', 'AU Boxing Day is Dec 26');
+  const au27 = Holidays.holidaysForLocales(2027, ['au']);
+  const byName27 = n => au27.find(h => h.name === n);
+  eq(byName27('King’s Birthday')?.date, '2027-06-14', 'AU King’s Birthday tracks the 2nd Monday across years');
+  eq(byName27('Christmas Day')?.date, '2027-12-25', 'AU Christmas Day stays Dec 25 across years');
+  eq(byName27('Boxing Day')?.date, '2027-12-26', 'AU Boxing Day stays Dec 26 across years');
+}
+
 /* merged multi-locale dedupe + memoisation */
 {
   const merged = Holidays.holidaysForLocales(2026, ['us', 'gb']);
