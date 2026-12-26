@@ -64,10 +64,18 @@ const Recur = (() => {
           break;
         }
         case 'UNTIL': {
+          const validDate = (year, month, day) => {
+            const date = new Date(0);
+            date.setUTCFullYear(+year, +month - 1, +day);
+            return date.getUTCFullYear() === +year && date.getUTCMonth() === +month - 1 && date.getUTCDate() === +day;
+          };
           let m = /^(\d{4})(\d{2})(\d{2})$/.exec(v);
-          if (m) { r.until = { date: `${m[1]}-${m[2]}-${m[3]}` }; break; }
+          if (m && validDate(m[1], m[2], m[3])) {
+            r.until = { date: `${m[1]}-${m[2]}-${m[3]}` };
+            break;
+          }
           m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/.exec(v);
-          if (m) {
+          if (m && validDate(m[1], m[2], m[3]) && +m[4] < 24 && +m[5] < 60 && +m[6] < 60) {
             if (m[7]) r.until = { utc: Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) };
             else r.until = { ymd: `${m[1]}-${m[2]}-${m[3]}`, min: (+m[4]) * 60 + (+m[5]) };
           }
@@ -270,7 +278,7 @@ const Recur = (() => {
     if (rule.until.date) return cmpStr(ymd, rule.until.date) <= 0;
     if (rule.until.utc != null) {
       const untilYmd = TZ.utcToWall(rule.until.utc, 'UTC').ymd;
-      if (!opts || !opts.tz) return cmpStr(ymd, untilYmd) < 0; // conservative: exclude boundary day
+      if (!opts || !opts.tz) return cmpStr(ymd, untilYmd) <= 0;
       const inst = TZ.wallToUtc(ymd, opts.startMin != null ? opts.startMin : 0, opts.tz);
       return inst <= rule.until.utc;
     }
@@ -345,7 +353,6 @@ const Recur = (() => {
     } else { // Y
       const a = fromYMD(anchorYmd);
       const anchorM = a.getMonth() + 1;
-y => ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0);
       const doyToYmd = (y, doy) => {
         let m = 1, rest = doy;
         while (rest > daysInMonth(y, m)) { rest -= daysInMonth(y, m); m++; }

@@ -63,6 +63,9 @@ const p2r = n => String(n).padStart(2, '0');
   eq(Recur.parse('FREQ=DAILY;UNTIL=20260305T080000Z').until.utc != null, true, 'until Z parsed as absolute');
   eq(Recur.parse('FREQ=DAILY;UNTIL=20260305').until.date, '2026-03-05', 'until date parsed');
   eq(Recur.parse('FREQ=DAILY;UNTIL=20260305T235900').until.min, 1439, 'until floating datetime parsed');
+  for (const until of ['20260230', '20261301', '20260924T240000', '20260924T106000', '20260924T105960Z']) {
+    ok(!Recur.parse('FREQ=DAILY;UNTIL=' + until).until, 'invalid until rejected: ' + until);
+  }
 }
 
 /* ---------------- expansion semantics ---------------- */
@@ -92,6 +95,18 @@ eq(datesOf('FREQ=MONTHLY;BYSETPOS=-1;BYDAY=MO,TU,WE,TH,FR', '2026-01-01', '2026-
 eq(datesOf('FREQ=MONTHLY', '2026-01-31', '2026-01-01', '2026-04-30'),
   ['2026-01-31', '2026-03-31'], 'monthly anchor-day fallback skips short months');
 
+// floating UNTIL (date-time without Z): parse→serialize round-trip and
+// date-granularity bounding of the series
+{
+  const rule = Recur.parse('FREQ=WEEKLY;UNTIL=20250101T090000');
+  ok(rule.until.ymd === '2025-01-01' && rule.until.min === 540, 'floating until parsed');
+  ok(Recur.serialize(rule) === 'FREQ=WEEKLY;UNTIL=20250101T090000', 'floating until serializes back');
+  eq(datesOf('FREQ=WEEKLY;UNTIL=20250101T090000', '2025-02-04', '2024-01-01', '2026-12-31'), [],
+    'series anchored after its floating UNTIL yields nothing');
+  eq(datesOf('FREQ=MONTHLY;BYMONTHDAY=31', '2026-01-31', '2026-01-01', '2026-06-30'),
+    ['2026-01-31', '2026-03-31', '2026-05-31'], 'bymonthday 31 skips short months');
+}
+
 // COUNT counts from series start even when the window starts later
 eq(datesOf('FREQ=DAILY;COUNT=5', '2026-01-01', '2026-01-10', '2026-01-31'), [], 'count exhausted before window');
 eq(datesOf('FREQ=DAILY;COUNT=12', '2026-01-01', '2026-01-10', '2026-01-31'),
@@ -99,7 +114,11 @@ eq(datesOf('FREQ=DAILY;COUNT=12', '2026-01-01', '2026-01-10', '2026-01-31'),
 
 // UNTIL as absolute instant resolved against event zone (inclusive equality)
 {
-  const rule = Recur.parse('FREQ=DAILY;UNTIL=' + TZ.toUtcCompact(Date.UTC(2026, 2, 7, 15, 0, 0)));
+  const utcUntil = TZ.toUtcCompact(Date.UTC(2026, 2, 7, 15, 0, 0));
+  eq(datesOf('FREQ=DAILY;UNTIL=' + utcUntil, '2026-03-06', '2026-03-06', '2026-03-08'),
+    ['2026-03-06', '2026-03-07'],
+    'UNTIL Z includes its UTC boundary date without timezone options');
+  const rule = Recur.parse('FREQ=DAILY;UNTIL=' + utcUntil);
   const out = Recur.expand(rule, '2026-03-01', '2026-03-01', '2026-03-31', { tz: 'America/New_York', startMin: 600 });
   // 10:00 NY = 15:00Z while EST; Mar 7 15:00Z == UNTIL → included; Mar 8 onward excluded
   eq(out, ['2026-03-01', '2026-03-02', '2026-03-03', '2026-03-04', '2026-03-05', '2026-03-06', '2026-03-07'],
