@@ -46,7 +46,7 @@ const TaskUI = (() => {
     const sec = U.el('div', { class: 'sb-section', id: 'tasks-panel' },
       U.el('div', { class: 'sb-section-head' },
         U.el('span', null, 'Tasks'),
-        U.el('button', { class: 'icon-btn', id: 'btn-insights', title: 'Planning insights' }, '📈'),
+        U.el('button', { class: 'icon-btn', id: 'btn-insights', title: 'Planning insights', 'aria-label': 'Planning insights' }, 'i'),
         U.el('button', { class: 'icon-btn', id: 'btn-add-task', title: 'New task' }, '+')),
       U.el('div', { class: 'plan-row' },
         U.el('button', { class: 'btn plan-btn', id: 'btn-plan-day', title: 'Fill today with the most pressing work (P)' }, 'Plan my day'),
@@ -89,9 +89,7 @@ const TaskUI = (() => {
 
     const content = U.el('div', null,
       U.el('div', { class: 'modal-head' },
-        U.el('h2', null, 'Planning insights'),
-        U.el('div', { class: 'prop-sub' },
-          'Only patterns that improve scheduling. Fed back automatically.')),
+        U.el('h2', null, 'Planning insights')),
       body,
       U.el('div', { class: 'modal-foot' },
         U.el('div', { class: 'left' }, exportBtn),
@@ -320,7 +318,7 @@ const TaskUI = (() => {
             const vals = [dur, dur + 15, dur + 30, null];
             const actual = i < 3 ? vals[i] : null;
             Store.setTaskCompleted(t.id, true, actual);
-            UI.toast(`“${t.title}” done 🎉`, { label: 'Undo', onClick: () => Store.undo() });
+            UI.toast(`“${t.title}” done`, { label: 'Undo', onClick: () => Store.undo() });
           });
         });
       });
@@ -329,11 +327,11 @@ const TaskUI = (() => {
         U.el('div', { class: 'tsk-meta' },
           [
             t.project ? '@' + t.project : '',
-            t.location ? '\u{1F4CD} ' + t.location : '',
+            t.location ? t.location : '',
             dueLabel(t),
             schedLabel(t),
             t.schedulingMode === 'manual' ? 'manual'
-              : (t.flexibility === 'protected' ? '🔒 protected' : '⇄ movable')
+              : (t.flexibility === 'protected' ? 'protected' : '⇄ movable')
           ].filter(Boolean).join(' · ')));
       const act = U.el('button', { class: 'tsk-sched icon-btn', title: '(Re)plan this task' }, iconSvgSync('repeat'));
       act.addEventListener('click', e => {
@@ -349,8 +347,7 @@ const TaskUI = (() => {
     }
 
     if (!openTasks.length) {
-      host.append(U.el('div', { class: 'tsk-empty' },
-        'No open tasks. Press “+” or type “task …” in quick add.'));
+      host.append(U.el('div', { class: 'tsk-empty' }, 'No open tasks.'));
     }
     // clash warning — never silent
     const clashes = Store.findConflicts();
@@ -425,7 +422,7 @@ function openTaskModal(opts = {}) {
     [['high', 'Fresh / focused'], ['medium', 'Normal'], ['low', 'Low energy']].forEach(([v, l]) => energySel.append(U.el('option', { value: v }, l)));
     energySel.value = t ? t.energyLevel : 'medium';
     const schedSel = U.el('select');
-    [['protected', 'Auto · protected 🔒'], ['movable', 'Auto · movable ⇄'], ['manual', 'Manual only']]
+    [['protected', 'Auto · protected'], ['movable', 'Auto · movable ⇄'], ['manual', 'Manual only']]
       .forEach(([v, l]) => schedSel.append(U.el('option', { value: v }, l)));
     schedSel.value = t
       ? (t.schedulingMode === 'manual' ? 'manual'
@@ -592,7 +589,7 @@ function openTaskModal(opts = {}) {
                 }
               }
               if (result && result.taskCompleted) {
-                UI.toast(`\u201C${t.title}\u201D complete \u{1F389}`, { label: 'Undo', onClick: () => Store.undo() });
+                UI.toast(`\u201C${t.title}\u201D complete`, { label: 'Undo', onClick: () => Store.undo() });
               } else {
                 UI.toast(`Block done${result && result.overrun ? ' (+${result.overrun}m over)' : ''}`);
               }

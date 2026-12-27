@@ -655,6 +655,21 @@ const UI = (() => {
     const row = (label, ctrl, sub) => U.el('div', { class: 'set-row' },
       U.el('div', null, U.el('div', { class: 'set-label' }, label), sub ? U.el('div', { class: 'set-sub' }, sub) : null), ctrl);
 
+    let pendingConfirm = null;
+    const askInline = (afterEl, text, confirmLabel, onConfirm) => {
+      if (pendingConfirm) pendingConfirm.remove();
+      const rowEl = U.el('div', { class: 'confirm-inline', role: 'group', 'aria-label': 'Confirm action' },
+        U.el('span', { class: 'confirm-inline-text' }, text),
+        U.el('button', { class: 'btn primary', type: 'button' }, confirmLabel),
+        U.el('button', { class: 'btn', type: 'button' }, 'Cancel'));
+      const btns = rowEl.querySelectorAll('button');
+      btns[0].addEventListener('click', () => { rowEl.remove(); pendingConfirm = null; onConfirm(); });
+      btns[1].addEventListener('click', () => { rowEl.remove(); pendingConfirm = null; });
+      afterEl.insertAdjacentElement('afterend', rowEl);
+      pendingConfirm = rowEl;
+      btns[0].focus();
+    };
+
     const themeSel = mkSel([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], s.theme,
       v => { Store.setSetting('theme', v); globalThis.App.applyTheme(); });
     const weekSel = mkSel([[0, 'Sunday'], [1, 'Monday'], [6, 'Saturday']], s.weekStart,
@@ -714,7 +729,7 @@ const UI = (() => {
     renderRemInfo();
 
     /* AI quick-add (OpenRouter) */
-    /* ✨ AI quick-add — Local by default; cloud providers are opt-in */
+    /* AI quick-add — Local by default; cloud providers are opt-in */
     const MODES = [['local', 'Local · offline'], ['openrouter', 'OpenRouter'],
                    ['gemini', 'Gemini'], ['mistral', 'Mistral']];
     const aiModeSel = U.el('select');
@@ -741,7 +756,7 @@ const UI = (() => {
     aiModeSel.addEventListener('change', () => { AI.setMode(aiModeSel.value); syncAiUi(); toast(aiModeSel.value === 'local' ? 'Local mode — fully offline' : `${aiModeSel.value} enabled`); });
     const saveAiKey = () => {
       AI.setKey(aiModeSel.value, aiKeyIn.value);
-      toast(AI.isEnabled() ? `✨ Cloud AI enabled (${AI.viaLabel()})` : (aiKeyIn.value ? 'Key saved — pick this provider to use it' : 'Local mode — fully offline'));
+      toast(AI.isEnabled() ? `Cloud AI enabled (${AI.viaLabel()})` : (aiKeyIn.value ? 'Key saved — pick this provider to use it' : 'Local mode — fully offline'));
       syncAiUi();
     };
     aiKeyIn.addEventListener('change', saveAiKey);
@@ -790,11 +805,7 @@ const UI = (() => {
           try {
             const data = JSON.parse(r.result);
             if (!Array.isArray(data.events)) throw 0;
-            confirmModal({
-              title: 'Restore backup',
-              body: `Replace current data with this backup (${data.events.length} events${data.routines ? ', ' + data.routines.length + ' routines' : ''})?`,
-              confirmLabel: 'Restore', danger: true,
-              onConfirm: () => {
+            askInline(actions, `Replace current data with this backup (${data.events.length} events${data.routines ? ', ' + data.routines.length + ' routines' : ''})?`, 'Restore', () => {
                 const previous = {
                   ...Store.getData(),
                   routines: Routines.listRoutines()
@@ -812,7 +823,6 @@ const UI = (() => {
                     toast('Restore undone');
                   }
                 });
-              }
             });
           } catch (e) { toast('That file is not a valid backup'); }
         };
@@ -822,14 +832,9 @@ const UI = (() => {
     });
     bClear.addEventListener('click', () => {
       const n = Store.events().length;
-      confirmModal({
-        title: 'Delete all events',
-        body: `Permanently delete all ${n} event${n === 1 ? '' : 's'}? Calendars and settings are kept. You can undo.`,
-        confirmLabel: 'Delete all', danger: true,
-        onConfirm: () => {
+      askInline(actions, `Permanently delete all ${n} event${n === 1 ? '' : 's'}? Calendars and settings are kept. You can undo.`, 'Delete all', () => {
           Store.tx('All events deleted', () => { Store.events().length = 0; });
           toast('All events deleted', { label: 'Undo', onClick: () => Store.undo() });
-        }
       });
     });
 
@@ -874,7 +879,7 @@ const UI = (() => {
        so the local-first, no-account experience is untouched. Sync carries the
        same backup shape Export/Import uses, so there is one restore path. */
     const accountWrap = U.el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end' });
-    const accountRow = row('Account & sync', accountWrap, 'Optional — Solstice works fully offline without one');
+    const accountRow = row('Account & sync', accountWrap, 'Optional');
     accountRow.style.display = 'none';
     let accountState = { available: false, user: null };
     // The server's compare-and-swap token: 0 means "nothing stored yet".
@@ -898,12 +903,7 @@ const UI = (() => {
         // asking, and never assume the remote is still what it was.
         accountRemote = { revision: Number.isInteger(result.remoteRevision) ? result.remoteRevision : accountRemote.revision, updatedAt: result.remoteUpdatedAt };
         const when = result.remoteUpdatedAt ? new Date(result.remoteUpdatedAt).toLocaleString() : 'an unknown time';
-        confirmModal({
-          title: 'Another device saved more recently',
-          body: `This account was last saved at ${when}. Overwrite it with this device's calendar?`,
-          confirmLabel: 'Overwrite', danger: true,
-          onConfirm: () => { void saveToAccount(true); }
-        });
+        askInline(accountRow, `This account was last saved at ${when}. Overwrite it with this device's calendar?`, 'Overwrite', () => { void saveToAccount(true); });
         return;
       }
       toast(result.message || 'Sync failed');
@@ -913,17 +913,12 @@ const UI = (() => {
       const result = await Account.pull();
       if (result.status === 'empty') { toast('Nothing saved to this account yet'); return; }
       if (result.status !== 'ok') { toast(result.message || 'Sync failed'); return; }
-      confirmModal({
-        title: 'Restore from account',
-        body: `Replace current data with your account's copy (${result.data.events.length} events)?`,
-        confirmLabel: 'Restore', danger: true,
-        onConfirm: () => {
+      askInline(accountRow, `Replace current data with your account's copy (${result.data.events.length} events)?`, 'Restore', () => {
           Store.replaceData(result.data);
           globalThis.App.applyTheme();
           accountRemote = { revision: Number.isInteger(result.revision) ? result.revision : accountRemote.revision, updatedAt: result.updatedAt };
           renderAccount();
           toast('Restored from your account', { label: 'Undo', onClick: () => Store.undo() });
-        }
       });
     };
 
@@ -947,15 +942,10 @@ const UI = (() => {
           renderAccount();
           toast('Signed out — your calendar stays on this device');
         }),
-        accountBtn('Delete copy', () => confirmModal({
-          title: 'Delete the copy in your account',
-          body: 'This device keeps its calendar. Remove the stored copy?',
-          confirmLabel: 'Delete', danger: true,
-          onConfirm: async () => {
+        accountBtn('Delete copy', () => askInline(accountRow, 'This device keeps its calendar. Remove the stored copy?', 'Delete', async () => {
             const res = await Account.deleteRemote(accountRemote.revision);
             if (res.status === 'conflict') { accountRemote = { revision: res.remoteRevision, updatedAt: null }; renderAccount(); toast(res.message || 'Another device changed this account'); return; }
             accountRemote = { revision: 0, updatedAt: null }; renderAccount(); toast('Removed from your account');
-          }
         }))
       );
     }
@@ -977,11 +967,11 @@ const UI = (() => {
     /* engine-tuning controls most users never need: one disclosure,
        same capabilities, less surface (progressive disclosure). */
     const advanced = U.el('details', { class: 'set-advanced' });
-    advanced.append(U.el('summary', null, 'Advanced — planning engine & display tuning'),
+    advanced.append(U.el('summary', null, 'Advanced'),
       row('Planning: cap / break after / break', planWrap,
-        'Minutes per day · rest threshold · rest length (0 cap = unlimited)'),
-      row('Time-grid zoom', hourRange, 'Height of one hour in Day/Week views'),
-      row('Secondary axis', tzSecSel, 'Week/Day second time column'),
+        'Daily cap · rest after · rest length (0 = unlimited)'),
+      row('Time-grid zoom', hourRange),
+      row('Secondary axis', tzSecSel),
       (() => {
         const resetBtn = U.el('button', { class: 'btn', style: 'font-size:11px;padding:2px 8px' }, 'Reset');
         resetBtn.addEventListener('click', () => { AI.resetTelemetry(); AI.clearClassifyCache(); syncTelemetry(); });
@@ -1000,7 +990,7 @@ const UI = (() => {
         }
         syncTelemetry();
         return row('AI telemetry', U.el('div', { style: 'display:flex;gap:6px;align-items:center' }, teText, resetBtn, clearCacheBtn),
-          'On-device stats only — never leaves this browser');
+          'On-device only');
       })());
 
 /* §29 automatic repair autonomy selector */
@@ -1017,22 +1007,19 @@ const UI = (() => {
       row('Holidays', holidayRow, Holidays.summaryLine ? Holidays.summaryLine(s.holidayLocales || ['us']) : 'Optional read-only calendar'),
       row('24-hour time', U.el('label', { class: 'check-row' }, t24, '')),
       row('Default event duration', durSel),
-      row('Reminders', U.el('div', { class: 'set-row-rem' }, notifBtn, remInfo),
-        'Fire while Solstice is open (missed ones surface on return) · desktop notification'),
-       row('AI quick-add', aiWrap, discEl),
-      row('How Solstice repairs your plan', autonomySel,
-        'When a repair is possible: recommend only, propose and ask, or apply the smallest safe fix (always undoable)'),
-
-      row('Display timezone', tzDisplaySel, 'Travel mode: show events in this zone'),
+      row('Reminders', U.el('div', { class: 'set-row-rem' }, notifBtn, remInfo)),
+      row('AI quick-add', aiWrap, discEl),
+      row('How Solstice repairs your plan', autonomySel),
+      row('Display timezone', tzDisplaySel, 'Show events in this zone'),
       row('Calendar sync', U.el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end' }, syncBtn, syncSel),
-        'Optional two-way Google / Outlook sync — off until connected · background pull/push interval'),
-      row('Data health', healthBtn, 'Quarantined/damaged records found on load — detect, isolate, recover'),
-      row('Inbox', inboxBtn, 'Quick capture for things to remember — schedule later'),
-      row('Projects', projectsBtn, 'Where your effort goes, and whether deadlines still hold'),
-      row('Weekly review', weeklyBtn, 'What happened this week and what Solstice will change'),
-      row('Routines', routinesBtn, 'Flexible intent like "Gym 3x/week" — sessions adapt to reality'),
-      row('Calibration', calBtn, 'How your plans hold up against reality (on-device)'),
-      row('Subscriptions', subBtn, 'Read-only .ics feeds — refresh on interval'),
+        'Off until connected'),
+      row('Data health', healthBtn),
+      row('Inbox', inboxBtn),
+      row('Projects', projectsBtn),
+      row('Weekly review', weeklyBtn),
+      row('Routines', routinesBtn),
+      row('Calibration', calBtn),
+      row('Subscriptions', subBtn),
       accountRow,
       advanced,
       actions);
@@ -1059,7 +1046,7 @@ const UI = (() => {
     const grid = U.el('div', { class: 'kbd-grid' });
     for (const [k, d] of SHORTCUTS) grid.append(U.el('div', { class: 'kbd-row' }, U.el('span', null, d), U.el('kbd', null, k)));
     const tips = U.el('div', { style: 'margin-top:14px;font-size:12.5px;color:var(--text-dim);line-height:1.6' },
-      U.el('b', null, 'Drag & drop: '), 'drag empty grid to create · drag events to move · drag edges to resize · drag a month chip to another day · drop an event on a sidebar calendar to move it · drop a .ics file anywhere to import.');
+      U.el('b', null, 'Drag & drop: '), 'drag empty grid to create · drag events to move or resize · drop a .ics file anywhere to import.');
     const content = U.el('div', null,
       U.el('div', { class: 'modal-head' }, U.el('h2', null, 'Keyboard shortcuts')),
       U.el('div', { class: 'modal-body' }, grid, tips),
@@ -1118,17 +1105,19 @@ const UI = (() => {
       const row = U.el('li', { class: 'cal-row' + (c.visible ? ' on' : ''), 'data-cal-id': (isHol || isTask) ? null : c.id });
       row.style.setProperty('--cc', c.color);
       const dot = U.el('button', { class: 'cal-dot', title: c.visible ? 'Hide' : 'Show', 'aria-label': `Toggle ${c.name}` });
-      dot.addEventListener('click', () => Store.setCalVisible(c.id, !c.visible));
+      dot.addEventListener('click', e => { e.stopPropagation(); Store.setCalVisible(c.id, !c.visible); });
       const name = U.el('span', { class: 'cal-name' }, c.name);
       row.append(dot, name);
+      row.addEventListener('click', () => Store.setCalVisible(c.id, !c.visible));
       if (!isHol && !isTask && !c.readOnly && !c.system) {
         const canDelete = Store.cals().filter(x => !x.readOnly && !x.system).length > 1;
         const editBtn = U.el('button', { title: 'Edit' }, iconSvg('pencil'));
         const deleteBtn = canDelete ? U.el('button', { title: 'Delete' }, iconSvg('trash')) : null;
         const actions = U.el('div', { class: 'cal-actions' }, editBtn, deleteBtn);
-        editBtn.addEventListener('click', () => openCalModal(c));
-        if (deleteBtn) deleteBtn.addEventListener('click', () => {
-          const n = Store.events().filter(e => e.calId === c.id).length;
+        editBtn.addEventListener('click', e => { e.stopPropagation(); openCalModal(c); });
+        if (deleteBtn) deleteBtn.addEventListener('click', e => {
+          e.stopPropagation();
+          const n = Store.events().filter(e2 => e2.calId === c.id).length;
           confirmModal({
             title: 'Delete calendar',
             body: `Delete “${c.name}”${n ? ` and its ${n} event${n === 1 ? '' : 's'}` : ''}?`,
@@ -1153,7 +1142,7 @@ const UI = (() => {
       .slice(0, 5);
     host.innerHTML = '';
     if (!occs.length) {
-      host.append(U.el('div', { style: 'font-size:12.5px;color:var(--text-faint);padding:2px 8px' }, 'Nothing scheduled — enjoy!'));
+      host.append(U.el('div', { style: 'font-size:12.5px;color:var(--text-faint);padding:2px 8px' }, 'Nothing scheduled'));
       return;
     }
     const tmr = U.addDays(t, 1);
@@ -1198,7 +1187,7 @@ const UI = (() => {
           if (gen !== aiGen || input.value.trim() !== txt) return;
           p.srcText = txt;
           prev.__parse = p;
-          prev.innerHTML = `<span class="qa-sum">✨ ${U.escapeHtml(p.summary)} <span class="qa-via">via ${U.escapeHtml(p.via || 'cloud')}</span></span><kbd>↵ add</kbd>`;
+          prev.innerHTML = `<span class="qa-sum">${U.escapeHtml(p.summary)} <span class="qa-via">via ${U.escapeHtml(p.via || 'cloud')}</span></span><kbd>↵ add</kbd>`;
         } catch (e) { /* silent — local preview already shown */ }
       }, 350);
     }
@@ -1265,7 +1254,7 @@ const UI = (() => {
 
       /* Cloud AI path: classify intent, then specialize */
       prev.hidden = false;
-      prev.innerHTML = '<span class="qa-sum">✦ Classifying…</span>';
+      prev.innerHTML = '<span class="qa-sum">Classifying…</span>';
 
       try {
         await AI._probeLocalKey();
@@ -1406,12 +1395,12 @@ const UI = (() => {
       render(txt);
     });
 
-    /* ✦ assistant: natural-language requests → reviewed changes */
+    /* assistant: natural-language requests → reviewed changes */
     async function askAssistant() {
       const txt = input.value.trim();
       if (!txt) return;
       prev.hidden = false;
-      prev.innerHTML = '<span class="qa-sum">✦ Thinking…</span>';
+      prev.innerHTML = '<span class="qa-sum">Thinking…</span>';
       try {
         const r = await globalThis["Assistant"].ask(txt, ctx());
         input.value = ''; prev.hidden = true; aiGen++; clearTimeout(aiTimer);
@@ -1419,8 +1408,8 @@ const UI = (() => {
       } catch (err) {
         prev.hidden = true;
         toast(err && /cloud mode|no key/.test(err.message)
-          ? '✦ Assistant needs a cloud provider — enable it in Settings'
-          : '✦ Could not interpret that request');
+          ? 'Assistant needs a cloud provider — enable it in Settings'
+          : 'Could not interpret that request');
       }
     }
 
@@ -1457,7 +1446,7 @@ const UI = (() => {
             if (gen !== aiGen || input.value.trim() !== t2) return;
             q.task = true; q.srcText = t2;
             prev.__parse = { ...p, ...q };
-            prev.innerHTML = `<span class="qa-sum">✨ Task · ${U.escapeHtml(q.title)}</span><kbd>↵ add</kbd>`;
+            prev.innerHTML = `<span class="qa-sum">Task · ${U.escapeHtml(q.title)}</span><kbd>↵ add</kbd>`;
           } catch (e) { /* silent */ }
         }, 350);
       }
@@ -1588,11 +1577,9 @@ const UI = (() => {
 
   const PROVIDER_LABEL = { google: 'Google Calendar', microsoft: 'Outlook / Microsoft 365' };
   const SYNC_PRIVACY_NOTE =
-    'Sync is optional and off until you connect. Your OAuth token is session-scoped in ' +
-    'this browser (sessionStorage) and is sent only to the provider you connect, for exactly ' +
-    'these calls: list calendars, incremental pull, and push create/update/delete of events ' +
-    'you sync. These connectors need no Solstice server; tasks, blocks, outcomes and ' +
-    'predictions never leave the browser.';
+    'Sync is optional and off until you connect. Your OAuth token stays in this browser ' +
+    'session (sessionStorage) and is sent only to the provider you connect. Tasks, blocks, ' +
+    'outcomes and predictions never leave the browser.';
 
   function openSyncManager() {
     const listEl = U.el('div', { class: 'modal-body' });
@@ -1689,12 +1676,17 @@ const UI = (() => {
           });
           const disc = U.el('button', { class: 'btn danger-text' }, 'Disconnect');
           disc.addEventListener('click', () => {
-            confirmModal({
-              title: 'Disconnect ' + (PROVIDER_LABEL[st.provider] || st.provider),
-              body: 'Local events stay. Sync mappings are detached; you can reconnect later.',
-              confirmLabel: 'Disconnect', danger: false,
-              onConfirm: () => { Sync.disconnect(st.provider); OAuth.clear(st.provider); render(); }
-            });
+            const old = box.querySelector('.confirm-inline');
+            if (old) old.remove();
+            const rowEl = U.el('div', { class: 'confirm-inline', role: 'group', 'aria-label': 'Confirm disconnect' },
+              U.el('span', { class: 'confirm-inline-text' }, 'Local events stay. Sync mappings are detached; you can reconnect later.'),
+              U.el('button', { class: 'btn primary', type: 'button' }, 'Disconnect'),
+              U.el('button', { class: 'btn', type: 'button' }, 'Cancel'));
+            const btns = rowEl.querySelectorAll('button');
+            btns[0].addEventListener('click', () => { rowEl.remove(); Sync.disconnect(st.provider); OAuth.clear(st.provider); render(); });
+            btns[1].addEventListener('click', () => rowEl.remove());
+            box.append(rowEl);
+            btns[0].focus();
           });
           btnRow.append(syncNow, disc);
           box.append(btnRow);
@@ -1801,7 +1793,7 @@ const UI = (() => {
       const routines = Routines.listRoutines();
       if (!routines.length) {
         listEl.append(U.el('div', { class: 'tsk-empty' },
-          'No routines yet. A routine is flexible intent — "Gym 3×/week", "Read 30 min most evenings" — and Solstice schedules the sessions around everything else.'));
+          'No routines yet. Try "Gym 3×/week".'));
       }
       for (const r of routines) {
         const s = Routines.summary(r, today);
@@ -1817,11 +1809,15 @@ const UI = (() => {
         const edit = U.el('button', { class: 'btn' }, 'Edit');
         edit.addEventListener('click', () => { listEl.replaceChildren(routineForm(r)); });
         const del = U.el('button', { class: 'btn danger-text' }, 'Delete');
-        del.addEventListener('click', () => confirmModal({
-          title: 'Delete routine', body: `Remove “${r.title}” and its pending sessions? Completed sessions are kept.`,
-          confirmLabel: 'Delete', danger: true,
-          onConfirm: () => { Routines.removeRoutine(r.id); render(); }
-        }));
+        del.addEventListener('click', () => {
+          if (del.dataset.confirm) { Routines.removeRoutine(r.id); render(); return; }
+          del.dataset.confirm = '1';
+          del.textContent = 'Confirm delete';
+          const cancel = U.el('button', { class: 'btn' }, 'Cancel');
+          cancel.addEventListener('click', () => { delete del.dataset.confirm; del.textContent = 'Delete'; cancel.remove(); });
+          btns.append(cancel);
+          del.focus();
+        });
         btns.append(edit, del);
         rowEl.append(btns);
         listEl.append(rowEl);
@@ -1842,9 +1838,9 @@ const UI = (() => {
     const listEl = U.el('div', { class: 'modal-body' });
     const rep = Store.integrityReport();
     listEl.append(U.el('p', { class: 'set-sub', style: 'max-width:460px;line-height:1.5' },
-      'What Solstice found while loading your data. Damaged records are isolated — never deleted, never wiped — so your healthy data stays intact and nothing is lost without your say-so.'));
+      'Damaged records found on load are isolated, never deleted.'));
     if (!rep.quarantined.length) {
-      listEl.append(U.el('div', { class: 'tsk-empty' }, 'All stored records parsed cleanly. Nothing is quarantined.'));
+      listEl.append(U.el('div', { class: 'tsk-empty' }, 'All stored records parsed cleanly.'));
     } else {
       listEl.append(U.el('div', { class: 'set-sub' }, rep.quarantined.length + ' quarantined record(s):'));
       for (const q of rep.quarantined) {
@@ -1853,7 +1849,7 @@ const UI = (() => {
           U.el('div', { class: 'set-sub' }, q.reason)));
       }
       listEl.append(U.el('p', { class: 'set-sub', style: 'max-width:460px' },
-        'Quarantined rows are still on disk. Use Export backup (Settings) to keep a copy before any cleanup.'));
+        'Quarantined rows stay on disk. Export a backup before cleanup.'));
     }
     const st = Store.persistenceStatus();
     listEl.append(U.el('div', { class: 'set-row' },
@@ -1872,11 +1868,11 @@ const UI = (() => {
     const rep = Calibration.report();
     const listEl = U.el('div', { class: 'modal-body' });
     listEl.append(U.el('p', { class: 'set-sub', style: 'max-width:460px;line-height:1.5' },
-      'How Solstice\'s plans and predictions hold up against reality, computed on-device from your own outcomes. Descriptive only — nothing here changes the scheduler automatically.'));
+      'How your plans held up against reality. Descriptive only.'));
     if (!rep.sufficientData) {
       listEl.append(U.el('div', { class: 'tsk-empty' },
         `Not enough history yet (${rep.samples.outcomes} completed outcomes; need ${rep.minSamplesRequired}). ` +
-        'Use Solstice for a while — finish sessions with the timer, and this panel will fill in.'));
+        'Finish sessions with the timer to fill this in.'));
     } else {
       const rows = [];
       if (rep.plannedVsActual) rows.push(['Planned vs actual',
@@ -1912,13 +1908,14 @@ const UI = (() => {
 
   function openSubManager() {
     const listEl = U.el('div', { class: 'modal-body' });
+    const titleEl = U.el('h2', null, 'Calendar subscriptions');
 
     function renderList() {
+      titleEl.textContent = 'Calendar subscriptions';
       listEl.replaceChildren();
       const subs = Store.getSubs();
       if (!subs.length) {
-        listEl.append(U.el('div', { class: 'tsk-empty' },
-          'No subscriptions yet. Add a read-only .ics URL (school timetable, sports fixtures, holidays…).'));
+        listEl.append(U.el('div', { class: 'tsk-empty' }, 'No subscriptions yet.'));
       }
       for (const s2 of subs) {
         const status = s2.lastStatus === 'ok' ? '' :
@@ -1927,14 +1924,14 @@ const UI = (() => {
           ? new Date(s2.lastFetched).toLocaleString(undefined,
               { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
           : 'never';
-        const row = U.el('div', { class: 'tsk-row' });
+        const row = U.el('div', { class: 'tsk-row', tabindex: '0', role: 'button', 'aria-label': `Edit subscription ${s2.name}` });
         row.append(
           U.el('i', { style: `width:10px;height:10px;border-radius:3px;background:${s2.color};flex:none` }),
           U.el('div', { class: 'tsk-main' },
             U.el('div', { class: 'tsk-title' }, s2.name),
             U.el('div', { class: 'tsk-meta' },
               `${s2.url.replace(/^https?:\/\//, '').slice(0, 42)} · refreshed ${when}${status}`)));
-        const refresh = U.el('button', { class: 'icon-btn', title: 'Refresh now' }, '⟳');
+        const refresh = U.el('button', { class: 'icon-btn', title: 'Refresh now', 'aria-label': `Refresh ${s2.name}` }, '⟳');
         refresh.addEventListener('click', async e => {
           e.stopPropagation();
           refresh.textContent = '…';
@@ -1944,61 +1941,69 @@ const UI = (() => {
                      : 'Refresh failed — check URL/CORS');
           renderList();
         });
-        const del = U.el('button', { class: 'icon-btn danger-text', title: 'Remove' }, '×');
+        const del = U.el('button', { class: 'icon-btn danger-text', title: 'Remove', 'aria-label': `Remove ${s2.name}` }, '×');
         del.addEventListener('click', e => {
           e.stopPropagation();
-          confirmModal({
-            title: 'Remove subscription',
-            body: `Remove “${s2.name}” and its imported events?`,
-            confirmLabel: 'Remove', danger: true,
-            onConfirm: () => { Store.removeSub(s2.id); renderList(); }
+          if (del.dataset.confirm) { Store.removeSub(s2.id); renderList(); return; }
+          del.dataset.confirm = '1';
+          del.textContent = 'Remove?';
+          del.classList.add('confirming');
+          const cancel = U.el('button', { class: 'btn tiny' }, 'Cancel');
+          cancel.addEventListener('click', ev => {
+            ev.stopPropagation();
+            delete del.dataset.confirm;
+            del.textContent = '×';
+            del.classList.remove('confirming');
+            cancel.remove();
           });
+          row.append(cancel);
+          del.focus();
         });
         row.append(refresh, del);
-        row.addEventListener('click', () => openSubForm(s2, renderList));
+        const openEdit = e => {
+          if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+          if (e.type === 'keydown') e.preventDefault();
+          if (e.target.closest && e.target.closest('button')) return;
+          showForm(s2);
+        };
+        row.addEventListener('click', openEdit);
+        row.addEventListener('keydown', openEdit);
         listEl.append(row);
       }
 
       const add = U.el('button', { class: 'btn plan-btn', style: 'margin:8px 0;flex:1' }, '+ Add .ics URL');
-      add.addEventListener('click', () => openSubForm(null, renderList));
+      add.addEventListener('click', () => showForm(null));
       listEl.append(add);
       listEl.append(U.el('div', { class: 'tsk-empty' },
-        'The server must allow browser access (CORS). Coming soon: CalDAV, Google, Outlook.'));
+        'The server must allow browser access (CORS).'));
     }
-    renderList();
 
-    openModal(U.el('div', null,
-      U.el('div', { class: 'modal-head' }, U.el('h2', null, 'Calendar subscriptions')),
-      listEl));
-  }
+    function showForm(sub) {
+      titleEl.textContent = sub ? 'Edit subscription' : 'Add subscription';
+      listEl.replaceChildren();
+      const nameIn = U.el('input', { type: 'text', value: sub ? sub.name : '',
+        placeholder: 'School timetable', autocomplete: 'off' });
+      const urlIn = U.el('input', { type: 'url', value: sub ? sub.url : '',
+        placeholder: 'https://…/calendar.ics', autocomplete: 'off', spellcheck: 'false' });
+      const colorIn = U.el('input', { type: 'color', value: sub ? sub.color : '#5c6773',
+        style: 'width:52px;height:32px;padding:0' });
+      const intervalSel = U.el('select');
+      REFRESH_OPTS.forEach(([v, l]) => intervalSel.append(U.el('option', { value: String(v) }, l)));
+      intervalSel.value = String(sub ? sub.refreshMinutes : 1440);
 
-  function openSubForm(sub, onDone) {
-    const nameIn = U.el('input', { type: 'text', value: sub ? sub.name : '',
-      placeholder: 'School timetable', autocomplete: 'off' });
-    const urlIn = U.el('input', { type: 'url', value: sub ? sub.url : '',
-      placeholder: 'https://…/calendar.ics', autocomplete: 'off', spellcheck: 'false' });
-    const colorIn = U.el('input', { type: 'color', value: sub ? sub.color : '#5c6773',
-      style: 'width:52px;height:32px;padding:0' });
-    const intervalSel = U.el('select');
-    REFRESH_OPTS.forEach(([v, l]) => intervalSel.append(U.el('option', { value: String(v) }, l)));
-    intervalSel.value = String(sub ? sub.refreshMinutes : 1440);
+      const PRESETS = [
+        { label: 'Google Calendar', hint: 'Google Calendar → Settings → Integrate calendar → "Secret address in iCal format"' },
+        { label: 'Outlook / Office 365', hint: 'Outlook → Calendar → Share → Publish → copy the ICS link' },
+        { label: 'Apple iCloud', hint: 'iCloud.com → Calendar → Share → Public Calendar → copy link (change webcal:// to https://)' },
+        { label: 'Custom .ics URL', hint: 'Any publicly accessible .ics feed' }
+      ];
 
-    /* provider presets */
-    const PRESETS = [
-      { label: 'Google Calendar', url: '', hint: 'Google Calendar → Settings → Integrate calendar → "Secret address in iCal format"' },
-      { label: 'Outlook / Office 365', url: '', hint: 'Outlook → Calendar → Share → Publish → copy the ICS link' },
-      { label: 'Apple iCloud', url: '', hint: 'iCloud.com → Calendar → Share → Public Calendar → copy link (change webcal:// to https://)' },
-      { label: 'Custom .ics URL', url: '', hint: 'Any publicly accessible .ics feed' }
-    ];
-
-    const content = U.el('div', null,
-      sub ? null : U.el('div', { class: 'modal-body', style: 'padding-bottom:4px;padding-top:12px' },
-        ...PRESETS.map(p2 => U.el('button', {
-          class: 'btn preset-btn',
-          onclick: () => { urlIn.focus(); }
-        }, p2.label))),
-      U.el('div', { class: 'modal-head' }, U.el('h2', null, sub ? 'Edit subscription' : 'Add subscription')),
-      U.el('div', { class: 'modal-body' },
+      const fields = U.el('div', null,
+        sub ? null : U.el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px' },
+          ...PRESETS.map(p2 => U.el('button', {
+            class: 'btn preset-btn', type: 'button', title: p2.hint,
+            onclick: () => { urlIn.focus(); }
+          }, p2.label))),
         U.el('div', { class: 'frow' },
           U.el('div', { class: 'field full' }, U.el('label', null, 'Name'), nameIn)),
         U.el('div', { class: 'frow' },
@@ -2007,26 +2012,33 @@ const UI = (() => {
           U.el('div', { class: 'field' }, U.el('label', null, 'Colour'), colorIn),
           U.el('div', { class: 'field' }, U.el('label', null, 'Refresh'), intervalSel)),
         U.el('p', { style: 'font-size:11.5px;color:var(--text-dim);margin-top:8px;line-height:1.5' },
-          'The server must allow cross-origin browser access. Most public calendars work; private feeds may require a CORS proxy you control.')),
-      U.el('div', { class: 'modal-foot' },
-        U.el('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
-        U.el('button', { class: 'btn primary' }, sub ? 'Save' : 'Add')));
+          'The server must allow cross-origin browser access.'));
+      const cancel = U.el('button', { class: 'btn', type: 'button' }, 'Cancel');
+      cancel.addEventListener('click', renderList);
+      const save = U.el('button', { class: 'btn primary', type: 'button' }, sub ? 'Save' : 'Add');
+      save.addEventListener('click', async () => {
+        if (!/^https?:\/\//i.test(urlIn.value.trim())) { toast('Enter an http(s) .ics URL'); return; }
+        const fields2 = { name: nameIn.value, url: urlIn.value.trim(),
+          color: colorIn.value, refreshMinutes: parseInt(intervalSel.value, 10) };
+        let s2;
+        if (sub) s2 = Store.updateSub(sub.id, fields2);
+        else s2 = Store.addSub(fields2);
+        renderList();
+        toast(sub ? 'Subscription saved' : 'Fetching first events…');
+        await Subs.syncOne(Store.getSub(s2.id));
+        toast('Subscription ready', { label: 'Undo', onClick: () => Store.undo() });
+        renderList();
+      });
+      listEl.append(fields, U.el('div', { style: 'display:flex;gap:8px;margin-top:10px' }, save, cancel));
+      nameIn.focus();
+    }
 
+    renderList();
+    const content = U.el('div', null,
+      U.el('div', { class: 'modal-head' }, titleEl),
+      listEl,
+      U.el('div', { class: 'modal-foot' }, U.el('button', { class: 'btn primary', onclick: () => m.close() }, 'Done')));
     const m = openModal(content);
-    const saveBtn = content.querySelector('.primary');
-    saveBtn.addEventListener('click', async () => {
-      if (!/^https?:\/\//i.test(urlIn.value.trim())) { toast('Enter an http(s) .ics URL'); return; }
-      const fields = { name: nameIn.value, url: urlIn.value.trim(),
-        color: colorIn.value, refreshMinutes: parseInt(intervalSel.value, 10) };
-      let s2;
-      if (sub) s2 = Store.updateSub(sub.id, fields);
-      else s2 = Store.addSub(fields);
-      m.close();
-      toast(sub ? 'Subscription saved' : 'Fetching first events…');
-      await Subs.syncOne(Store.getSub(s2.id));
-      toast('Subscription ready', { label: 'Undo', onClick: () => Store.undo() });
-      onDone && onDone();
-    });
   }
 
   /* ---------------- icons ---------------- */

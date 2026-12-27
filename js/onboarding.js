@@ -79,7 +79,7 @@ const Onboarding = (() => {
   /* 1. the promise */
   function step1(next) {
     const body = stepShell(0, 5, 'Welcome to Solstice',
-      'Solstice automatically fits your tasks around your calendar and repairs your plan when the day changes.');
+      'Fits your tasks around your calendar.');
     const peek = el('div', 'ob-peek');
     peek.append(
       el('div', 'ob-peek-row', el('b', null, 'Now'), el('span', null, 'Physics revision · 60 min planned')),
@@ -93,7 +93,7 @@ const Onboarding = (() => {
   /* 2. optional calendar */
   function step2(draft, next, back) {
     const body = stepShell(1, 5, 'Bring your calendar (optional)',
-      'Solstice works on its own. Connecting a calendar just means fewer surprises — you can skip this.');
+      'Optional — you can skip this.');
     const opts = el('div', 'ob-cal-opts');
     const imp = el('button', 'btn', 'Import an .ics file');
     imp.addEventListener('click', () => {
@@ -104,7 +104,7 @@ const Onboarding = (() => {
     skip.addEventListener('click', next);
     opts.append(imp, skip);
     body.append(opts);
-    body.append(el('p', 'ob-note', 'Calendar subscriptions (read-only) and Google sign-in can be added later in Settings.'));
+    body.append(el('p', 'ob-note', 'Add subscriptions or Google sign-in later in Settings.'));
     body.append(navRow(back, next, 'Continue'));
     return body;
   }
@@ -112,7 +112,7 @@ const Onboarding = (() => {
   /* 3. working hours */
   function step3(draft, next, back) {
     const body = stepShell(2, 5, 'When do you usually work or study?',
-      'Solstice plans inside these hours and keeps your evenings yours.');
+      'Solstice plans inside these hours.');
     const mkSelect = (val, onChange) => {
       const sel = U.el('select');
       for (let m = 5 * 60; m <= 23 * 60; m += 30) {
@@ -141,7 +141,7 @@ const Onboarding = (() => {
   /* 4. 3–5 tasks */
   function step4(draft, total, next, back) {
     const body = stepShell(3, 5, 'What needs doing?',
-      'Add 3–5 things on your mind — a deadline and rough time is enough. Solstice does the fitting.');
+      'Add 3–5 tasks. A deadline and rough time is enough.');
     const list = el('div', 'ob-tasks');
 
     const renderTasks = () => {
@@ -186,7 +186,7 @@ const Onboarding = (() => {
     addBtn.addEventListener('click', doAdd);
     titleIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doAdd(); } });
     addRow.append(titleIn, durIn, dueIn, prioSel, addBtn);
-    body.append(list, addRow, el('p', 'ob-note', 'You can always edit these later — nothing is final.'));
+    body.append(list, addRow);
 
     const nav = navRow(back, () => {
       if (!draft.tasks.length) return;
@@ -214,7 +214,7 @@ const Onboarding = (() => {
   /* 5. generate + land on Today */
   function step5(draft, modal) {
     const body = stepShell(4, 5, 'Your first plan is ready',
-      'Solstice fitted your tasks around your day. Start the first session whenever you like — the plan adapts.');
+      'Start the first session whenever you like.');
     const status = globalThis.PlanStatus ? PlanStatus.status() : null;
     if (status) {
       body.append(el('div', 'ob-plan-status ' + status.state.id,

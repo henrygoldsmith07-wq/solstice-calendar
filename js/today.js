@@ -311,7 +311,7 @@ const Today = (() => {
 
     /* level 3: metrics behind the status, for power users */
     const details = U.el('details', { class: 'sd-details' });
-    details.append(U.el('summary', null, 'Detailed metrics and diagnostics'));
+    details.append(U.el('summary', null, 'Details'));
     const rb = Store.planRobustness();
     const rows = globalThis.PlanStatus ? PlanStatus.detailRows(st) : [];
     for (const r of rows) {
@@ -476,7 +476,6 @@ const Today = (() => {
         U.el('span', { class: 'ttl-time' }, U.fmtTimeShort(it.start)),
         U.el('i', { class: 'ttl-dot', style: 'background:' + it.color }),
         U.el('span', { class: 'ttl-title' }, it.title),
-        it.isTask ? U.el('span', { class: 'ttl-tag' }, 'task') : null,
         it.active ? U.el('span', { class: 'ttl-live' }, '● now') : null,
         it.overdue ? U.el('span', { class: 'ttl-tag danger' }, 'overdue') : null);
       const open = e => {
@@ -642,7 +641,7 @@ const Today = (() => {
   function welcomeCard() {
     const card = U.el('div', { class: 'today-welcome' });
     card.append(
-      U.el('h2', { class: 'tw-title' }, 'Solstice fits your tasks around your day — and repairs the plan when the day changes.'),
+      U.el('h2', { class: 'tw-title' }, 'Solstice fits your tasks around your day.'),
       U.el('p', { class: 'tw-text' }, 'A few questions, 3–5 tasks, and you get a plan that adapts. Your data stays on this device.'));
     const start = U.el('button', { class: 'btn primary' }, 'Get started');
     start.addEventListener('click', () => {
@@ -663,8 +662,8 @@ const Today = (() => {
     if (!WeeklyReview.shouldPrompt()) return null;
     const card = U.el('div', { class: 'today-welcome' });
     card.append(
-      U.el('h2', { class: 'tw-title' }, 'Your week is worth a look'),
-      U.el('p', { class: 'tw-text' }, 'Solstice has been logging how your plans held up. The weekly review shows what it learned and what it will change.'));
+      U.el('h2', { class: 'tw-title' }, 'Weekly review'),
+      U.el('p', { class: 'tw-text' }, 'See what held up this week and what Solstice will change.'));
     const open = U.el('button', { class: 'btn primary' }, 'Open weekly review');
     open.addEventListener('click', () => WeeklyReview.open());
     const later = U.el('button', { class: 'btn ghost' }, 'Later');
@@ -686,7 +685,7 @@ const Today = (() => {
     card.append(U.el('div', { class: 'ti-label' }, 'While you were away'));
     for (const m of missed.slice(0, 3)) {
       card.append(U.el('p', { class: 'ti-text' },
-        `⏰ ${m.title} — reminder ${U.fmtDur(m.offsetMin)} before ${U.fmtTimeShort(m.start)}`));
+        `${m.title} — reminder ${U.fmtDur(m.offsetMin)} before ${U.fmtTimeShort(m.start)}`));
     }
     if (missed.length > 3) {
       card.append(U.el('p', { class: 'ti-text' }, `…and ${missed.length - 3} more.`));
@@ -741,7 +740,7 @@ const Today = (() => {
         U.el('span', { class: 'eod-verdict' }, verdict)));
     // Native append() stringifies null; only add the note when it exists.
     if (skipped) sec.append(U.el('small', { class: 'eod-note' },
-      `${skipped} session(s) skipped — reasons saved for replanning.`));
+      `${skipped} session(s) skipped — reasons saved.`));
     return sec;
   }
 
@@ -789,7 +788,7 @@ const Today = (() => {
       const rep = globalThis.Recovery ? Recovery.smallestSafeRepair(ctx, { overrun: { taskId: t.id, idx, overrun: res.overrun, title: t.title } }) : null;
       if (rep && rep.changes && rep.changes.length) { openRepairReview(rep); return; }
     }
-    if (res.taskCompleted) UI.toast(`“${t.title}” complete 🎉`, { label: 'Undo', onClick: () => Store.undo() });
+    if (res.taskCompleted) UI.toast(`“${t.title}” complete`, { label: 'Undo', onClick: () => Store.undo() });
     else UI.toast(res.overrun ? `Logged ${res.actualDur}m (${res.overrun}m over)` : 'Block done', { label: 'Undo', onClick: () => Store.undo() });
     Views.render();
   }
