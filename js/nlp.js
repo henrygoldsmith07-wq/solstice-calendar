@@ -11,6 +11,13 @@ const NLP = (() => {
 
   const MON_FULL = U.MONTHS.map(m => m.toLowerCase());
 
+  /* Weekday words accepted in recurrence phrases: full names, the common
+     abbreviations and plural forms ("every monday", "every mon and wed",
+     "mondays recurring"). Each maps to its RFC 5545 BYDAY code. */
+  const DAY_WORD = '(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tues|tue|wed|thurs|thur|thu|fri|sat)s?';
+  const DAY_CODE = { sun: 'SU', mon: 'MO', tue: 'TU', wed: 'WE', thu: 'TH', fri: 'FR', sat: 'SA' };
+  const dayCode = word => DAY_CODE[String(word).toLowerCase().slice(0, 3)];
+
   /* A real calendar date only — never a string like 2026-02-31 that Date
      would silently roll into March and no view would ever render. */
   const isRealYmd = (y, m, d) => {
@@ -54,15 +61,15 @@ const NLP = (() => {
       [/\bmonthly\b|\bevery\s+month\b/i, () => ({ freq: 'M', interval: 1 })],
       [/\byearly\b|\bannually\b|\bevery\s+year\b/i, () => ({ freq: 'Y', interval: 1 })],
       [/\bevery\s+other\s+week\b/i, () => ({ freq: 'W', interval: 2 })],
-      // "every monday", "every mon and wed", "mondays", "tue & thu", "mon/wed/fri"
-      [/\bevery\s+((?:(?:sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)s?)(?:\s*(?:,|and|&|or|\+|\/)\s*)?)+\b/i, m => {
+      // "every monday", "every mon and wed", "every tue & thu", "every mon/wed/fri"
+      [new RegExp(`\\bevery\\s+((?:${DAY_WORD})(?:\\s*(?:,|and|&|or|\\+|\\/)\\s*)?)+\\b`, 'i'), m => {
         const days = new Set();
-        const re = /(sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)s?/gi;
-        let mm; const map = { sun: 'SU', mon: 'MO', tue: 'TU', tues: 'TU', wed: 'WE', thu: 'TH', thur: 'TH', thurs: 'TH', fri: 'FR', sat: 'SA' };
-        while ((mm = re.exec(m[0]))) days.add(map[mm[1].toLowerCase()]);
+        const re = new RegExp(DAY_WORD, 'gi');
+        let mm;
+        while ((mm = re.exec(m[0]))) days.add(dayCode(mm[0]));
         return { freq: 'W', interval: 1, byday: [...days] };
       }],
-      [/\b(?:on\s+)?(sundays?|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?)\s+recurring\b/i, m => ({ freq: 'W', interval: 1 })]
+      [/\b(?:on\s+)?(sundays?|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?)\s+recurring\b/i, m => ({ freq: 'W', interval: 1, byday: [dayCode(m[1])] })]
     ];
     for (const pair of recPatterns) {
       const re = /** @type {any} */ (pair[0]);

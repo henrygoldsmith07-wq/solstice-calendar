@@ -406,6 +406,37 @@ const NOW = { today: '2026-08-21', nowMin: 600, defaultDur: 60 }; // Friday 10:0
   eq(NLP.parse('Gym this weekend', mon).date, '2026-12-26', 'nlp: this weekend on Monday is the coming Saturday');
   eq(NLP.parse('Gym next weekend', sat).date, '2027-01-02', 'nlp: next weekend on Saturday is the following Saturday');
 }
+{
+  // Weekday-name recurrence: full names and plurals are weekly BYDAY rules,
+  // not a one-off date with "every" left in the title.
+  const mon = NLP.parse('Standup every monday 9am', NOW);
+  eq([mon.title, mon.date, mon.start, mon.recur],
+    ['Standup', '2026-08-24', 540, { freq: 'W', interval: 1, byday: ['MO'] }],
+    'nlp: every monday is a weekly MO series');
+  const monWed = NLP.parse('Standup every monday and wednesday 9am', NOW);
+  eq([monWed.title, monWed.date, monWed.recur],
+    ['Standup', '2026-08-24', { freq: 'W', interval: 1, byday: ['MO', 'WE'] }],
+    'nlp: every monday and wednesday');
+  const tueThu = NLP.parse('Gym every tuesday and thursday 7am', NOW);
+  eq([tueThu.title, tueThu.date, tueThu.recur && tueThu.recur.byday],
+    ['Gym', '2026-08-25', ['TU', 'TH']],
+    'nlp: full weekday names in a list');
+  const fri = NLP.parse('Standup every friday 9am', NOW);
+  eq([fri.title, fri.date, fri.recur],
+    ['Standup', '2026-08-28', { freq: 'W', interval: 1, byday: ['FR'] }],
+    'nlp: every friday after 9am on Friday starts next week');
+  const monBefore = NLP.parse('Standup every monday 9am', { today: '2026-08-24', nowMin: 480, defaultDur: 60 });
+  eq(monBefore.date, '2026-08-24', 'nlp: every monday before 9am on Monday starts today');
+  const monAfter = NLP.parse('Standup every monday 9am', { today: '2026-08-24', nowMin: 600, defaultDur: 60 });
+  eq(monAfter.date, '2026-08-31', 'nlp: every monday after 9am on Monday starts next week');
+  const recurring = NLP.parse('Standup mondays recurring 9am', NOW);
+  eq([recurring.title, recurring.date, recurring.recur],
+    ['Standup', '2026-08-24', { freq: 'W', interval: 1, byday: ['MO'] }],
+    'nlp: mondays recurring anchors on Monday');
+  const recurringWed = NLP.parse('Standup wednesdays recurring 9am', NOW);
+  eq([recurringWed.date, recurringWed.recur && recurringWed.recur.byday], ['2026-08-26', ['WE']],
+    'nlp: wednesdays recurring anchors on Wednesday');
+}
 
 /* ---------------- ICS ---------------- */
 
