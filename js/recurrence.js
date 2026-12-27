@@ -331,7 +331,7 @@ const Recur = (() => {
          series anchor (a daily series anchored years back used to iterate
          every day before fromYmd). */
       if (rule.count == null && cmpStr(d, fromYmd) < 0) {
-        const diff = Math.round((fromYMD(fromYmd) - fromYMD(anchorYmd)) / 86400000);
+        const diff = Math.round((fromYMD(fromYmd).getTime() - fromYMD(anchorYmd).getTime()) / 86400000);
         d = addDays(anchorYmd, Math.max(0, Math.ceil(diff / interval)) * interval);
       }
       let steps = 0;
@@ -356,7 +356,7 @@ const Recur = (() => {
       let wStart = startOfWeek(anchorYmd, wkstIdx);
       if (rule.count == null && cmpStr(wStart, fromYmd) < 0) {
         const fromWeek = startOfWeek(fromYmd, wkstIdx);
-        const weeks = Math.round((fromYMD(fromWeek) - fromYMD(wStart)) / (7 * 86400000));
+        const weeks = Math.round((fromYMD(fromWeek).getTime() - fromYMD(wStart).getTime()) / (7 * 86400000));
         wStart = addDays(wStart, Math.max(0, Math.ceil(weeks / interval)) * 7 * interval);
       }
       let steps = 0;
