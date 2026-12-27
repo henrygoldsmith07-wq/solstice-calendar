@@ -431,8 +431,11 @@ const UI = (() => {
     endsSel.addEventListener('change', () => {
       countIn.style.display = endsSel.value === 'count' ? '' : 'none';
       untilIn.style.display = endsSel.value === 'until' ? '' : 'none';
-      customPanel.children[2].replaceChildren(
-        endsSel.value === 'count' ? countIn : endsSel.value === 'until' ? untilIn : null);
+      /* replaceChildren(null) would stringify to a literal "null" text node */
+      const endsField = customPanel.children[2];
+      endsField.replaceChildren();
+      if (endsSel.value === 'count') endsField.append(countIn);
+      else if (endsSel.value === 'until') endsField.append(untilIn);
     });
     countIn.style.display = endsSel.value === 'count' ? '' : 'none';
     untilIn.style.display = endsSel.value === 'until' ? '' : 'none';

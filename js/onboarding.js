@@ -33,8 +33,8 @@ const Onboarding = (() => {
     body.append(
       el('div', 'ob-progress', ...Array.from({ length: stepCount }, (_, i) =>
         el('span', 'ob-dot' + (i <= stepIndex ? ' on' : '')))),
-      el('h2', 'ob-title', title),
-      subtitle ? el('p', 'ob-sub', subtitle) : null);
+      el('h2', 'ob-title', title));
+    if (subtitle) body.append(el('p', 'ob-sub', subtitle));
     return body;
   }
 

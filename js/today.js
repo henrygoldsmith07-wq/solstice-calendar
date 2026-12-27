@@ -467,12 +467,13 @@ const Today = (() => {
     /* one compact row per remaining item; done items are summarised once */
     const doneCount = tl.length - upcoming.length;
     for (const it of upcoming) {
+      /* U.el skips null children; native append() stringifies them, which is
+         how this row used to end with a literal "nullnull" text node. */
       const row = U.el('div', {
         class: 'ttl-item' + (it.overdue ? ' overdue' : '') + (it.active ? ' active' : ''),
         tabindex: '0', role: 'button',
         'aria-label': `${U.fmtTimeShort(it.start)} ${it.title}`
-      });
-      row.append(
+      },
         U.el('span', { class: 'ttl-time' }, U.fmtTimeShort(it.start)),
         U.el('i', { class: 'ttl-dot', style: 'background:' + it.color }),
         U.el('span', { class: 'ttl-title' }, it.title),

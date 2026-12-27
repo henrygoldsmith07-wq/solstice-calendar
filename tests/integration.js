@@ -369,6 +369,49 @@ const fire = (el, type, opts = {}) => {
   window.Views.setView('week'); window.Views.render();
   ok($$('#view .evt').length >= 0 && !!$('.gv-cols'), 'week calendar view still renders after Today');
 
+  /* ---------- K. no literal "null" text from nullable children ---------- */
+  {
+    /* Today timeline rows: a task block that is upcoming and not active used
+       to append two null children via native append(), rendering "nullnull". */
+    const t2 = Store2.addTask({ title: 'Timeline row', estimatedDuration: 30, minimumBlock: 30, deadline: U2.addDays(U2.today(), 2) });
+    const task2 = Store2.findTask(t2.id);
+    task2.blocks = [{ date: U2.today(), start: 1380, end: 1440, done: false }];
+    window.Views.setView('today'); window.Views.render();
+    await sleep(30);
+    const rows = $$('.ttl-item');
+    ok(rows.length >= 1, 'Today timeline renders a row for an upcoming task block');
+    ok(rows.every(r => !/\bnull\b/.test(r.textContent)), 'Today timeline rows contain no literal "null" text');
+    ok(rows.some(r => r.textContent.includes('Timeline row')), 'Today timeline row names the task');
+    ok(rows.every(r => r.querySelector('.ttl-title') && r.querySelector('.ttl-time')), 'Today timeline row keeps its title and time cells');
+
+    /* Event editor: switching Ends back to Never used to replaceChildren(null)
+       → a literal "null" text node in the Ends amount field. */
+    $('#btn-create').click();
+    await sleep(20);
+    const modal = $('.modal');
+    ok(!!modal, 'create modal opened for repeat-ends check');
+    if (modal) {
+      const selects = $$('.modal select');
+      const recSel = selects.find(s => [...s.options].some(o => o.value === 'custom'));
+      ok(!!recSel, 'repeat recipe select present');
+      if (recSel) {
+        recSel.value = 'custom'; fire(recSel, 'change'); await sleep(10);
+        const endsSel = selects.find(s => [...s.options].some(o => o.value === 'never') && [...s.options].some(o => o.value === 'until'));
+        ok(!!endsSel, 'Ends select present in custom repeat panel');
+        if (endsSel) {
+          endsSel.value = 'count'; fire(endsSel, 'change'); await sleep(10);
+          endsSel.value = 'never'; fire(endsSel, 'change'); await sleep(10);
+          const panel = endsSel.closest('.frow');
+          const endsField = panel && panel.children[2];
+          ok(!!endsField && !/\bnull\b/.test(endsField.textContent), 'Ends amount field shows no literal "null" text when set back to Never');
+          ok(!!endsField && endsField.querySelectorAll('input').length === 0, 'Ends amount field holds no input when Never is selected');
+        }
+      }
+      const cancel = $$('.modal .modal-foot .btn').find(b => b.textContent.trim() === 'Cancel');
+      if (cancel) { cancel.click(); await sleep(20); }
+    }
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
