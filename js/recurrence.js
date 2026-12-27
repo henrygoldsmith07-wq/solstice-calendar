@@ -26,7 +26,6 @@ const Recur = (() => {
 
   const pad2 = n => String(n).padStart(2, '0');
   const fromYMD = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
-  const ymdOf = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
   /* Civil-date day arithmetic (Howard Hinnant's days-from-civil): the weekly
      and daily expanders call this per candidate, and allocating a Date for
      every step dominated expansion of large series. Same output as the Date
