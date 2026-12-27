@@ -1,0 +1,62 @@
+name: Perf probe
+
+on:
+  push:
+    branches: ['improve/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Before/after perf probe + stress (main vs branch)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - run: npm ci
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+      - name: Prepare base worktree (origin/main)
+        run: |
+          git fetch origin main
+          git worktree add --detach base origin/main
+          ln -s "$GITHUB_WORKSPACE/node_modules" base/node_modules
+          mkdir -p base/benchmarks
+          cp benchmarks/probe.cjs base/benchmarks/probe.cjs
+      - name: Stress benchmark — base
+        run: (cd base && node tests/stress.js || true) | tee stress-before.txt
+      - name: Stress benchmark — branch
+        run: (node tests/stress.js || true) | tee stress-after.txt
+      - name: Browser probe — base
+        run: (cd base && node benchmarks/probe.cjs --out ../probe-before --json ../probe-before.json)
+      - name: Browser probe — branch
+        run: node benchmarks/probe.cjs --out probe-after --json probe-after.json
+      - name: Summary
+        run: |
+          node -e '
+            const b = require("./probe-before.json").metrics, a = require("./probe-after.json").metrics;
+            console.log("metric".padEnd(22), "base".padStart(10), "branch".padStart(10), "delta".padStart(10));
+            for (const k of Object.keys(a)) {
+              if (typeof a[k] !== "number") continue;
+              const d = b[k] ? ((a[k] - b[k]) / b[k] * 100).toFixed(1) + "%" : "";
+              console.log(k.padEnd(22), String(b[k] ?? "").padStart(10), String(a[k]).padStart(10), d.padStart(10));
+            }
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perf-probe
+          path: |
+            probe-before.json
+            probe-after.json
+            probe-before/
+            probe-after/
+            stress-before.txt
+            stress-after.txt
+          retention-days: 14

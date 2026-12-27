@@ -2527,6 +2527,7 @@ const Store = (() => {
       expandOne(ev, fromYmd, toYmd, null, out);
     }
     if (db.settings.tasks !== false) {
+      const taskFrom = U.addDays(fromYmd, -1);
       for (const t of db.tasks) {
         if (vis && !vis.has('tasks')) break;
         if (opts.text) {
@@ -2535,7 +2536,7 @@ const Store = (() => {
         }
         for (let i = 0; i < (t.blocks || []).length; i++) {
           const b = t.blocks[i];
-          if (b.date > toYmd || b.date < U.addDays(fromYmd, -1)) continue;
+          if (b.date > toYmd || b.date < taskFrom) continue;
           const occ = {
             key: 'task|' + t.id + '|' + i,
             id: t.id, ev: null,
@@ -2578,6 +2579,7 @@ const Store = (() => {
      EXDATEs removed, RDATEs merged in, COUNT/UNTIL honored. */
   function recurSlots(ev, scanFrom, toYmd) {
     const dates = Recur.expand(ev.recur, ev.date, scanFrom, toYmd, { tz: TZ.zoneOf(ev), startMin: ev.start });
+    if (!(ev.rdates && ev.rdates.length) && !(ev.exdates && ev.exdates.length)) return dates;
     const set = new Set(dates);
     for (const rd of ev.rdates || []) if (rd >= scanFrom && rd <= toYmd) set.add(rd);
     for (const ex of ev.exdates || []) set.delete(ex);
@@ -2610,6 +2612,14 @@ const Store = (() => {
 
   function expandOne(ev, fromYmd, toYmd, horizon, out) {
     if (!ev.recur) {
+      /* Cheap range reject before allocating an occurrence: most one-off
+         events sit outside the visible window. */
+      if (ev.date > toYmd) return;
+      const evEnd = ev.enddate || ev.date;
+      if (evEnd < fromYmd) {
+        const spills = ev.start != null && ev.end != null && ev.end <= ev.start;
+        if (!spills || U.addDays(evEnd, 1) < fromYmd) return;
+      }
       const occ = makeOcc(ev, ev.date, false);
       const occEnd = effectiveOccEnd(occ);
       if (occEnd >= fromYmd && occ.date <= toYmd) out.push(occ);
@@ -2819,14 +2829,14 @@ const Store = (() => {
      events are counted once and meetings never eat the task cap). Deadline
      safety is judged by each task's PREDICTED completion INSTANT from the
      shared engine, not just the date a block happens to sit on. */
-  function horizonModel(days, profile, now) {
+  function horizonModel(days, profile, now, pre) {
     if (!globalThis.Learning) return null;
     const prof = profile || Learning.profile(db.outcomes || []);
-    const states = buildDayStates(days, prof, null, now || planningNow());
+    const states = (pre && pre.states) || buildDayStates(days, prof, null, now || planningNow());
     if (!states) return null;
     const { dayState, demand, blockDatesById, window, dailyCap } = states;
     // one shared pass: predicted completion instants + dependency gates
-    const built = Planning.build({ today: states.today, days, window, dailyCap,
+    const built = (pre && pre.built) || Planning.build({ today: states.today, days, window, dailyCap,
       occupancyByDay: states.occ, reliabilityByDay: states.reliabilityByDay, now: states.now,
       tasks: demand.map(t => ({ id: t.id, title: t.title, deadline: t.deadline,
         earliestStart: t.earliestStart, dependencies: t.dependencies,
@@ -2857,11 +2867,11 @@ const Store = (() => {
   }
 
   /* Current plan-robustness (0–100) + calibration-gated probability. */
-  function planRobustness(days) {
+  function planRobustness(days, pre) {
     if (!globalThis.Learning) return { score: null, probability: null, calibrated: false };
-    const prof = Learning.profile(db.outcomes || []);
+    const prof = (pre && pre.profile) || Learning.profile(db.outcomes || []);
     const daysList = days || Array.from({ length: 7 }, (_, i) => U.addDays(U.today(), i));
-    const model = horizonModel(daysList, prof);
+    const model = horizonModel(daysList, prof, pre && pre.now, pre);
     const calib = globalThis.Ledger ? Ledger.calibration(db.predictions || []) : null;
     const r = Learning.robustnessOf(model, prof, calib);
     return { score: r.score, probability: r.probability, calibrated: r.calibrated,
@@ -2917,7 +2927,9 @@ const Store = (() => {
       occupancyByDay: states.occ, reliabilityByDay: states.reliabilityByDay, now: states.now });
 
     const overbook = Planning.overbookFromStates(states.occ, window, daysList);
-    const rb = planRobustness(daysList);
+    /* Reuse the day states and forward pass just built above — the robustness
+       model is the same computation, so recomputing it doubled monitor cost. */
+    const rb = planRobustness(daysList, { states, built, profile: prof, now });
 
     const merged = [...overbook.map(o => ({ kind: 'overbooked', date: o.date, deadline: o.date,
       taskIds: [], titles: [], needMin: Math.round(o.loadMin), reliableMin: Math.round(o.capMin),

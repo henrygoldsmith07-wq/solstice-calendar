@@ -26,8 +26,29 @@ const Recur = (() => {
 
   const pad2 = n => String(n).padStart(2, '0');
   const fromYMD = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
-  const ymdOf = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-  const addDays = (s, n) => { const d = fromYMD(s); d.setDate(d.getDate() + n); return ymdOf(d); };
+  /* Civil-date day arithmetic (Howard Hinnant's days-from-civil): the weekly
+     and daily expanders call this per candidate, and allocating a Date for
+     every step dominated expansion of large series. Same output as the Date
+     version for every valid YYYY-MM-DD. */
+  const addDays = (s, n) => {
+    let y = +s.slice(0, 4), m = +s.slice(5, 7), d = +s.slice(8, 10);
+    y -= m <= 2 ? 1 : 0;
+    const era = Math.floor(y / 400);
+    const yoe = y - era * 400;
+    const doy = Math.floor((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1;
+    const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+    const z = era * 146097 + doe + n;
+    const era2 = Math.floor(z / 146097);
+    const doe2 = z - era2 * 146097;
+    const yoe2 = Math.floor((doe2 - Math.floor(doe2 / 1460) + Math.floor(doe2 / 36524) - Math.floor(doe2 / 146096)) / 365);
+    let yy = yoe2 + era2 * 400;
+    const doy2 = doe2 - (365 * yoe2 + Math.floor(yoe2 / 4) - Math.floor(yoe2 / 100));
+    const mp = Math.floor((5 * doy2 + 2) / 153);
+    const dd = doy2 - Math.floor((153 * mp + 2) / 5) + 1;
+    const mm = mp + (mp < 10 ? 3 : -9);
+    yy += mm <= 2 ? 1 : 0;
+    return `${yy}-${pad2(mm)}-${pad2(dd)}`;
+  };
   const addMonthsKeep = (y, m, n) => { const t = y * 12 + (m - 1) + n; return { y: Math.floor(t / 12), m: (t % 12 + 12) % 12 + 1 }; };
   const dowOf = s => fromYMD(s).getDay();
   const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -298,38 +319,72 @@ const Recur = (() => {
     const done = () => rule.count != null && produced >= rule.count;
 
     if (rule.freq === 'D') {
+      const interval = Math.max(1, rule.interval | 0);
+      /* For DAILY, BYDAY is a filter (not a generator), so only a rule with
+         no BY* parts at all can skip passesByFilters. */
+      const plain = !rule.bymonth && !rule.bymonthday && !(rule.byday && rule.byday.length);
+      const noSetPos = !rule.bysetpos || !rule.bysetpos.length;
+      const noUntil = !rule.until;
       let d = anchorYmd;
+      /* Without COUNT there is no cross-period state: skip straight to the
+         first period that can reach the window instead of walking from the
+         series anchor (a daily series anchored years back used to iterate
+         every day before fromYmd). */
+      if (rule.count == null && cmpStr(d, fromYmd) < 0) {
+        const diff = Math.round((fromYMD(fromYmd).getTime() - fromYMD(anchorYmd).getTime()) / 86400000);
+        d = addDays(anchorYmd, Math.max(0, Math.ceil(diff / interval)) * interval);
+      }
       let steps = 0;
       while (cmpStr(d, toYmd) <= 0 && steps++ < guardCap) {
-        if (passesByFilters(rule, d) && applySetPos(rule, [d]).length &&
-            untilAllows(rule, d, opts)) pushPeriod([d]);
+        if ((plain || passesByFilters(rule, d)) && (noSetPos || applySetPos(rule, [d]).length) &&
+            (noUntil || untilAllows(rule, d, opts))) pushPeriod([d]);
         if (done()) break;
-        d = addDays(d, rule.interval);
+        d = addDays(d, interval);
       }
     } else if (rule.freq === 'W') {
+      const interval = Math.max(1, rule.interval | 0);
       const dows = (rule.byday && rule.byday.length
         ? rule.byday.map(b => IDX[dayOrd(b).day])
         : [dowOf(anchorYmd)]).sort((a, b) => a - b);
+      /* A plain weekly rule (no BYMONTH/BYMONTHDAY/ordinal BYDAY) already
+         generated its candidates from BYDAY, so the per-date filter can only
+         re-confirm the weekday — skip the Date round-trip per candidate. */
+      const plain = !rule.bymonth && !rule.bymonthday && !(rule.byday && rule.byday.some(b => dayOrd(b).ord != null));
+      const noSetPos = !rule.bysetpos || !rule.bysetpos.length;
+      const noUntil = !rule.until;
+      const offsets = dows.map(dw => (dw - wkstIdx + 7) % 7);
       let wStart = startOfWeek(anchorYmd, wkstIdx);
+      if (rule.count == null && cmpStr(wStart, fromYmd) < 0) {
+        const fromWeek = startOfWeek(fromYmd, wkstIdx);
+        const weeks = Math.round((fromYMD(fromWeek).getTime() - fromYMD(wStart).getTime()) / (7 * 86400000));
+        wStart = addDays(wStart, Math.max(0, Math.ceil(weeks / interval)) * 7 * interval);
+      }
       let steps = 0;
       while (cmpStr(wStart, toYmd) <= 0 && steps++ < guardCap / 7) {
         const week = [];
-        for (const dw of dows) {
-          const d = addDays(wStart, (dw - wkstIdx + 7) % 7);
+        for (const off of offsets) {
+          const d = addDays(wStart, off);
           if (cmpStr(d, anchorYmd) < 0) continue;
-          if (passesByFilters(rule, d)) week.push(d);
+          if (plain || passesByFilters(rule, d)) week.push(d);
         }
-        const picked = applySetPos(rule, week);
+        const picked = noSetPos ? week : applySetPos(rule, week);
         const dated = [];
-        for (const d of picked) if (untilAllows(rule, d, opts)) dated.push(d);
+        for (const d of picked) if (noUntil || untilAllows(rule, d, opts)) dated.push(d);
         dated.sort(cmpStr);
         pushPeriod(dated);
         if (done()) break;
-        wStart = addDays(wStart, 7 * rule.interval);
+        wStart = addDays(wStart, 7 * interval);
       }
     } else if (rule.freq === 'M') {
+      const interval = Math.max(1, rule.interval | 0);
       const a = fromYMD(anchorYmd);
       let cur = { y: a.getFullYear(), m: a.getMonth() + 1 };
+      if (rule.count == null) {
+        const f = fromYMD(fromYmd);
+        const aIdx = a.getFullYear() * 12 + a.getMonth();
+        const fIdx = f.getFullYear() * 12 + f.getMonth();
+        if (fIdx > aIdx) cur = addMonthsKeep(cur.y, cur.m, Math.ceil((fIdx - aIdx) / interval) * interval);
+      }
       let steps = 0;
       while (mk(cur) <= toYmd && steps++ < guardCap) {
         if ((!rule.bymonth || !rule.bymonth.length || rule.bymonth.includes(cur.m))) {
@@ -340,18 +395,22 @@ const Recur = (() => {
           pushPeriod(dates);
         }
         if (done()) break;
-        cur = addMonthsKeep(cur.y, cur.m, rule.interval);
+        cur = addMonthsKeep(cur.y, cur.m, interval);
       }
     } else { // Y
+      const interval = Math.max(1, rule.interval | 0);
       const a = fromYMD(anchorYmd);
       const anchorM = a.getMonth() + 1;
-y => ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0);
       const doyToYmd = (y, doy) => {
         let m = 1, rest = doy;
         while (rest > daysInMonth(y, m)) { rest -= daysInMonth(y, m); m++; }
         return `${y}-${pad2(m)}-${pad2(rest)}`;
       };
       let y = a.getFullYear();
+      if (rule.count == null) {
+        const fy = Number(fromYmd.slice(0, 4));
+        if (fy > y) y += Math.ceil((fy - y) / interval) * interval;
+      }
       let steps = 0;
       while (y <= Number(toYmd.slice(0, 4)) && steps++ < guardCap) {
         const dates = [];
@@ -384,7 +443,7 @@ y => ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0);
         dates.sort(cmpStr);
         pushPeriod(dates);
         if (done()) break;
-        y += rule.interval;
+        y += interval;
       }
     }
 
