@@ -82,7 +82,7 @@ const NLP = (() => {
     const today = ctx.today || U.today();
     /** @type {any} */ let date = null;
     /** @type {any} */ let endDate = null;
-    let hasDate = false, sameDowToday = false;
+    let hasDate = false, sameDowToday = false, nextDow = false;
 
     // relative words
     let m;
@@ -161,8 +161,8 @@ const NLP = (() => {
       const cur = U.dowOf(today);
       let delta = (idx - cur + 7) % 7;
       sameDowToday = delta === 0;
+      nextDow = /\bnext\b/i.test(m[1] || '');
       if (delta === 0) delta = 7;
-      if (/\bnext\b/i.test(m[1] || '') && delta < 7) delta += 0; // "next monday" from Monday → next week's
       date = U.addDays(today, delta);
     }
     else if ((m = s.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/))) {
@@ -217,7 +217,11 @@ const NLP = (() => {
       if (validTime(from) && validTime(to)) {
         t1 = from;
         t2 = to;
-        if (t2 <= t1) t2 += 12 * 60; // "2-1" unlikely; guard
+        if (t2 <= t1) {
+          /* end carries its own meridiem/minutes ("11pm-1am") → next day;
+             a bare-hour end ("10-2") already resolved into the afternoon */
+          t2 += (m2[6] || m2[5]) ? 24 * 60 : 12 * 60;
+        }
         hasTime = true;
         s = s.replace(m2[0], ' ');
         note(m2[0].trim());
@@ -257,7 +261,7 @@ const NLP = (() => {
       dur = /^h/i.test(dm[2]) ? Math.round(v * 60) : Math.round(v);
       s = s.replace(dm[0], ' ');
       note(dm[0].trim());
-    } else if ((m = s.match(/\b(\d+(?:\.\d+)?)\s*(?:h|hr|hrs)\b(?!\w)/i)) && !hasEndDateWords(s)) {
+    } else if ((m = s.match(/\b(\d+(?:\.\d+)?)\s*(?:h|hr|hrs)\b(?!\w)/i)) && !hasTimeRange(s)) {
       dur = Math.round(parseFloat(m[1]) * 60);
       s = s.replace(m[0], ' ');
       note(m[0].trim());
@@ -284,7 +288,7 @@ const NLP = (() => {
     res.enddate = endDate && endDate >= res.date ? endDate : null;
     // "friday" typed ON Friday with the time still ahead → today
     const nowM0 = ctx.nowMin ?? U.nowMin();
-    if (sameDowToday && res.date === U.addDays(today, 7) && (t1 == null || t1 > nowM0)) res.date = today;
+    if (sameDowToday && !nextDow && res.date === U.addDays(today, 7) && (t1 == null || t1 > nowM0)) res.date = today;
     // weekly-byday series: anchor on the next matching weekday
     if (res.recur && res.recur.freq === 'W' && res.recur.byday && res.recur.byday.length && !hasDate) {
       const nowM = ctx.nowMin ?? U.nowMin();
@@ -301,8 +305,10 @@ const NLP = (() => {
     if (hasTime) {
       res.start = t1;
       res.end = t2 != null ? t2 : (t1 + (dur != null ? dur : (ctx.defaultDur || 60)));
-      if (res.end > 1440 && !res.recur) {
-        // spills past midnight — leave as-is; store normalizes
+      if (res.end >= 1440) {
+        // spills past midnight: canonical form is end < 1440 + enddate next day
+        res.end -= 1440;
+        res.enddate = U.addDays(res.date, 1);
       }
       if (!hasDate && t1 <= (ctx.nowMin ?? U.nowMin()) - 1 && res.date === today) {
         res.date = U.addDays(today, 1); // time already passed today → tomorrow
@@ -321,7 +327,9 @@ const NLP = (() => {
     return res;
   }
 
-  function hasEndDateWords(s) { return /\buntil|–|—|to\b/i.test(s); }
+  /* a numeric time range ("9-11", "2 to 4pm") — a bare preposition in a
+     title ("Drive to Leeds 2h") is not one */
+  function hasTimeRange(s) { return /\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*(?:-|–|—|\bto\b|\buntil\b|\btill\b)\s*\d{1,2}/i.test(s); }
 
   const validTime = v => Number.isInteger(v) && v >= 0 && v < 1440;
 
