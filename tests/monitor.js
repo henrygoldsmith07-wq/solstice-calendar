@@ -226,6 +226,22 @@ Store.tx('sandbox', () => { Store.events().length = 0; Store.tasks().length = 0;
   ok(!built.ok, 'gate beyond horizon leaves honest debt, not a day-zero placement');
 }
 
+/* ================= 7. monitorStatus reuses the shared robustness model == */
+{
+  const st = Store.monitorStatus();
+  ok(st && st.robustness, 'monitorStatus returns robustness');
+  const fresh = Store.planRobustness(st.daysList);
+  eq(st.robustness.score, fresh.score, 'monitor robustness score equals fresh planRobustness');
+  eq(st.robustness.probability, fresh.probability, 'monitor robustness probability equals fresh planRobustness');
+  eq(st.robustness.need, fresh.need, 'monitor robustness need equals fresh planRobustness');
+  eq(st.robustness.capacity, fresh.capacity, 'monitor robustness capacity equals fresh planRobustness');
+  eq(st.robustness.bufferMin, fresh.bufferMin, 'monitor robustness buffer equals fresh planRobustness');
+  eq(st.robustness.coverage, fresh.coverage, 'monitor robustness coverage equals fresh planRobustness');
+  eq(st.robustness.model.tasks.map(t => [t.id, t.deadlineSafe, t.lastDate, t.finishMinute]),
+    fresh.model.tasks.map(t => [t.id, t.deadlineSafe, t.lastDate, t.finishMinute]),
+    'monitor robustness per-task completion matches fresh model');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

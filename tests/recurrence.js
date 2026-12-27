@@ -680,6 +680,112 @@ function mulberry32(seed) {
   Store.events().splice(0, Store.events().length, ...savedEvents);
 }
 
+/* ---------------- jump-ahead equivalence (perf fast paths) ---------------- */
+
+{
+  /* Expanding a window far from the series anchor must return exactly the
+     same dates as expanding from the anchor and filtering to the window.
+     Covers the D/W/M/Y jump-ahead paths used for long-running series. */
+  const cases = [
+    ['FREQ=DAILY', '1995-03-15', '2026-01-01', '2026-03-31'],
+    ['FREQ=DAILY;INTERVAL=3', '1995-03-15', '2026-01-01', '2026-03-31'],
+    ['FREQ=DAILY;INTERVAL=7', '1999-12-31', '2026-02-01', '2026-04-30'],
+    ['FREQ=DAILY;BYDAY=MO,WE,FR', '1990-01-01', '2026-01-01', '2026-01-31'],
+    ['FREQ=DAILY;BYMONTH=1,3', '1990-01-30', '2026-01-01', '2026-04-15'],
+    ['FREQ=DAILY;BYMONTHDAY=1,15,-1', '1990-01-01', '2026-01-01', '2026-03-31'],
+    ['FREQ=WEEKLY', '1990-01-03', '2026-01-01', '2026-03-31'],
+    ['FREQ=WEEKLY;INTERVAL=2', '1999-12-31', '2026-01-01', '2026-03-31'],
+    ['FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,TH', '1990-01-02', '2026-01-01', '2026-03-31'],
+    ['FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,TH;WKST=SU', '1990-01-02', '2026-01-01', '2026-03-31'],
+    ['FREQ=WEEKLY;BYDAY=MO;BYMONTH=1,7', '1990-01-01', '2026-01-01', '2026-12-31'],
+    ['FREQ=WEEKLY;BYDAY=MO;BYMONTHDAY=1,15', '1990-01-01', '2026-01-01', '2026-12-31'],
+    ['FREQ=WEEKLY;BYDAY=1MO', '1990-01-01', '2026-01-01', '2026-06-30'],
+    ['FREQ=MONTHLY', '1990-01-31', '2026-01-01', '2026-06-30'],
+    ['FREQ=MONTHLY;INTERVAL=2', '1990-01-15', '2026-01-01', '2026-06-30'],
+    ['FREQ=MONTHLY;BYMONTHDAY=-1', '1990-01-15', '2026-01-01', '2026-06-30'],
+    ['FREQ=MONTHLY;BYDAY=-1FR', '1990-01-01', '2026-01-01', '2026-06-30'],
+    ['FREQ=MONTHLY;BYDAY=2TU', '1990-01-01', '2026-01-01', '2026-06-30'],
+    ['FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1', '1990-01-01', '2026-01-01', '2026-06-30'],
+    ['FREQ=MONTHLY;BYMONTH=1,7;BYMONTHDAY=15', '1990-01-01', '2026-01-01', '2026-12-31'],
+    ['FREQ=YEARLY', '1990-02-28', '2026-01-01', '2030-12-31'],
+    ['FREQ=YEARLY;INTERVAL=2', '1990-06-15', '2026-01-01', '2032-12-31'],
+    ['FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29', '1996-02-29', '2026-01-01', '2036-12-31'],
+    ['FREQ=YEARLY;BYMONTH=11;BYDAY=-1FR', '1990-01-01', '2026-01-01', '2030-12-31'],
+    ['FREQ=YEARLY;BYMONTH=3;BYDAY=2SU', '1990-01-01', '2026-01-01', '2030-12-31'],
+    ['FREQ=YEARLY;BYDAY=20MO', '1990-01-01', '2026-01-01', '2030-12-31'],
+    ['FREQ=YEARLY;BYDAY=MO', '1990-01-01', '2026-01-01', '2026-12-31'],
+    ['FREQ=YEARLY;BYMONTH=1,7', '1990-01-10', '2026-01-01', '2030-12-31'],
+    ['FREQ=DAILY;UNTIL=20261231', '1990-01-01', '2026-01-01', '2026-03-31'],
+    ['FREQ=WEEKLY;BYDAY=MO;UNTIL=20261231', '1990-01-01', '2026-01-01', '2026-03-31'],
+    ['FREQ=MONTHLY;BYMONTHDAY=1;UNTIL=20261231', '1990-01-01', '2026-01-01', '2026-03-31'],
+    ['FREQ=YEARLY;UNTIL=20261231', '1990-01-01', '2026-01-01', '2030-12-31']
+  ];
+  let bad = 0;
+  for (const [ruleStr, anchor, from, to] of cases) {
+    const rule = Recur.parse(ruleStr);
+    const full = Recur.expand(rule, anchor, anchor, to).filter(d => d >= from && d <= to);
+    const jumped = Recur.expand(rule, anchor, from, to);
+    if (JSON.stringify(full) !== JSON.stringify(jumped)) {
+      bad++;
+      console.error(`✗ jump mismatch ${ruleStr} anchor ${anchor} window ${from}..${to}` +
+        `\n   full:   ${full.slice(0, 6)}\n   jumped: ${jumped.slice(0, 6)}`);
+    }
+  }
+  eq(bad, 0, `jump-ahead: ${cases.length} far-anchor rules equal full expansion`);
+
+  // COUNT must never jump: occurrences are counted from the series anchor
+  eq(datesOf('FREQ=DAILY;COUNT=5', '2026-01-01', '2026-06-01', '2026-06-30'), [],
+    'count: daily exhausted long before window');
+  eq(datesOf('FREQ=WEEKLY;BYDAY=MO;COUNT=10', '2020-01-06', '2026-01-01', '2026-12-31'), [],
+    'count: weekly exhausted long before window');
+  eq(datesOf('FREQ=MONTHLY;COUNT=3', '2020-01-15', '2026-01-01', '2026-12-31'), [],
+    'count: monthly exhausted long before window');
+  eq(datesOf('FREQ=YEARLY;COUNT=2', '2000-05-05', '2026-01-01', '2030-12-31'), [],
+    'count: yearly exhausted long before window');
+  eq(datesOf('FREQ=WEEKLY;BYDAY=MO;COUNT=10', '2026-01-05', '2026-02-01', '2026-03-31'),
+    ['2026-02-02', '2026-02-09', '2026-02-16', '2026-02-23', '2026-03-02', '2026-03-09'],
+    'count: weekly window inside counted range');
+
+  // DAILY BYDAY is a filter, not a generator — ordinal BYDAY included
+  eq(datesOf('FREQ=DAILY;BYDAY=1MO', '2026-01-01', '2026-01-01', '2026-03-31'),
+    ['2026-01-05', '2026-02-02', '2026-03-02'], 'daily limited by ordinal BYDAY');
+  eq(datesOf('FREQ=DAILY;BYDAY=1MO', '1990-01-01', '2026-01-01', '2026-03-31'),
+    ['2026-01-05', '2026-02-02', '2026-03-02'], 'daily ordinal BYDAY filter after jump-ahead');
+  eq(datesOf('FREQ=DAILY;BYDAY=MO;BYMONTHDAY=1,2,3,4,5,6,7', '1990-01-01', '2026-01-01', '2026-01-31'),
+    ['2026-01-05'], 'daily BYDAY + BYMONTHDAY filters combine after jump-ahead');
+  eq(datesOf('FREQ=DAILY;BYSETPOS=1', '2026-01-01', '2026-01-01', '2026-01-05'),
+    ['2026-01-01', '2026-01-02', '2026-01-03', '2026-01-04', '2026-01-05'], 'daily bysetpos 1 keeps every day');
+  eq(datesOf('FREQ=DAILY;BYSETPOS=2', '2026-01-01', '2026-01-01', '2026-01-05'), [],
+    'daily bysetpos 2 selects nothing from a one-date set');
+}
+
+/* ---------------- Store.expand range fast paths ---------------- */
+
+{
+  const cal = Store.addCal('RangeFast', '#224466');
+  const add = o => Store.events().push(Store.normalize(Object.assign({
+    id: U.uid(), uid: U.uid(), calId: cal.id, title: 'RF', location: '', notes: '',
+    date: null, enddate: null, start: null, end: null, recur: null, exdates: [], overrides: {}, reminder: null
+  }, o)));
+  add({ title: 'RF before', date: '2020-01-01', start: 600, end: 660 });
+  add({ title: 'RF after', date: '2030-01-01', start: 600, end: 660 });
+  add({ title: 'RF inside', date: '2026-06-10', start: 600, end: 660 });
+  add({ title: 'RF overnight', date: '2026-06-09', start: 1380, end: 60 });
+  add({ title: 'RF overnight far', date: '2026-06-07', start: 1380, end: 60 });
+  add({ title: 'RF span', date: '2026-06-07', enddate: '2026-06-11', start: null, end: null });
+  add({ title: 'RF span ended', date: '2026-06-01', enddate: '2026-06-09', start: null, end: null });
+  const got = Store.expand('2026-06-10', '2026-06-10', { all: true })
+    .filter(o => o.title.startsWith('RF ')).map(o => o.title).sort();
+  eq(got, ['RF inside', 'RF overnight', 'RF span'],
+    'range reject keeps in-window, overnight-spill and spanning events only');
+
+  add({ title: 'RF recur', date: '2026-06-01', start: 600, end: 660,
+    recur: { freq: 'W', interval: 1, byday: ['MO'] }, rdates: ['2026-06-10'], exdates: ['2026-06-08'] });
+  const r = Store.expand('2026-06-01', '2026-06-15', { all: true })
+    .filter(o => o.title === 'RF recur').map(o => o.date);
+  eq(r, ['2026-06-01', '2026-06-10', '2026-06-15'], 'recurrence with rdate/exdate merges both');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
 })();
