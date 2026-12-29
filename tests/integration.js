@@ -42,7 +42,7 @@ const window = dom.window, document = window.document;
 for (const f of ['boot.js', 'credentials.js', 'util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'planning.js', 'analytics.js', 'learning.js',
                  'idb.js', 'holidays.js', 'store.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'ai.js', 'intent.js', 'subscriptions.js',
                  'ics.js', 'pressure.js', 'views.js', 'ui.js', 'ui-tasks.js', 'reminders.js',
-                 'assistant.js', 'today.js', 'app.js']) {
+                 'assistant.js', 'today.js', 'weekly-review.js', 'app.js']) {
   window.eval(fs.readFileSync(path.join(ROOT, 'js', f), 'utf8'));
 }
 
@@ -410,6 +410,30 @@ const fire = (el, type, opts = {}) => {
       const cancel = $$('.modal .modal-foot .btn').find(b => b.textContent.trim() === 'Cancel');
       if (cancel) { cancel.click(); await sleep(20); }
     }
+  }
+
+  /* ---------- L. momentum hero + year in dots ---------- */
+  {
+    const th = Store2.addTask({ title: 'Hero task', estimatedDuration: 30, minimumBlock: 30, deadline: U2.addDays(U2.today(), 2) });
+    const t3 = Store2.findTask(th.id);
+    t3.blocks = [{ date: U2.today(), start: 60, end: 90, done: true }];
+    window.Views.setView('today'); window.Views.render();
+    await sleep(30);
+    ok(!!$('.today-hero'), 'Today shows the momentum hero card');
+    ok($('.today-hero .hero-n') && +$('.today-hero .hero-n').textContent >= 1, 'hero shows the streak count');
+    ok($('.today-hero .hero-sub') && /blocks done today/.test($('.today-hero .hero-sub').textContent),
+      'hero shows done/total blocks for today');
+    ok(!!$('.today-hero .hero-ring svg'), 'hero ring renders');
+    ok(!$('.today-date'), 'Today no longer repeats the date the topbar already shows');
+
+    window.WeeklyReview.open();
+    await sleep(20);
+    ok(!!$('.yr-dots'), 'weekly review shows the year-in-dots grid');
+    ok($$('.yr-dots i').length >= 365, 'year grid has a dot for every day of the year');
+    ok($$('.yr-dots i.on').length >= 1, 'year grid fills active days');
+    ok(!!$('.yr-note') && /active day/.test($('.yr-note').textContent), 'year grid states the active-day count');
+    const wrDone = $$('.wr-nav .btn.primary').pop();
+    if (wrDone) { wrDone.click(); await sleep(20); }
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);
