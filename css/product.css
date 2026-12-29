@@ -95,6 +95,10 @@
 .ob-peek { border: 1px solid var(--border-weak); border-radius: 12px; padding: 10px 12px; margin-bottom: 16px; }
 .ob-peek-row { display: flex; gap: 12px; padding: 3px 0; font-size: 12.5px; }
 .ob-peek-row b { width: 42px; flex: none; color: var(--accent); }
+.ob-choices { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.ob-choice { text-align: left; padding: 12px 14px; border: 1px solid var(--border-weak); border-radius: 12px; background: var(--surface-2); color: var(--text); font: inherit; font-size: 13.5px; cursor: pointer; }
+.ob-choice:hover { border-color: var(--accent); }
+.ob-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ob-cal-opts { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .ob-note { font-size: 11.5px; color: var(--text-faint); margin: 10px 0; }
 .ob-hours { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; font-size: 13px; }

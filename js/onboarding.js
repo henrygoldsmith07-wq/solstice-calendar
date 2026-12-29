@@ -16,6 +16,27 @@
  * ------------------------------------------------------------------ */
 const Onboarding = (() => {
 
+  /* Seven screens: promise, the blocker question, its payoff, calendar, hours,
+     tasks, ready. Counted here so the progress dots always match. */
+  const STEPS = 7;
+  const LAST_MIN = 23 * 60;
+
+  /* What's getting in the way → the feature that answers it. */
+  const BLOCKERS = [
+    { id: 'slips', label: 'My plan falls apart by lunchtime',
+      payoff: 'Solstice re-plans the rest of the day the moment something slips.',
+      rows: [['Now', 'Chemistry · moved to 16:10'], ['Why', 'A call overran by 45 minutes'], ['Status', 'On track']] },
+    { id: 'late', label: 'I start too late',
+      payoff: 'The next block sits on Today with a start time, so you know when to begin.',
+      rows: [['Now', 'Physics revision · 60 min'], ['Start', '11:20 · in 5 minutes'], ['Status', 'On track']] },
+    { id: 'plate', label: 'Too much on my plate',
+      payoff: 'Big jobs are split into blocks that fit the hours you actually have.',
+      rows: [['Essay', '3 × 45 min blocks'], ['Due', 'Friday 17:00'], ['Status', 'Fits with room to spare']] },
+    { id: 'forget', label: 'I forget what I promised',
+      payoff: 'Every deadline gets a block before it is due, with a reminder before it starts.',
+      rows: [['Tax form', 'Blocked Thursday 10:00'], ['Reminder', '5 minutes before'], ['Status', 'On track']] }
+  ];
+
   function shouldRun() {
     try {
       return !Store.settings().onboardingDone;
@@ -52,6 +73,16 @@ const Onboarding = (() => {
     return row;
   };
 
+  const backRow = backFn => {
+    const row = el('div', 'ob-nav');
+    if (backFn) {
+      const b = el('button', 'btn ghost', 'Back');
+      b.addEventListener('click', backFn);
+      row.append(b);
+    }
+    return row;
+  };
+
   /* ---------------- the flow ---------------- */
 
   function start() {
@@ -60,16 +91,17 @@ const Onboarding = (() => {
       hours: { start: 9 * 60, end: 18 * 60 },
       tasks: []
     };
-    const total = 5;
-
     const modal = UI.openModal(el('div', 'ob-wrap'));
+    const go = next => { step = next; renderStep(); };
     const renderStep = () => {
       const wrap = modal.modal.querySelector('.ob-wrap');
       wrap.replaceChildren();
-      if (step === 0) wrap.append(step1(() => { step = 1; renderStep(); }));
-      else if (step === 1) wrap.append(step2(draft, () => { step = 2; renderStep(); }, () => { step = 0; renderStep(); }));
-      else if (step === 2) wrap.append(step3(draft, () => { step = 3; renderStep(); }, () => { step = 1; renderStep(); }));
-      else if (step === 3) wrap.append(step4(draft, total, () => { step = 4; renderStep(); }, () => { step = 2; renderStep(); }));
+      if (step === 0) wrap.append(step1(() => go(1)));
+      else if (step === 1) wrap.append(blockerStep(draft, () => go(2), () => go(0)));
+      else if (step === 2) wrap.append(payoffStep(draft, () => go(3), () => go(1)));
+      else if (step === 3) wrap.append(step2(draft, () => go(4), () => go(2)));
+      else if (step === 4) wrap.append(step3(draft, () => go(5), () => go(3)));
+      else if (step === 5) wrap.append(step4(draft, STEPS, () => go(6), () => go(4)));
       else wrap.append(step5(draft, modal));
     };
     renderStep();
@@ -78,7 +110,7 @@ const Onboarding = (() => {
 
   /* 1. the promise */
   function step1(next) {
-    const body = stepShell(0, 5, 'Welcome to Solstice',
+    const body = stepShell(0, STEPS, 'Welcome to Solstice',
       'Fits your tasks around your calendar.');
     const peek = el('div', 'ob-peek');
     peek.append(
@@ -90,9 +122,37 @@ const Onboarding = (() => {
     return body;
   }
 
-  /* 2. optional calendar */
+  /* 2. what's holding them back — asked before anything is set up */
+  function blockerStep(draft, next, back) {
+    const body = stepShell(1, STEPS, 'What is getting in the way?',
+      'Pick the one that sounds most like you.');
+    const list = el('div', 'ob-choices');
+    for (const b of BLOCKERS) {
+      const btn = el('button', 'ob-choice', b.label);
+      btn.addEventListener('click', () => { draft.blocker = b; next(); });
+      list.append(btn);
+    }
+    body.append(list);
+    body.append(backRow(back));
+    return body;
+  }
+
+  /* 3. each answer gets its payoff — the quiz demos the product */
+  function payoffStep(draft, next, back) {
+    const b = draft.blocker || BLOCKERS[0];
+    const body = stepShell(2, STEPS, 'Here is how Solstice handles it', b.payoff);
+    const peek = el('div', 'ob-peek');
+    for (const [k, v] of b.rows) {
+      peek.append(el('div', 'ob-peek-row', el('b', null, k), el('span', null, v)));
+    }
+    body.append(peek);
+    body.append(navRow(back, next, 'Continue'));
+    return body;
+  }
+
+  /* 4. optional calendar */
   function step2(draft, next, back) {
-    const body = stepShell(1, 5, 'Bring your calendar (optional)',
+    const body = stepShell(3, STEPS, 'Bring your calendar (optional)',
       'Optional — you can skip this.');
     const opts = el('div', 'ob-cal-opts');
     const imp = el('button', 'btn', 'Import an .ics file');
@@ -111,11 +171,11 @@ const Onboarding = (() => {
 
   /* 3. working hours */
   function step3(draft, next, back) {
-    const body = stepShell(2, 5, 'When do you usually work or study?',
+    const body = stepShell(4, STEPS, 'When do you usually work or study?',
       'Solstice plans inside these hours.');
     const mkSelect = (val, onChange) => {
       const sel = U.el('select');
-      for (let m = 5 * 60; m <= 23 * 60; m += 30) {
+      for (let m = 5 * 60; m <= LAST_MIN; m += 30) {
         sel.append(U.el('option', { value: String(m) }, U.fmtTimeShort(m)));
       }
       sel.value = String(val);
@@ -125,7 +185,7 @@ const Onboarding = (() => {
     const row = el('div', 'ob-hours');
     const startSel = mkSelect(draft.hours.start, v => {
       draft.hours.start = v;
-      if (draft.hours.end <= v) { draft.hours.end = Math.min(1440, v + 240); endSel.value = String(draft.hours.end); }
+      if (draft.hours.end <= v) { draft.hours.end = Math.min(LAST_MIN, v + 240); endSel.value = String(draft.hours.end); }
     });
     const endSel = mkSelect(draft.hours.end, v => { draft.hours.end = Math.max(v, draft.hours.start + 60); });
     row.append(el('label', null, 'From ', startSel), el('label', null, 'to ', endSel));
@@ -140,7 +200,7 @@ const Onboarding = (() => {
 
   /* 4. 3–5 tasks */
   function step4(draft, total, next, back) {
-    const body = stepShell(3, 5, 'What needs doing?',
+    const body = stepShell(5, STEPS, 'What needs doing?',
       'Add 3–5 tasks. A deadline and rough time is enough.');
     const list = el('div', 'ob-tasks');
 
@@ -213,7 +273,7 @@ const Onboarding = (() => {
 
   /* 5. generate + land on Today */
   function step5(draft, modal) {
-    const body = stepShell(4, 5, 'Your first plan is ready',
+    const body = stepShell(6, STEPS, 'Your first plan is ready',
       'Start the first session whenever you like.');
     const status = globalThis.PlanStatus ? PlanStatus.status() : null;
     if (status) {
