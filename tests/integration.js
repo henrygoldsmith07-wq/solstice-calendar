@@ -417,11 +417,12 @@ const fire = (el, type, opts = {}) => {
     Store.setSetting('onboardingDone', false);
     window.Onboarding.start();
     await sleep(30);
-    eq($('.ob-title').textContent, 'Welcome to Solstice', 'onboarding opens on the promise');
+    eq($('.ob-title').textContent, 'What are you planning for?', 'onboarding opens on the goal question, not a sales screen');
     eq($$('.ob-dot').length, 7, 'onboarding progress shows every screen');
-    $$('.ob-nav .btn.primary').pop().click();
+    eq($$('.ob-choice').length, 4, 'the goal question offers four answers');
+    $$('.ob-choice')[0].click();
     await sleep(20);
-    eq($('.ob-title').textContent, 'What is getting in the way?', 'onboarding asks what is in the way before setup');
+    eq($('.ob-title').textContent, 'What is getting in the way?', 'the blocker question follows the goal question');
     eq($$('.ob-choice').length, 4, 'the blocker question offers four answers');
     $$('.ob-choice')[0].click();
     await sleep(20);
@@ -438,6 +439,11 @@ const fire = (el, type, opts = {}) => {
     hrSelects[0].value = String(21 * 60); fire(hrSelects[0], 'change'); await sleep(10);
     eq(hrSelects[1].value, String(23 * 60), 'a late start keeps the end select on a real option');
     ok([...hrSelects[1].options].some(o => o.value === hrSelects[1].value), 'the end select shows a matching option');
+    ok([...hrSelects[0].options].every(o => +o.value <= 22 * 60), 'the From select stops an hour before the day ends so the window cannot be empty');
+    hrSelects[0].value = String(9 * 60); fire(hrSelects[0], 'change'); await sleep(10);
+    hrSelects[1].value = String(9 * 60 + 30); fire(hrSelects[1], 'change'); await sleep(10);
+    eq(hrSelects[1].value, String(10 * 60), 'the To select mirrors the clamped value instead of showing a shorter window');
+    hrSelects[0].value = String(21 * 60); fire(hrSelects[0], 'change'); await sleep(10);
     $$('.ob-nav .btn.primary').pop().click();
     await sleep(20);
     eq($('.ob-title').textContent, 'What needs doing?', 'the tasks step follows the hours step');

@@ -96,7 +96,7 @@ const Onboarding = (() => {
     const renderStep = () => {
       const wrap = modal.modal.querySelector('.ob-wrap');
       wrap.replaceChildren();
-      if (step === 0) wrap.append(step1(() => go(1)));
+      if (step === 0) wrap.append(goalStep(draft, () => go(1)));
       else if (step === 1) wrap.append(blockerStep(draft, () => go(2), () => go(0)));
       else if (step === 2) wrap.append(payoffStep(draft, () => go(3), () => go(1)));
       else if (step === 3) wrap.append(step2(draft, () => go(4), () => go(2)));
@@ -108,17 +108,19 @@ const Onboarding = (() => {
     return modal;
   }
 
-  /* 1. the promise */
-  function step1(next) {
-    const body = stepShell(0, STEPS, 'Welcome to Solstice',
-      'Fits your tasks around your calendar.');
-    const peek = el('div', 'ob-peek');
-    peek.append(
-      el('div', 'ob-peek-row', el('b', null, 'Now'), el('span', null, 'Physics revision · 60 min planned')),
-      el('div', 'ob-peek-row', el('b', null, 'Next'), el('span', null, 'Chemistry · 17:15')),
-      el('div', 'ob-peek-row', el('b', null, 'Status'), el('span', null, 'On track')));
-    body.append(peek);
-    body.append(navRow(null, next, 'Get started'));
+  /* 1. what they are planning for — asked before anything is sold */
+  const GOALS = ['Exams or study', 'Work projects', 'Freelance and clients', 'My own to-do list'];
+
+  function goalStep(draft, next) {
+    const body = stepShell(0, STEPS, 'What are you planning for?',
+      'Solstice fits your tasks around your calendar. Pick the closest.');
+    const list = el('div', 'ob-choices');
+    for (const g of GOALS) {
+      const btn = el('button', 'ob-choice', g);
+      btn.addEventListener('click', () => { draft.goal = g; next(); });
+      list.append(btn);
+    }
+    body.append(list);
     return body;
   }
 
@@ -160,12 +162,10 @@ const Onboarding = (() => {
       const f = U.$('#file-input');
       if (f) f.click();
     });
-    const skip = el('button', 'btn primary', 'Continue without');
-    skip.addEventListener('click', next);
-    opts.append(imp, skip);
+    opts.append(imp);
     body.append(opts);
     body.append(el('p', 'ob-note', 'Add subscriptions or Google sign-in later in Settings.'));
-    body.append(navRow(back, next, 'Continue'));
+    body.append(navRow(back, next, 'Skip for now'));
     return body;
   }
 
@@ -173,9 +173,9 @@ const Onboarding = (() => {
   function step3(draft, next, back) {
     const body = stepShell(4, STEPS, 'When do you usually work or study?',
       'Solstice plans inside these hours.');
-    const mkSelect = (val, onChange) => {
+    const mkSelect = (val, onChange, maxMin) => {
       const sel = U.el('select');
-      for (let m = 5 * 60; m <= LAST_MIN; m += 30) {
+      for (let m = 5 * 60; m <= (maxMin || LAST_MIN); m += 30) {
         sel.append(U.el('option', { value: String(m) }, U.fmtTimeShort(m)));
       }
       sel.value = String(val);
@@ -186,8 +186,11 @@ const Onboarding = (() => {
     const startSel = mkSelect(draft.hours.start, v => {
       draft.hours.start = v;
       if (draft.hours.end <= v) { draft.hours.end = Math.min(LAST_MIN, v + 240); endSel.value = String(draft.hours.end); }
+    }, LAST_MIN - 60);
+    const endSel = mkSelect(draft.hours.end, v => {
+      draft.hours.end = Math.max(v, draft.hours.start + 60);
+      endSel.value = String(draft.hours.end);
     });
-    const endSel = mkSelect(draft.hours.end, v => { draft.hours.end = Math.max(v, draft.hours.start + 60); });
     row.append(el('label', null, 'From ', startSel), el('label', null, 'to ', endSel));
     body.append(row);
     body.append(navRow(back, () => {
