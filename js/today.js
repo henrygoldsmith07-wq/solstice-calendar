@@ -206,9 +206,10 @@ const Today = (() => {
 
     const wrap = U.el('div', { class: 'today' });
 
-    /* header: date + the one status concept */
+    /* header: the momentum ring (one visual anchor) + the one status concept.
+       The date already lives in the topbar title, so it is not repeated here. */
     const header = U.el('div', { class: 'today-head' });
-    header.append(U.el('div', { class: 'today-date' }, U.fmtDayLong(day)));
+    header.append(heroCard(day));
     if (st) header.append(planStatusChip(st));
     wrap.append(header);
 
@@ -273,6 +274,60 @@ const Today = (() => {
     wrap.append(endOfDayReview(day));
 
     host.append(wrap);
+  }
+
+  /* ---------------- momentum: the streak ring ----------------------- */
+
+  /* dates with at least one completed task block */
+  function activeDays() {
+    const set = new Set();
+    for (const t of Store.tasks()) for (const b of (t.blocks || [])) if (b.done && b.date) set.add(b.date);
+    return set;
+  }
+
+  /* consecutive active days ending today (or yesterday, so an unfinished
+     morning does not reset the count) */
+  function streakOf(active, day) {
+    let d = active.has(day) ? day : U.addDays(day, -1);
+    let n = 0;
+    while (active.has(d) && n < 3660) { n++; d = U.addDays(d, -1); }
+    return n;
+  }
+
+  /* The Today screen's one visual anchor: a ring that fills across a week of
+     consecutive active days, the streak count in the middle, and the day's
+     done/total blocks underneath. */
+  function heroCard(day) {
+    const active = activeDays();
+    const streak = streakOf(active, day);
+    const pct = Math.min(1, streak / 7);
+    const R = 17, C = 2 * Math.PI * R;
+    const ring =
+      `<svg viewBox="0 0 44 44" width="56" height="56" aria-hidden="true">` +
+      `<circle cx="22" cy="22" r="${R}" fill="none" stroke="var(--surface-3)" stroke-width="4"/>` +
+      (streak > 0
+        ? `<circle cx="22" cy="22" r="${R}" fill="none" stroke="var(--accent)" stroke-width="4" stroke-linecap="round" ` +
+          `stroke-dasharray="${(C * pct).toFixed(2)} ${C.toFixed(2)}" transform="rotate(-90 22 22)"/>`
+        : '') +
+      `</svg>`;
+    let total = 0, done = 0;
+    for (const t of Store.tasks()) for (const b of (t.blocks || [])) if (b.date === day) { total++; if (b.done) done++; }
+    const card = U.el('div', { class: 'today-hero' });
+    const ringEl = U.el('div', { class: 'hero-ring' });
+    ringEl.innerHTML = ring;
+    ringEl.append(U.el('span', { class: 'hero-n' }, String(streak)));
+    card.append(ringEl);
+    const copy = U.el('div', { class: 'hero-copy' });
+    copy.append(U.el('strong', { class: 'hero-streak' }, streak ? `${streak}-day streak` : 'No streak yet'));
+    copy.append(U.el('span', { class: 'hero-sub' },
+      total ? `${done} of ${total} blocks done today` : 'Nothing scheduled today'));
+    if (total) {
+      const bar = U.el('span', { class: 'hero-bar' });
+      bar.append(U.el('i', { style: `width:${Math.round(done / total * 100)}%` }));
+      copy.append(bar);
+    }
+    card.append(copy);
+    return card;
   }
 
   /* ---------------- plan status (progressive disclosure) ------------- */

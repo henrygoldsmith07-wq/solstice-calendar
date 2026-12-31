@@ -274,6 +274,34 @@ const WeeklyReview = (() => {
 
   const cap = s => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
 
+  /* ---------------- year in dots (Life Dots) ------------------------- */
+
+  /* One dot per day of the current year, filled on days with a completed
+     block. 7 rows (Mon–Sun) read as columns of weeks. */
+  function yearCard() {
+    const today = U.today();
+    const year = +today.slice(0, 4);
+    const active = new Set();
+    for (const t of Store.tasks()) for (const b of (t.blocks || [])) if (b.done && b.date) active.add(b.date);
+    const start = `${year}-01-01`, end = `${year}-12-31`;
+    let d = U.addDays(start, -((U.dowOf(start) + 6) % 7));
+    const cells = [];
+    let activeCount = 0;
+    for (let guard = 0; d <= end && guard < 380; guard++) {
+      const on = active.has(d);
+      if (on) activeCount++;
+      cells.push(`<i class="${on ? 'on' : d > today ? 'future' : ''}" title="${d}"></i>`);
+      d = U.addDays(d, 1);
+    }
+    const card = U.el('div', { class: 'wr-year' });
+    card.append(U.el('h3', null, `${year} in dots`));
+    card.append(U.el('div', { class: 'yr-dots', html: cells.join('') }));
+    card.append(U.el('p', { class: 'yr-note' }, activeCount
+      ? `${activeCount} active day${activeCount === 1 ? '' : 's'} this year`
+      : 'No completed sessions yet this year'));
+    return card;
+  }
+
   /* ---------------- render ---------------- */
 
   function open() {
@@ -325,6 +353,8 @@ const WeeklyReview = (() => {
           wrap.append(card);
         }
       }
+
+      wrap.append(yearCard());
 
       wrap.append(U.el('div', { class: 'wr-nav' },
         U.el('button', { class: 'btn primary', onclick: () => modal.close() }, 'Done')));
