@@ -42,7 +42,7 @@ const window = dom.window, document = window.document;
 for (const f of ['boot.js', 'credentials.js', 'util.js', 'tz.js', 'recurrence.js', 'scheduler.js', 'planning.js', 'analytics.js', 'learning.js',
                  'idb.js', 'holidays.js', 'store.js', 'ledger.js', 'recovery.js', 'monitor.js', 'nlp.js', 'ai.js', 'intent.js', 'subscriptions.js',
                  'ics.js', 'pressure.js', 'views.js', 'ui.js', 'ui-tasks.js', 'reminders.js',
-                 'assistant.js', 'today.js', 'app.js']) {
+                 'assistant.js', 'today.js', 'onboarding.js', 'app.js']) {
   window.eval(fs.readFileSync(path.join(ROOT, 'js', f), 'utf8'));
 }
 
@@ -410,6 +410,55 @@ const fire = (el, type, opts = {}) => {
       const cancel = $$('.modal .modal-foot .btn').find(b => b.textContent.trim() === 'Cancel');
       if (cancel) { cancel.click(); await sleep(20); }
     }
+  }
+
+  /* ---------- M. onboarding: the blocker question, its payoff, the hours clamp ---------- */
+  {
+    Store.setSetting('onboardingDone', false);
+    window.Onboarding.start();
+    await sleep(30);
+    eq($('.ob-title').textContent, 'What are you planning for?', 'onboarding opens on the goal question, not a sales screen');
+    eq($$('.ob-dot').length, 7, 'onboarding progress shows every screen');
+    eq($$('.ob-choice').length, 4, 'the goal question offers four answers');
+    $$('.ob-choice')[0].click();
+    await sleep(20);
+    eq($('.ob-title').textContent, 'What is getting in the way?', 'the blocker question follows the goal question');
+    eq($$('.ob-choice').length, 4, 'the blocker question offers four answers');
+    $$('.ob-choice')[0].click();
+    await sleep(20);
+    eq($('.ob-title').textContent, 'Here is how Solstice handles it', 'the answer opens its payoff screen');
+    ok(/re-plans/.test($('.ob-sub').textContent), 'the payoff names the feature that answers the answer');
+    eq($$('.ob-peek-row').length, 3, 'the payoff previews the product');
+    $$('.ob-nav .btn.primary').pop().click();
+    await sleep(20);
+    eq($('.ob-title').textContent, 'Bring your calendar (optional)', 'the payoff continues into the calendar step');
+    $$('.ob-nav .btn.primary').pop().click();
+    await sleep(20);
+    ok(/When do you usually work/.test($('.ob-title').textContent), 'the hours step follows the calendar step');
+    const hrSelects = $$('.ob-hours select');
+    hrSelects[0].value = String(21 * 60); fire(hrSelects[0], 'change'); await sleep(10);
+    eq(hrSelects[1].value, String(23 * 60), 'a late start keeps the end select on a real option');
+    ok([...hrSelects[1].options].some(o => o.value === hrSelects[1].value), 'the end select shows a matching option');
+    ok([...hrSelects[0].options].every(o => +o.value <= 22 * 60), 'the From select stops an hour before the day ends so the window cannot be empty');
+    hrSelects[0].value = String(9 * 60); fire(hrSelects[0], 'change'); await sleep(10);
+    hrSelects[1].value = String(9 * 60 + 30); fire(hrSelects[1], 'change'); await sleep(10);
+    eq(hrSelects[1].value, String(10 * 60), 'the To select mirrors the clamped value instead of showing a shorter window');
+    hrSelects[0].value = String(21 * 60); fire(hrSelects[0], 'change'); await sleep(10);
+    $$('.ob-nav .btn.primary').pop().click();
+    await sleep(20);
+    eq($('.ob-title').textContent, 'What needs doing?', 'the tasks step follows the hours step');
+    $('.ob-add input[type="text"]').value = 'Onboarding essay';
+    $$('.ob-add .btn').pop().click();
+    await sleep(20);
+    eq($$('.ob-task-row').length, 1, 'a task can be added during onboarding');
+    const planBtn = $$('.ob-nav .btn.primary').pop();
+    ok(/Plan 1 task/.test(planBtn.textContent), 'the plan button names the task count');
+    planBtn.click();
+    await sleep(40);
+    eq($('.ob-title').textContent, 'Your first plan is ready', 'onboarding ends on the generated plan');
+    $$('.ob-nav .btn.primary').pop().click();
+    await sleep(40);
+    eq(Store.settings().onboardingDone, true, 'finishing onboarding marks it done');
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);

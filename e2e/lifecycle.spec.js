@@ -4,10 +4,13 @@
    learning stored → reload → outcome retained → replan is already optimal.
    Runs on desktop + mobile (both Playwright projects). */
 const { test, expect } = require('@playwright/test');
+const { pinClock } = require('./clock');
 
+/* Pinned clock: the dependency-chain test only plans while the task window is
+   still open, so a run after 18:00 leaves both tasks unscheduled and the spec
+   fails on the hour it ran, not on behaviour. */
 async function ready(page) {
-  await page.goto('/');
-  await page.waitForSelector('html[data-app-ready="true"]', { timeout: 15000 });
+  await pinClock(page);
 }
 // viewport-independent helpers (sidebar controls are off-canvas on mobile)
 async function planWeek(page) {
