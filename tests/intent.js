@@ -413,6 +413,43 @@ const LABELED = require('./fixtures/intent-labels.js').FIXTURES;
   }
   ok(fixtureCorrect === fixtureTotal, fixtureCorrect + '/' + fixtureTotal + ' fixtures valid');
 
+  /* ---- quick-add NLP: next-weekday, overnight ranges, bare duration ---- */
+  {
+    const c = (today, nowMin) => ({ today, nowMin: nowMin ?? 600, defaultDur: 60 });
+    eq(NLP.parse('Lunch next friday 12pm', c('2026-08-21')).date, '2026-08-28',
+      '"next friday" typed on a Friday lands next week');
+    eq(NLP.parse('Lunch next friday', c('2026-08-21')).date, '2026-08-28',
+      '"next friday" all-day typed on a Friday lands next week');
+    eq(NLP.parse('Lunch friday 12pm', c('2026-08-21')).date, '2026-08-21',
+      'plain "friday" typed on Friday with a future time stays today');
+    eq(NLP.parse('Lunch friday 8am', c('2026-08-21')).date, '2026-08-28',
+      'plain "friday" typed on Friday after the time has passed rolls to next week');
+    eq(NLP.parse('Lunch next monday', c('2026-08-21')).date, '2026-08-24',
+      '"next monday" typed on Friday stays the coming Monday');
+
+    const party = NLP.parse('Party 11pm-1am', c('2026-08-21'));
+    eq([party.start, party.end, party.enddate], [1380, 60, '2026-08-22'],
+      '"11pm-1am" ends at 1am the next day, not 13:00');
+    const partyTo = NLP.parse('Party 11pm to 1am', c('2026-08-21'));
+    eq([partyTo.start, partyTo.end, partyTo.enddate], [1380, 60, '2026-08-22'],
+      '"11pm to 1am" ends at 1am the next day');
+    const movie = NLP.parse('Movie 10pm-12am', c('2026-08-21'));
+    eq([movie.start, movie.end, movie.enddate], [1320, 0, '2026-08-22'],
+      '"10pm-12am" ends at midnight the next day');
+    const standup = NLP.parse('Standup 10-2', c('2026-08-21'));
+    eq([standup.start, standup.end, standup.enddate], [600, 840, null],
+      'bare-hour range "10-2" stays a same-day afternoon range');
+    const dinner = NLP.parse('Dinner 7pm-8:30pm', c('2026-08-21'));
+    eq([dinner.start, dinner.end, dinner.enddate], [1140, 1230, null],
+      'same-evening range unchanged');
+
+    const call = NLP.parse('Call to confirm 3pm 2h', c('2026-08-21'));
+    eq([call.title, call.start, call.end], ['Call to confirm', 900, 1020],
+      'bare "2h" is a duration even when the title contains "to"');
+    eq(NLP.parse('Deep work 2h at 3pm', c('2026-08-21')).end, 1020,
+      'bare "2h" duration still applies without "to"');
+  }
+
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);
 })();
