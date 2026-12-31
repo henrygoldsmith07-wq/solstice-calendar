@@ -17,6 +17,7 @@
     "start": "node server.js",
     "lint": "eslint js/ api/",
     "typecheck": "node scripts/typecheck.cjs",
+    "check:misses": "node scripts/check-misses.cjs",
     "test:accessibility": "playwright test --grep @a11y",
     "test:performance": "playwright test --grep @perf",
     "test:e2e": "playwright test --grep-invert \"@a11y|@perf\"",
