@@ -3,7 +3,7 @@
    - one js file at a time so classic-script globals don't collide
    - stub declares sibling module singletons + minimal DOM/env globals
    - noImplicitAny off; JSDoc types are opt-in per function */
-const { spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -58,7 +58,7 @@ const runOne = (mod, globalName) => new Promise((resolve) => {
   const file = path.join(ROOT, 'js', mod + '.js');
   const stubName = path.join(tmpDir, mod + '.d.ts');
   fs.writeFileSync(stubName, buildStub(globalName));
-  const child = require('child_process').spawn(process.execPath, [
+  const child = spawn(process.execPath, [
     path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc'),
     '--noEmit', '--allowJs', '--checkJs',
     '--strict', 'false',
@@ -70,6 +70,7 @@ const runOne = (mod, globalName) => new Promise((resolve) => {
   let out = '';
   child.stdout.on('data', (d) => { out += d; });
   child.stderr.on('data', (d) => { out += d; });
+  child.on('error', (err) => { resolve({ mod, out: 'spawn failed: ' + (err && err.message) }); });
   child.on('close', () => resolve({ mod, out: out.trim() }));
 });
 (async () => {
