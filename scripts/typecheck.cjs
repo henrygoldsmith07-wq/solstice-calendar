@@ -52,12 +52,13 @@ const tmpDir = path.join(ROOT, 'types', '.tmp');
 fs.mkdirSync(tmpDir, { recursive: true });
 
 let failed = 0;
-for (const [mod, globalName] of Object.entries(MODULES)) {
+const jobs = Object.entries(MODULES);
+const CONCURRENCY = Math.max(1, Math.min(4, require('os').cpus().length));
+const runOne = (mod, globalName) => new Promise((resolve) => {
   const file = path.join(ROOT, 'js', mod + '.js');
   const stubName = path.join(tmpDir, mod + '.d.ts');
   fs.writeFileSync(stubName, buildStub(globalName));
-
-  const r = spawnSync(process.execPath, [
+  const child = require('child_process').spawn(process.execPath, [
     path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc'),
     '--noEmit', '--allowJs', '--checkJs',
     '--strict', 'false',
@@ -65,15 +66,22 @@ for (const [mod, globalName] of Object.entries(MODULES)) {
     '--strictNullChecks', 'false',
     '--target', 'ES2020', '--module', 'esnext', '--lib', 'es2020',
     stubName, file
-  ], { encoding: 'utf8' });
-
-  const out = ((r.stdout || '') + (r.stderr || '')).trim();
-  if (out) {
-    failed++;
-    console.error('-- js/' + mod + '.js --');
-    console.error(out);
+  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.stderr.on('data', (d) => { out += d; });
+  child.on('close', () => resolve({ mod, out: out.trim() }));
+});
+(async () => {
+  let i = 0;
+  const results = [];
+  await Promise.all(Array.from({ length: CONCURRENCY }, async () => {
+    while (i < jobs.length) { const [mod, g] = jobs[i++]; results.push(await runOne(mod, g)); }
+  }));
+  for (const { mod, out } of results) {
+    if (out) { failed++; console.error('-- js/' + mod + '.js --'); console.error(out); }
   }
-}
-fs.rmSync(tmpDir, { recursive: true, force: true });
-if (failed) { console.error('typecheck: ' + failed + ' file(s) with errors'); process.exit(1); }
-console.log('typecheck: all files clean');
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  if (failed) { console.error('typecheck: ' + failed + ' file(s) with errors'); process.exit(1); }
+  console.log('typecheck: all files clean');
+})();
